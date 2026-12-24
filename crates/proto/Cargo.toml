@@ -16,4 +16,8 @@ prost.workspace = true
 thiserror.workspace = true
 
 [build-dependencies]
+prost.workspace = true
 prost-build.workspace = true
+
+[dev-dependencies]
+prost-types.workspace = true
