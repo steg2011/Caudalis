@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use caudalis_core::CommandStatus;
-use caudalis_proto::field::{AckResult, OutputValue};
+use caudalis_core::{CommandId, CommandStatus};
+use caudalis_proto::field::{AckResult, CommandAction};
 use caudalis_proto::{DeviceId, Timestamp};
 
+use crate::displays::displays;
 use crate::{Endpoint, Entry, Event, History};
 
 /// A history broke a rule.
@@ -32,7 +33,9 @@ pub fn check(history: &History) -> Vec<Violation> {
     let mut found = Vec::new();
     authority(history, &mut found);
     decisions(history, &mut found);
+    plans(history, &mut found);
     displays(history, &mut found);
+    knowledge(history, &mut found);
     beliefs(history, &mut found);
     found
 }
@@ -75,7 +78,8 @@ fn authority(history: &History, found: &mut Vec<Violation>) {
                 }
                 fences.insert(node, (*epoch, *until));
             }
-            Event::Issued { node, id, .. } => {
+            Event::Issued { node, command } => {
+                let id = CommandId::of(command);
                 if id.epoch < newest {
                     report(
                         "INV-02",
@@ -99,20 +103,21 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
     let mut highest_seen: BTreeMap<&Endpoint, u64> = BTreeMap::new();
     let mut last_epoch_applied: BTreeMap<&Endpoint, u64> = BTreeMap::new();
     // Position of the last command accepted, and how it was answered.
-    let mut last_used: BTreeMap<&DeviceId, (Position, AckResult)> = BTreeMap::new();
+    let mut last_used: BTreeMap<DeviceId, (Position, AckResult)> = BTreeMap::new();
 
     for Entry { at, event } in &history.entries {
         let Event::Decided {
             field,
             clock,
-            id,
-            expires_at,
+            command,
             result,
-            ..
+            in_doubt,
         } = event
         else {
             continue;
         };
+        let id = CommandId::of(command);
+        let expires_at = Timestamp::from_millis(command.expires_at_ms());
         let mut report = |rule, detail: String| {
             let detail = format!(
                 "{field} {} {}.{}: {detail}",
@@ -124,6 +129,9 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
                 detail,
             });
         };
+        if *in_doubt {
+            last_used.insert(id.device.clone(), ((id.epoch, id.sequence), *result));
+        }
         // These are refused before they count as seen.
         // One that could not be saved leaves no trace, by design.
         if matches!(
@@ -139,13 +147,22 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
 
         let stale_epoch = id.epoch < *seen;
         let used = last.is_some_and(|last| this <= last);
-        let expired = clock >= expires_at;
+        let expired = *clock >= expires_at;
         // The answer a repeat of the last command must get.
         let repeat_answer = match first_answer {
             Some(AckResult::ControllerRejected) => AckResult::ControllerRejected,
             _ => AckResult::AlreadyApplied,
         };
         if last == Some(this) && !stale_epoch {
+            // Either way, if a restart decided. It answers the same from then on.
+            let settled = matches!(
+                result,
+                AckResult::AlreadyApplied | AckResult::ControllerRejected
+            );
+            if first_answer == Some(AckResult::StorageFailed) && settled {
+                last_used.insert(id.device.clone(), (this, *result));
+                continue;
+            }
             if *result != repeat_answer {
                 report("INV-06", format!("duplicate acknowledged as {result:?}"));
             }
@@ -172,7 +189,7 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
                 report("INV-09", format!("applied after epoch {previous}"));
             }
             *previous = id.epoch.max(*previous);
-            last_used.insert(&id.device, (this, *result));
+            last_used.insert(id.device.clone(), (this, *result));
         } else if !(stale_epoch || used || expired) {
             report("refused-current", format!("{result:?}"));
         }
@@ -185,72 +202,28 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
     }
 }
 
-/// A sign shows the last value applied to it, and changes for no other reason. A restart
-/// changes nothing (INV-15), except that it finishes a command the agent had accepted and
-/// saved when it crashed.
-fn displays(history: &History, found: &mut Vec<Violation>) {
-    let mut expected: BTreeMap<&DeviceId, &OutputValue> = BTreeMap::new();
-    let mut showing: BTreeMap<&DeviceId, &OutputValue> = BTreeMap::new();
-    let mut unfinished: BTreeMap<&Endpoint, &DeviceId> = BTreeMap::new();
-    let mut starting = false;
+/// INV-18, INV-19 and INV-32: a plan command leaves only at the moment an operator confirms
+/// or clears that plan on that node.
+fn plans(history: &History, found: &mut Vec<Violation>) {
+    let mut confirmed = None;
+    let mut cleared = None;
     for Entry { at, event } in &history.entries {
-        let mut report = |rule, detail| {
-            found.push(Violation {
-                rule,
-                at: *at,
-                detail,
-            })
-        };
         match event {
-            Event::Decided {
-                id, value, result, ..
-            } => {
-                starting = false;
-                if *result == AckResult::Applied {
-                    expected.insert(&id.device, value);
+            Event::Confirmed { node, plan } => confirmed = Some((*at, node, plan.as_str())),
+            Event::Cleared { node, plan } => cleared = Some((*at, node, plan.as_str())),
+            Event::Issued { node, command } => {
+                let Some(plan) = &command.plan else { continue };
+                let release = command.action() == CommandAction::Release;
+                let decision = if release { cleared } else { confirmed };
+                if decision != Some((*at, node, plan.plan_id.as_str())) {
+                    found.push(Violation {
+                        rule: "INV-32",
+                        at: *at,
+                        detail: format!("{node} sent a command of plan {} unasked", plan.plan_id),
+                    });
                 }
-            }
-            Event::Stopped {
-                field,
-                during: Some(device),
-            } => {
-                unfinished.insert(field, device);
-            }
-            Event::Starting { .. } => starting = true,
-            Event::StartFailed { field, reason } => {
-                report("start-failed", format!("{field}: {reason}"));
-            }
-            Event::Showed {
-                field,
-                device,
-                value,
-            } => {
-                let finishing = unfinished.get(field) == Some(&device);
-                if starting && !finishing {
-                    report("INV-15", format!("{device} changed on a restart"));
-                } else if expected.get(device) != Some(&value) {
-                    report(
-                        "display",
-                        format!("{device} shows a value that was not applied"),
-                    );
-                }
-                if starting {
-                    unfinished.remove(field);
-                }
-                showing.insert(device, value);
             }
             _ => {}
-        }
-    }
-    let at = history.entries.last().map_or(history.start, |e| e.at);
-    for (device, value) in expected {
-        if showing.get(device) != Some(&value) {
-            let detail = format!("{device} does not show what was applied to it");
-            found.push(Violation {
-                rule: "display",
-                at,
-                detail,
-            });
         }
     }
 }
@@ -258,15 +231,31 @@ fn displays(history: &History, found: &mut Vec<Violation>) {
 /// The core never believes that a command was applied when it was not, or refused when it
 /// was applied.
 fn beliefs(history: &History, found: &mut Vec<Violation>) {
-    let mut applied = std::collections::BTreeSet::new();
+    let mut applied = BTreeSet::new();
+    let mut in_doubt = BTreeSet::new();
     for Entry { at, event } in &history.entries {
         match event {
             Event::Decided {
-                id,
+                command,
                 result: AckResult::Applied,
                 ..
             } => {
-                applied.insert(id);
+                applied.insert(CommandId::of(command));
+            }
+            // Applied by a restart, if it was in doubt before.
+            Event::Decided {
+                command,
+                result: AckResult::AlreadyApplied,
+                ..
+            } if in_doubt.contains(&CommandId::of(command)) => {
+                applied.insert(CommandId::of(command));
+            }
+            Event::Decided {
+                command,
+                in_doubt: true,
+                ..
+            } => {
+                in_doubt.insert(CommandId::of(command));
             }
             Event::Settled { id, status } => {
                 let rule = match status {
@@ -279,6 +268,30 @@ fn beliefs(history: &History, found: &mut Vec<Violation>) {
                     rule,
                     at: *at,
                     detail,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// INV-21: what a node knows at the end is what the signs show.
+fn knowledge(history: &History, found: &mut Vec<Violation>) {
+    let mut showing = BTreeMap::new();
+    for Entry { at, event } in &history.entries {
+        match event {
+            Event::Showed { device, value, .. } => {
+                showing.insert(device, value);
+            }
+            Event::Known {
+                node,
+                device,
+                value,
+            } if value.as_ref() != showing.get(device).copied() => {
+                found.push(Violation {
+                    rule: "INV-21",
+                    at: *at,
+                    detail: format!("{node} is wrong about {device}"),
                 });
             }
             _ => {}

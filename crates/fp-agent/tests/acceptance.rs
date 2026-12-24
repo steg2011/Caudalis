@@ -343,7 +343,8 @@ fn controller_rejection_keeps_the_frame_and_uses_the_sequence() {
 }
 
 /// The disk fails between saving the command and saving the refusal, and the agent then
-/// restarts. The core must still not hear "already applied".
+/// restarts. Until then nobody can say how it will end, so the core must hear neither
+/// "refused" nor "already applied".
 #[test]
 fn a_refusal_that_could_not_be_saved_is_found_again_at_restart() {
     let bench = Bench::default();
@@ -351,7 +352,8 @@ fn a_refusal_that_could_not_be_saved_is_found_again_at_restart() {
     agent.on_command(at(0), &speed(1, 1, 80));
     bench.disk.fail_after(1);
     let ack = agent.on_command(at(0), &speed(1, 2, 13));
-    assert_eq!(ack.result(), AckResult::ControllerRejected);
+    assert_eq!(ack.result(), AckResult::StorageFailed);
+    assert_eq!(agent.on_command(at(0), &speed(1, 2, 13)), ack);
     drop(agent);
     // The controller lost power as well.
     bench.signs.0.borrow_mut().clear();
@@ -359,7 +361,8 @@ fn a_refusal_that_could_not_be_saved_is_found_again_at_restart() {
 
     let mut agent = bench.start();
     assert_eq!(bench.signs.showing("s1"), Some(Value::SpeedKmh(80)));
-    assert_eq!(agent.on_command(at(0), &speed(1, 2, 13)), ack);
+    let ack = agent.on_command(at(0), &speed(1, 2, 13));
+    assert_eq!(ack.result(), AckResult::ControllerRejected);
 }
 
 #[test]

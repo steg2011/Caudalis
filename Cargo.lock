@@ -139,11 +139,13 @@ dependencies = [
 name = "caudalis-sim"
 version = "0.1.0"
 dependencies = [
+ "caudalis-control",
  "caudalis-core",
  "caudalis-fp-agent",
  "caudalis-gateway",
  "caudalis-lease",
  "caudalis-proto",
+ "proptest",
 ]
 
 [[package]]

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use caudalis_control::{Incident, IncidentKind, fixture};
 use caudalis_fp_agent::DeviceKind;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
@@ -51,6 +52,9 @@ pub fn run_seed(seed: u64) -> Report {
         loss: rng.between(0, 50),
         ..LinkProfile::steady(1)
     };
+    // Short enough for a long outage to reach both within the run.
+    config.algorithm_timeout = Duration::from_secs(5);
+    config.claim_hold = Duration::from_secs(12);
     let mut world = World::new(config, rng.bits());
     let mut clock = || NodeClock {
         offset_ms: rng.between(0, 1_000) as i64 - 500,
@@ -73,6 +77,7 @@ pub fn run_seed(seed: u64) -> Report {
     // Long enough for every message to arrive and every command to expire.
     world.run_for(Duration::from_secs(120));
     let holder = world.holder();
+    world.record_knowledge();
     let history = world.finish();
     let mut violations = check(&history);
     if holder.is_none() {
@@ -103,20 +108,86 @@ fn random_step(world: &mut World) {
                 field_fault(world, field);
             }
         }
-        _ => {
-            let devices = world.devices();
-            if let Some((device, kind)) = world.rng.pick(&devices).cloned() {
-                let value = random_value(&mut world.rng, kind);
-                world.operator_command(&device, value);
+        12..=24 => random_plan(world),
+        25..=34 => {
+            if let Some(node) = world.controller() {
+                let plans = world.active_plans(&node);
+                if let Some(plan) = world.rng.pick(&plans).cloned() {
+                    // It may be a plan that is gone already.
+                    let _ = world.clear_plan(&plan);
+                }
             }
         }
+        what => {
+            let devices = world.devices();
+            let Some((device, kind)) = world.rng.pick(&devices).cloned() else {
+                return;
+            };
+            let value = random_value(&mut world.rng, kind);
+            match what {
+                35..=39 => world.set_maintenance(&device, Some(value)),
+                40..=46 => world.set_maintenance(&device, None),
+                47..=54 => drop(world.algorithm_command(&device, Some(value))),
+                55..=58 => drop(world.algorithm_command(&device, None)),
+                59..=68 => drop(world.operator_release(&device)),
+                69..=71 => {
+                    world.block_sign(&device, true);
+                    let wait = Duration::from_millis(world.rng.between(0, 5_000));
+                    world.after(wait, move |world| world.block_sign(&device, false));
+                }
+                72..=74 => {
+                    world.set_dark(&device, true);
+                    let wait = Duration::from_millis(world.rng.between(0, 20_000));
+                    world.after(wait, move |world| world.set_dark(&device, false));
+                }
+                _ => drop(world.operator_command(&device, value)),
+            }
+        }
+    }
+}
+
+/// Something happens on the road, and an operator accepts whatever is proposed, up to three
+/// seconds later.
+fn random_plan(world: &mut World) {
+    let kinds = [
+        IncidentKind::Accident,
+        IncidentKind::Breakdown,
+        IncidentKind::Roadworks,
+        IncidentKind::Queue,
+    ];
+    let incident = Incident {
+        id: format!("i{}", world.rng.between(0, 5)).as_str().into(),
+        kind: world
+            .rng
+            .pick(&kinds)
+            .copied()
+            .unwrap_or(IncidentKind::Queue),
+        corridor: fixture::CORRIDOR.into(),
+        position_m: world.rng.between(400, 2_000) as u32,
+        blocked_lanes: (1..=world.rng.between(0, 1) as u8).collect(),
+    };
+    let Some(node) = world.controller() else {
+        return;
+    };
+    if let Some((id, _)) = world.propose(&node, incident) {
+        let wait = Duration::from_millis(world.rng.between(0, 3_000));
+        world.after(wait, move |world| {
+            // Out of date by now, perhaps.
+            let _ = world.confirm(&node, id, true);
+        });
     }
 }
 
 /// Breaks one field processor for up to five seconds.
 fn field_fault(world: &mut World, field: Endpoint) {
     let duration = Duration::from_millis(world.rng.between(0, 5_000));
-    match world.rng.between(0, 3) {
+    match world.rng.between(0, 4) {
+        // Cut off from both sites, for long enough to give up on them now and then.
+        4 => {
+            let duration = Duration::from_millis(world.rng.between(0, 25_000));
+            let sites = SITE_NODES.map(Endpoint::new).to_vec();
+            cut_for(world, duration, sites, vec![field]);
+        }
         0 => {
             world.stop_field(&field);
             world.after(duration, move |world| world.start_field(&field));

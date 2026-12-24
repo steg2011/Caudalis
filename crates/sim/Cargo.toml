@@ -11,8 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+caudalis-control.workspace = true
 caudalis-core.workspace = true
 caudalis-fp-agent.workspace = true
 caudalis-gateway.workspace = true
 caudalis-lease.workspace = true
 caudalis-proto.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

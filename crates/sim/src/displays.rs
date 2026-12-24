@@ -1,0 +1,418 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use caudalis_fp_agent::{AgentConfig, AgentEvent};
+use caudalis_proto::field::output_value::Value;
+use caudalis_proto::field::{
+    AckResult, Command, CommandAction, LaneState, OutputValue, SourceClass,
+};
+use caudalis_proto::{DeviceId, SiteId, Timestamp};
+
+use crate::{Entry, Event, History, Violation};
+
+/// Who can want something of a device. Highest priority first (INV-10).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Who {
+    Maintenance,
+    Operator,
+    Plan(String),
+    Algorithm,
+    Fallback,
+}
+
+#[derive(Clone, Debug)]
+struct Want {
+    value: OutputValue,
+    priority: u32,
+    distance_m: u32,
+}
+
+type Wants = BTreeMap<DeviceId, BTreeMap<Who, Want>>;
+
+/// What one field processor ought to be doing, worked out from the history.
+struct Field<'a> {
+    config: &'a AgentConfig,
+    wants: Wants,
+    /// What its disk says, while that is behind.
+    on_disk: Option<Wants>,
+    /// A command that was refused but that a restart may still carry out.
+    in_doubt: Option<&'a Command>,
+    /// `wants` as it was before the last event.
+    before: Wants,
+    running: bool,
+    sites: BTreeSet<&'a SiteId>,
+    /// Since when it has run without a site.
+    alone_since: Option<Timestamp>,
+    timed_out: bool,
+    hold_expired: bool,
+}
+
+/// Checks every display against the slot and claim rules (INV-10, INV-11, INV-12, INV-31),
+/// and against INV-15 and INV-16.
+///
+/// The rules are written here a second time, and differently, on purpose. This must not
+/// call the agent's own code.
+pub fn displays(history: &History, found: &mut Vec<Violation>) {
+    let mut fields: BTreeMap<&str, Field> = BTreeMap::new();
+    let mut owner: BTreeMap<&DeviceId, &str> = BTreeMap::new();
+    let mut showing: BTreeMap<&DeviceId, &OutputValue> = BTreeMap::new();
+    // What a controller refused last, if it has not changed since.
+    let mut refused: BTreeMap<&DeviceId, &OutputValue> = BTreeMap::new();
+    // Devices to look at once everything that happens at this moment has happened.
+    let mut touched: BTreeSet<&DeviceId> = BTreeSet::new();
+    let mut now = history.start;
+    let mut restarting = false;
+
+    let end = [None];
+    for entry in history.entries.iter().map(Some).chain(end) {
+        if entry.is_none_or(|e| e.at > now) {
+            for device in std::mem::take(&mut touched) {
+                let Some(field) = owner.get(device).and_then(|f| fields.get(f)) else {
+                    continue;
+                };
+                let wanted = field.wanted(device);
+                let shown = showing.get(device).copied();
+                if field.running && shown != Some(&wanted) && refused.get(device) != Some(&&wanted)
+                {
+                    found.push(Violation {
+                        rule: "display",
+                        at: now,
+                        detail: format!("{device} shows {shown:?}, not {wanted:?}"),
+                    });
+                }
+            }
+        }
+        let Some(Entry { at, event }) = entry else {
+            break;
+        };
+        now = *at;
+        let mut report = |rule, detail| {
+            found.push(Violation {
+                rule,
+                at: *at,
+                detail,
+            })
+        };
+        match event {
+            Event::Configured(config) => {
+                for device in config.devices.keys() {
+                    owner.insert(device, config.id.as_str());
+                    touched.insert(device);
+                }
+                fields.insert(config.id.as_str(), Field::new(config, *at));
+            }
+            Event::Decided {
+                field,
+                command,
+                result,
+                in_doubt,
+                ..
+            } => {
+                restarting = false;
+                if let Some(field) = fields.get_mut(field.as_str()) {
+                    let release = command.action() == CommandAction::Release;
+                    let accepted = match result {
+                        AckResult::Applied => true,
+                        // The release stands. Only what is left was refused.
+                        AckResult::ControllerRejected => release,
+                        _ => false,
+                    };
+                    if *in_doubt && !release {
+                        // Saved, up to and including this command.
+                        field.in_doubt = Some(command);
+                        field.on_disk = Some(field.wants.clone());
+                    }
+                    if accepted || (*in_doubt && release) {
+                        field.in_doubt = None;
+                        field.on_disk = None;
+                        field.obey(command);
+                        if let Some((device, _)) =
+                            owner.get_key_value(&DeviceId::new(&command.device_id))
+                        {
+                            touched.insert(device);
+                        }
+                    }
+                    field.before = field.wants.clone();
+                }
+            }
+            Event::Maintenance { device, value } => {
+                restarting = false;
+                let field = owner.get(device).and_then(|f| fields.get_mut(f));
+                if let Some(field) = field {
+                    let wants = field.wants.entry(device.clone()).or_default();
+                    match value {
+                        Some(value) => wants.insert(Who::Maintenance, Want::plain(value)),
+                        None => wants.remove(&Who::Maintenance),
+                    };
+                    field.before = field.wants.clone();
+                    touched.insert(device);
+                }
+            }
+            Event::Session { field, site, up } => {
+                if let Some(field) = fields.get_mut(field.as_str()) {
+                    field.session(*at, site, *up, &mut report);
+                }
+            }
+            Event::GaveUp { field, what } => {
+                restarting = false;
+                if let Some(field) = fields.get_mut(field.as_str()) {
+                    field.give_up(*at, *what, &mut report);
+                    touched.extend(field.config.devices.keys());
+                }
+            }
+            Event::Unsaved { field, unsaved } => {
+                if let Some(field) = fields.get_mut(field.as_str()) {
+                    if !unsaved {
+                        (field.on_disk, field.in_doubt) = (None, None);
+                    } else if field.on_disk.is_none() {
+                        field.on_disk = Some(field.before.clone());
+                    }
+                }
+            }
+            Event::Stopped { field, .. } => {
+                if let Some(field) = fields.get_mut(field.as_str()) {
+                    field.overdue(*at, &mut report);
+                    field.running = false;
+                    field.sites.clear();
+                }
+            }
+            Event::Starting { field } => {
+                restarting = true;
+                if let Some(field) = fields.get_mut(field.as_str()) {
+                    field.running = true;
+                    field.alone_since = Some(*at);
+                    (field.timed_out, field.hold_expired) = (false, false);
+                    // It knows only what it had saved.
+                    if let Some(saved) = field.on_disk.take() {
+                        field.wants = saved;
+                    }
+                    field.before = field.wants.clone();
+                    touched.extend(field.config.devices.keys());
+                }
+            }
+            Event::StartFailed { field, reason } => {
+                report("start-failed", format!("{field}: {reason}"));
+            }
+            Event::Refused { device, value } => {
+                refused.insert(device, value);
+            }
+            Event::Showed { device, value, .. } => {
+                let field = owner.get(device).and_then(|f| fields.get_mut(f));
+                let wanted = field.map(|field| {
+                    if restarting && field.wanted(device) != *value {
+                        field.finish_doubtful(device, value);
+                    }
+                    field.wanted(device)
+                });
+                if wanted.as_ref() != Some(value) {
+                    let rule = if restarting { "INV-15" } else { "display" };
+                    let detail = format!("{device} changed to {value:?}, not {wanted:?}");
+                    report(rule, detail);
+                }
+                showing.insert(device, value);
+                refused.remove(device);
+            }
+            _ => {}
+        }
+    }
+    for field in fields.values() {
+        let mut report = |rule, detail| {
+            found.push(Violation {
+                rule,
+                at: now,
+                detail,
+            })
+        };
+        field.overdue(now, &mut report);
+    }
+}
+
+impl Want {
+    fn plain(value: &OutputValue) -> Self {
+        Self {
+            value: value.clone(),
+            priority: 0,
+            distance_m: 0,
+        }
+    }
+}
+
+type Report<'r> = &'r mut dyn FnMut(&'static str, String);
+
+impl<'a> Field<'a> {
+    fn new(config: &'a AgentConfig, at: Timestamp) -> Self {
+        Self {
+            config,
+            wants: Wants::new(),
+            on_disk: None,
+            in_doubt: None,
+            before: Wants::new(),
+            running: true,
+            sites: BTreeSet::new(),
+            alone_since: Some(at),
+            timed_out: false,
+            hold_expired: false,
+        }
+    }
+
+    fn obey(&mut self, command: &Command) {
+        let who = match (command.source_class(), &command.plan) {
+            (SourceClass::Operator, _) => Who::Operator,
+            (SourceClass::Algorithm, _) => Who::Algorithm,
+            (SourceClass::ResponsePlan, Some(plan)) => Who::Plan(plan.plan_id.clone()),
+            _ => return,
+        };
+        let device = DeviceId::new(&command.device_id);
+        let wants = self.wants.entry(device).or_default();
+        if who == Who::Algorithm {
+            wants.remove(&Who::Fallback);
+        }
+        match &command.value {
+            Some(value) if command.action() != CommandAction::Release => {
+                let plan = command.plan.as_ref();
+                let want = Want {
+                    value: value.clone(),
+                    priority: plan.map_or(0, |p| p.priority),
+                    distance_m: plan.map_or(0, |p| p.distance_m),
+                };
+                wants.insert(who, want);
+            }
+            _ => {
+                wants.remove(&who);
+            }
+        }
+    }
+
+    /// Carries out the command in doubt, if that explains the value on display.
+    fn finish_doubtful(&mut self, device: &DeviceId, value: &OutputValue) {
+        let doubtful = self.in_doubt.filter(|c| c.device_id == device.as_str());
+        if let Some(command) = doubtful {
+            let without = self.wants.clone();
+            self.obey(command);
+            if self.wanted(device) == *value {
+                self.in_doubt = None;
+                // Whatever happens next, another restart would do the same again.
+                self.before = self.wants.clone();
+            } else {
+                self.wants = without;
+            }
+        }
+    }
+
+    fn session(&mut self, at: Timestamp, site: &'a SiteId, up: bool, report: Report) {
+        if up {
+            self.overdue(at, report);
+            self.sites.insert(site);
+            self.alone_since = None;
+            (self.timed_out, self.hold_expired) = (false, false);
+        } else {
+            self.sites.remove(site);
+            if self.running && self.sites.is_empty() && self.alone_since.is_none() {
+                self.alone_since = Some(at);
+            }
+        }
+    }
+
+    /// INV-16: not before its time, and with the right effect.
+    fn give_up(&mut self, at: Timestamp, what: AgentEvent, report: Report) {
+        self.overdue(at, report);
+        let (limit, done) = match what {
+            AgentEvent::AlgorithmTimedOut => (self.config.algorithm_timeout, &mut self.timed_out),
+            AgentEvent::HoldExpired => (self.config.claim_hold, &mut self.hold_expired),
+        };
+        *done = true;
+        let alone = self.alone_since.map(|since| at.since(since));
+        if alone.is_none_or(|alone| alone + tolerance(limit) < limit) {
+            report("INV-16", format!("{what:?} after {alone:?} alone"));
+        }
+        self.before = self.wants.clone();
+        for (device, wants) in &mut self.wants {
+            match what {
+                AgentEvent::AlgorithmTimedOut => {
+                    let fallback = self.config.devices.get(device);
+                    let fallback = fallback.and_then(|d| d.fallback.as_ref());
+                    if wants.remove(&Who::Algorithm).is_some()
+                        && let Some(value) = fallback
+                    {
+                        wants.insert(Who::Fallback, Want::plain(value));
+                    }
+                }
+                AgentEvent::HoldExpired => wants.retain(|who, _| *who == Who::Maintenance),
+            }
+        }
+    }
+
+    /// INV-16: has it held on for too long?
+    fn overdue(&self, at: Timestamp, report: Report) {
+        let Some(since) = self.alone_since.filter(|_| self.running) else {
+            return;
+        };
+        let alone = at.since(since);
+        for (limit, done) in [
+            (self.config.algorithm_timeout, self.timed_out),
+            (self.config.claim_hold, self.hold_expired),
+        ] {
+            if !done && alone > limit + tolerance(limit) {
+                let id = &self.config.id;
+                report("INV-16", format!("{id} did nothing after {alone:?} alone"));
+            }
+        }
+    }
+
+    /// What a device should show.
+    fn wanted(&self, device: &DeviceId) -> OutputValue {
+        let default = self.config.devices.get(device).map(|d| d.default.clone());
+        let default = default.unwrap_or_default();
+        let Some(wants) = self.wants.get(device) else {
+            return default;
+        };
+        let plans: Vec<&Want> = wants
+            .iter()
+            .filter(|(who, _)| matches!(who, Who::Plan(_)))
+            .map(|(_, want)| want)
+            .collect();
+        // `Who` is in order of priority, so the first is the one that counts.
+        match wants.iter().next() {
+            None => default,
+            Some((Who::Plan(_), _)) => together(&plans).unwrap_or(default),
+            Some((_, want)) => want.value.clone(),
+        }
+    }
+}
+
+/// Clocks may run at a different rate, and timers are looked at now and then.
+fn tolerance(limit: Duration) -> Duration {
+    limit / 500 + Duration::from_millis(100)
+}
+
+/// Settles the claims of several plans, given in order of plan ID.
+fn together(plans: &[&Want]) -> Option<OutputValue> {
+    let values = || plans.iter().filter_map(|want| want.value.value.as_ref());
+    let speeds = values().filter_map(|v| match v {
+        Value::SpeedKmh(kmh) => Some(*kmh),
+        _ => None,
+    });
+    if let Some(lowest) = speeds.min() {
+        return Some(Value::SpeedKmh(lowest).into());
+    }
+    let lane = |state: LaneState| Value::Lane(state.into());
+    if values().any(|v| *v == lane(LaneState::Closed)) {
+        return Some(lane(LaneState::Closed).into());
+    }
+    // Text, or arrows that may disagree. A later one must be strictly better to win.
+    let mut best: Option<&Want> = None;
+    for want in plans {
+        if want.value.value == Some(lane(LaneState::Open)) {
+            continue;
+        }
+        let better = best.is_none_or(|best| {
+            want.priority > best.priority
+                || (want.priority == best.priority && want.distance_m < best.distance_m)
+        });
+        if better {
+            best = Some(want);
+        }
+    }
+    best.or(plans.first().copied())
+        .map(|want| want.value.clone())
+}

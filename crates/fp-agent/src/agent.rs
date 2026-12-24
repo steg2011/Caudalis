@@ -130,6 +130,9 @@ pub struct Agent<D, S> {
     strangers: Vec<DeviceState>,
     /// The disk is behind what is in memory.
     unsaved: bool,
+    /// The command that was accepted in the last save. If the agent stops now, a restart
+    /// carries it out.
+    unfinished: Option<(DeviceId, Applied)>,
     connected: BTreeSet<SiteId>,
     /// When the last site was lost. `None` while one is connected.
     cut_off_since: Option<Uptime>,
@@ -162,6 +165,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             devices: BTreeMap::new(),
             strangers: Vec::new(),
             unsaved: false,
+            unfinished: None,
             connected: BTreeSet::new(),
             cut_off_since: Some(now),
             algorithm_timed_out: false,
@@ -296,6 +300,9 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                     return command.ack(AckResult::StorageFailed, error.to_string());
                 }
                 if let (Refusal::AlreadyApplied, Some(rejection)) = (refusal, before.rejection) {
+                    if self.in_doubt(command) {
+                        return command.ack(AckResult::StorageFailed, rejection);
+                    }
                     return command.ack(AckResult::ControllerRejected, rejection);
                 }
                 return command.ack(refusal.into(), refusal.to_string());
@@ -325,6 +332,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             self.highest_epoch = highest_before;
             return command.ack(AckResult::StorageFailed, error.to_string());
         }
+        self.unfinished = Some((id.clone(), applied));
         self.changed.insert(id.clone());
         let value = self.wanted(&id, &slots);
         let shown = self.show_if_new(&id, &value);
@@ -335,8 +343,12 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             warn!(device = %id, epoch, plan, %rejection, "controller refused the command");
             // The sequence stays used, and the sign keeps what it was showing.
             device.rejection = Some(rejection.to_string());
-            // If this fails the disk still says "pending", so a restart asks again.
             self.save_or_mark();
+            if self.unsaved {
+                // The disk does not know of the refusal, so a restart will ask the controller
+                // again and may succeed. "Refused" could turn out to be wrong.
+                return command.ack(AckResult::StorageFailed, rejection.to_string());
+            }
             return command.ack(AckResult::ControllerRejected, rejection.to_string());
         }
         device.slots = slots;
@@ -485,6 +497,15 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         self.devices.get(device).map(|d| &d.slots)
     }
 
+    /// Was this command refused in a way that a restart may yet undo?
+    pub fn in_doubt(&self, command: &Command) -> bool {
+        self.unsaved
+            && self.unfinished.as_ref().is_some_and(|(id, applied)| {
+                id.as_str() == command.device_id
+                    && (applied.epoch, applied.sequence) == (command.epoch(), command.sequence())
+            })
+    }
+
     /// Is the disk behind? A restart now would lose what the last events changed.
     pub fn unsaved(&self) -> bool {
         self.unsaved
@@ -560,6 +581,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         self.store.save(state.encode_to_vec().into())?;
         self.revision += 1;
         self.unsaved = false;
+        self.unfinished = None;
         Ok(())
     }
 }

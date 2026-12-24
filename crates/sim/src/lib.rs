@@ -11,6 +11,7 @@
 
 mod checks;
 mod clock;
+mod displays;
 mod etcd;
 mod history;
 mod net;

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use caudalis_fp_agent::{ControllerRejection, SignDriver, StateStore, StoreError};
@@ -16,8 +16,21 @@ pub struct SimSigns(Rc<RefCell<SignState>>);
 #[derive(Debug, Default)]
 struct SignState {
     showing: BTreeMap<DeviceId, OutputValue>,
-    changes: Vec<(DeviceId, OutputValue)>,
+    changes: Vec<SignChange>,
+    /// Signs whose controller refuses every new frame.
+    blocked: BTreeSet<DeviceId>,
+    /// Signs that have failed.
+    dark: BTreeSet<DeviceId>,
     crash: Crash,
+}
+
+/// Something a sign controller did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SignChange {
+    /// It changed its display.
+    Showed(DeviceId, OutputValue),
+    /// It refused to show this.
+    Refused(DeviceId, OutputValue),
 }
 
 #[derive(Debug, Default)]
@@ -56,8 +69,29 @@ impl SimSigns {
         happened
     }
 
-    /// Takes the display changes made since the last call.
-    pub fn take_changes(&self) -> Vec<(DeviceId, OutputValue)> {
+    /// Makes a controller refuse every new frame, as when a permissive frame blocks it, or
+    /// stop refusing.
+    pub fn block(&self, device: &DeviceId, blocked: bool) {
+        let signs = &mut self.0.borrow_mut().blocked;
+        if blocked {
+            signs.insert(device.clone());
+        } else {
+            signs.remove(device);
+        }
+    }
+
+    /// Makes a sign fail, or repairs it. A failed sign still takes orders.
+    pub fn set_dark(&self, device: &DeviceId, dark: bool) {
+        let signs = &mut self.0.borrow_mut().dark;
+        if dark {
+            signs.insert(device.clone());
+        } else {
+            signs.remove(device);
+        }
+    }
+
+    /// Takes what the controllers did since the last call.
+    pub fn take_changes(&self) -> Vec<SignChange> {
         std::mem::take(&mut self.0.borrow_mut().changes)
     }
 }
@@ -70,26 +104,43 @@ impl SignDriver for SimSigns {
                 disk.set_full(true);
                 true
             }
-            _ => false,
+            // The agent is dead. Only the simulator has yet to notice.
+            Crash::Happened => true,
+            Crash::None => false,
         };
         if crashed {
             signs.crash = Crash::Happened;
         }
-        match &value.value {
+        if crashed {
+            return Err(ControllerRejection("the agent has crashed".into()));
+        }
+        let refusal = match &value.value {
+            _ if signs.showing.get(device) == Some(value) => None,
+            _ if signs.blocked.contains(device) => Some("blocked by a permissive frame".into()),
             // The panel has faces for multiples of ten only.
             Some(Value::SpeedKmh(kmh)) if !(10..=130).contains(kmh) || kmh % 10 != 0 => {
-                return Err(ControllerRejection(format!("no face for {kmh} km/h")));
+                Some(format!("no face for {kmh} km/h"))
             }
             Some(Value::Text(text)) if text.chars().count() > 60 => {
-                return Err(ControllerRejection("text does not fit".into()));
+                Some("text does not fit".into())
             }
-            _ => {}
+            _ => None,
+        };
+        if let Some(reason) = refusal {
+            let refused = SignChange::Refused(device.clone(), value.clone());
+            signs.changes.push(refused);
+            return Err(ControllerRejection(reason));
         }
-        if !crashed && signs.showing.get(device) != Some(value) {
+        if signs.showing.get(device) != Some(value) {
             signs.showing.insert(device.clone(), value.clone());
-            signs.changes.push((device.clone(), value.clone()));
+            let showed = SignChange::Showed(device.clone(), value.clone());
+            signs.changes.push(showed);
         }
         Ok(())
+    }
+
+    fn healthy(&self, device: &DeviceId) -> bool {
+        !self.0.borrow().dark.contains(device)
     }
 }
 

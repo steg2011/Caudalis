@@ -77,6 +77,11 @@ Plans:
 - A19. A node that loses control while a plan is unconfirmed raises the alarm at once. The
   new active node sees the claims that were made, but not which were meant to be, until spec
   004 replicates plans.
+- A20. If a field processor cannot save that a controller refused a command, it answers
+  `STORAGE_FAILED` and not `CONTROLLER_REJECTED`. A restart will offer the command to the
+  controller again, so nobody knows yet how it ends.
+- A21. The random simulation uses 5 s and 12 s for the two outage timeouts, so that both
+  are reached within a run.
 
 ## Invariants touched
 
@@ -94,30 +99,45 @@ Plans:
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-10): The output is the value of the highest occupied slot, over arbitrary
+- [x] AC1 (INV-10): The output is the value of the highest occupied slot, over arbitrary
   writes and releases.
-- [ ] AC2 (INV-11): The lowest speed and the most restrictive lane state win, in any order.
-- [ ] AC3 (INV-12): After any adds and removals the output equals a reference computed from
+  Test: `fp-agent inv_10_the_highest_occupied_slot_drives_the_sign`, `fp-agent inv_10_11_12_15_31_match_the_reference`.
+- [x] AC2 (INV-11): The lowest speed and the most restrictive lane state win, in any order.
+  Test: `fp-agent inv_10_11_12_15_31_match_the_reference`, `fp-agent inv_11_31_arrival_order_does_not_matter`.
+- [x] AC3 (INV-12): After any adds and removals the output equals a reference computed from
   the claims that remain.
-- [ ] AC4 (INV-31): Text follows plan priority, then distance, in any order.
-- [ ] AC5 (INV-13): With any set of overlapping plans on working signs, consecutive signs
+  Test: `fp-agent inv_10_11_12_15_31_match_the_reference`, `sim random_runs_keep_every_invariant`.
+- [x] AC4 (INV-31): Text follows plan priority, then distance, in any order.
+  Test: as AC2.
+- [x] AC5 (INV-13): With any set of overlapping plans on working signs, consecutive signs
   never drop by more than the maximum step.
-- [ ] AC6 (INV-14): A frame the controller refuses is reported against the plan ID, and the
+  Test: `sim inv_13_overlapping_plans_never_drop_the_limit_too_fast`, `control inv_13_no_drop_beyond_the_maximum_step`.
+- [x] AC6 (INV-14): A frame the controller refuses is reported against the plan ID, and the
   plan is partially applied.
-- [ ] AC7 (INV-15): Restarting an agent in the middle of a plan changes no display, and the
+  Test: `sim inv_14_a_blocked_frame_is_reported_against_the_plan`, `core inv_14_*`, `fp-agent inv_14_*`.
+- [x] AC7 (INV-15): Restarting an agent in the middle of a plan changes no display, and the
   claims still combine correctly afterwards.
-- [ ] AC8 (INV-16): With both sites unreachable, the algorithm slot moves to fallback at its
+  Test: `sim inv_15_a_restart_in_the_middle_of_a_plan`.
+- [x] AC8 (INV-16): With both sites unreachable, the algorithm slot moves to fallback at its
   timeout, and at the hold time every device returns to its default display.
-- [ ] AC9 (INV-17, INV-20): Golden files fix the plan for known cases, including a dark sign
+  Test: `sim inv_16_both_sites_unreachable`, `fp-agent inv_16_*`.
+- [x] AC9 (INV-17, INV-20): Golden files fix the plan for known cases, including a dark sign
   and opposing merge arrows.
-- [ ] AC10 (INV-18): Changing the road model after confirmation changes nothing sent.
-- [ ] AC11 (INV-19): All commands of a plan leave together, and a plan not fully
+  Test: `control inv_17_golden_*`, `control inv_20_golden_*`.
+- [x] AC10 (INV-18): Changing the road model after confirmation changes nothing sent.
+  Test: `sim inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed`, `core inv_18_*`.
+- [x] AC11 (INV-19): All commands of a plan leave together, and a plan not fully
   acknowledged in time raises an alarm that names the signs.
-- [ ] AC12 (INV-32): A detected incident sends nothing until an operator confirms.
-- [ ] AC13 (INV-21): A node that starts with nothing rebuilds its live state, including the
+  Test: `sim inv_19_the_alarm_names_every_sign_that_has_not_confirmed`, `core inv_19_*`.
+- [x] AC12 (INV-32): A detected incident sends nothing until an operator confirms.
+  Test: `sim inv_32_a_detection_alone_sends_nothing`, `core inv_32_*`, and the `INV-32` checker.
+- [x] AC13 (INV-21): A node that starts with nothing rebuilds its live state, including the
   active plans, from field processor reports.
-- [ ] AC14 (INV-30): Two replays of the same events give identical bytes.
-- [ ] AC15: Local maintenance outranks every command from the centre, and the centre can see it.
+  Test: `sim inv_21_the_next_holder_knows_the_plan_from_the_road`, `core inv_21_*`, and the `INV-21` checker.
+- [x] AC14 (INV-30): Two replays of the same events give identical bytes.
+  Test: `control inv_17_30_two_replays_are_identical`.
+- [x] AC15: Local maintenance outranks every command from the centre, and the centre can see it.
+  Test: `sim local_maintenance_outranks_the_centre`.
 
 ## Plan
 
@@ -130,7 +150,11 @@ Plans:
 
 ## Handoff
 
-- **Done:** plan steps 1 to 4: messages, agent, plan computation, live state and plan desk.
-- **Next:** step 5, the simulator.
-- **Failing:** `caudalis-sim` does not compile until step 5 moves it to the new interfaces.
+- **Done:** all plan steps. `just check` and `just sim` pass.
+- **Next:** review by a fresh agent, then milestone M4, spec 004.
+- **Failing:** nothing.
 - **Blocked:** nothing.
+- **For people to decide:** A16. INV-13 as written can be broken by a sign that returns
+  after a plan was computed around it. The plan alarm covers it for now.
+- **Known limit:** a node keeps the status of every command of its tenure in memory. Spec
+  004 should prune what the event log has.
