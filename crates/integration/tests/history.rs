@@ -121,6 +121,12 @@ async fn a_history_is_only_added_to() {
     assert!(read.iter().zip(&events).all(same));
     assert_eq!(history.displays("s1", &time).await.unwrap(), displays);
     assert_eq!(history.audit(&time).await.unwrap().last(), Some(&audits[0]));
+    // Spec 014, A9: only starts and takeovers, oldest first.
+    let mut ended = audit(9_999, now);
+    ended.what = Some(What::ControlEnded(1));
+    history.add_audit(&[ended]).await.unwrap();
+    let takeovers = history.takeovers(Timestamp::from_millis(now)).await;
+    assert!(takeovers.unwrap().iter().eq(audits.iter().rev()));
     // What it showed when the time began comes first.
     let from = Timestamp::from_millis(now - 5_000 + 1_000);
     let part = history.displays("s1", &(from..time.end)).await.unwrap();

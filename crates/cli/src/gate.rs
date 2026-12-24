@@ -6,7 +6,7 @@ use caudalis_core::ShadowCounts;
 use caudalis_proto::SiteId;
 use caudalis_proto::api::{NodeStatus, ShadowCount};
 
-use crate::look::{Look, compare_releases, mismatch, missing_road};
+use crate::look::{Look, compare_releases, mismatch, missing_road, road_name, road_number};
 
 /// What kind of step a handover is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub enum Way {
 pub fn way(look: &Look, active: &NodeStatus, to: &SiteId) -> Way {
     let there = look.answers().filter(|(_, site, _)| *site == to);
     let compared = there.flat_map(|(.., said)| {
-        let road = version(said).cmp(&version(active));
+        let road = compare_roads(said, active);
         [compare_releases(&said.release, &active.release), road]
     });
     // Whatever is newer needs the gate, even if something else is older.
@@ -38,31 +38,56 @@ pub fn way(look: &Look, active: &NodeStatus, to: &SiteId) -> Way {
     }
 }
 
-fn version(said: &NodeStatus) -> u64 {
-    said.road.as_ref().map_or(0, |road| road.version)
+/// Whether the road of a node is newer than that of the node in control. What counts is when it
+/// was assigned, and not its number: somebody may stage an old version again.
+fn compare_roads(said: &NodeStatus, active: &NodeStatus) -> Ordering {
+    let of = |said: &NodeStatus| said.road.clone().unwrap_or_default();
+    let (there, here) = (of(said), of(active));
+    match (road_number(said), road_number(active)) {
+        // The files of two machines may differ.
+        (0, 0) => there.version.cmp(&here.version),
+        (one, other) if one == other => Ordering::Equal,
+        // Both sites are to run this one, which only a revert does: the node in control follows.
+        (number, _) if there.assignment > here.assignment && there.other_site == number => {
+            Ordering::Less
+        }
+        // What that site had before the node in control got its own.
+        (number, _) if there.assignment <= here.assignment && here.other_site == number => {
+            Ordering::Less
+        }
+        // It is staged there, or that site should no longer run it.
+        _ => Ordering::Greater,
+    }
 }
 
 /// Why control may not go there. Empty if it may.
 pub fn reasons(look: &Look, active: &NodeStatus, to: &SiteId, steps: u64) -> Vec<String> {
     let there = look.nodes.iter().filter(|(_, (site, _))| site == to);
-    if way(look, active, to) != Way::Forward {
-        let mut ready = there.filter_map(|(_, (_, said))| said.as_ref().ok());
-        return match ready.any(|said| said.ready) {
-            true => Vec::new(),
-            false => vec![format!("no node at site {to} is ready to take over")],
-        };
-    }
+    let way = way(look, active, to);
     let mut reasons = Vec::new();
     let mut same: Option<&NodeStatus> = None;
+    let mut ready = false;
     for (id, (_, said)) in there {
         let found = match said {
-            Err(error) => vec![error.clone()],
+            // It may take control all the same, and nobody knows what it runs. The way back
+            // cannot wait for that.
+            Err(error) if way != Way::Back => {
+                vec![format!("does not answer, but could take control: {error}")]
+            }
+            Err(_) => Vec::new(),
             Ok(said) => {
+                ready |= said.ready;
                 let first = *same.get_or_insert(said);
-                node_reasons(active, first, said, steps)
+                match way {
+                    Way::Forward => node_reasons(active, first, said, steps),
+                    Way::Back | Way::Swap => Vec::new(),
+                }
             }
         };
         reasons.extend(found.into_iter().map(|reason| format!("{id}: {reason}")));
+    }
+    if !ready && way != Way::Forward {
+        reasons.push(format!("no node at site {to} is ready to take over"));
     }
     reasons
 }
@@ -85,20 +110,31 @@ fn node_reasons(
         ));
     }
     let road = said.road.clone().unwrap_or_default();
+    let number = road_number(said);
     reasons.extend(missing_road(&road));
-    if road.version != version(first) {
-        let (here, beside) = (road.version, version(first));
+    if number != road_number(first) {
         reasons.push(format!(
-            "runs road {here}, and {} beside it runs {beside}",
-            first.node_id
+            "runs road {}, and {} beside it runs {}",
+            road_name(said),
+            first.node_id,
+            road_name(first)
         ));
     }
-    // Before a version has been assigned, every node runs the file of the installation.
-    let assigned = active.road.as_ref().is_some_and(|road| road.assignment > 0);
-    if assigned && road.other_site < version(active) {
+    let here = active.road.clone().unwrap_or_default();
+    let runs = road_number(active);
+    // Unless the node in control has refused what it should run.
+    if road.other_site != runs && (here.problem.is_empty() || road.other_site != here.wanted) {
         reasons.push(format!(
-            "has not heard that the other site runs road {}. Can it reach the database?",
-            version(active)
+            "has heard that the other site is to run road {}, but {} runs road {runs}. Can it reach \
+             the database?",
+            road.other_site, active.node_id
+        ));
+    }
+    if here.other_site != number {
+        reasons.push(format!(
+            "runs road {number}, but {} has heard that it is to run road {}. Can both reach the \
+             database?",
+            active.node_id, here.other_site
         ));
     }
     let shadow = said.shadow.iter().find(|s| s.release == active.release);
@@ -149,11 +185,23 @@ fn shut(shadow: &ShadowCount, steps: u64) -> Option<String> {
 
 /// What a person should know even if the gate is open.
 pub fn notes(look: &Look, active: &NodeStatus, to: &SiteId) -> Vec<String> {
-    let there = look.answers().filter(|(_, site, _)| *site == to);
+    let there = look.nodes.iter().filter(|(_, (site, _))| site == to);
     let mut notes = Vec::new();
-    for (id, _, said) in there {
+    for (id, (_, said)) in there {
+        let said = match said {
+            Ok(said) => said,
+            Err(error) => {
+                notes.push(format!(
+                    "{id}: does not answer, but could take control: {error}"
+                ));
+                continue;
+            }
+        };
         let shadow = said.shadow.iter().find(|s| s.release == active.release);
         let Some(shadow) = shadow else { continue };
+        if shadow.mismatched > 0 {
+            notes.push(format!("{id}: {}", mismatch(shadow)));
+        }
         if !shadow.changed.is_empty() {
             notes.push(format!(
                 "{id}: nobody could compare these corridors, because they have changed: {}",
@@ -192,10 +240,7 @@ mod tests {
 
     /// Site b has a newer release, which has passed.
     fn upgraded() -> Look {
-        let look = look("1.0").with(&["a1", "a2"], |said| {
-            said.road.as_mut().unwrap().assignment = 1;
-        });
-        look.with(&["b1", "b2"], |said| {
+        look("1.0").with(&["b1", "b2"], |said| {
             said.release = "1.1".into();
             said.shadow = vec![passed("1.0")];
         })
@@ -229,7 +274,7 @@ mod tests {
             (|s| s.road.as_mut().unwrap().version = 2, "beside it runs"),
             (
                 |s| s.road.as_mut().unwrap().other_site = 0,
-                "not heard that the other site runs road 1",
+                "has heard that the other site is to run road 0, but a1 runs road 1",
             ),
         ];
         for (change, reason) in changes {
@@ -239,14 +284,21 @@ mod tests {
                 assert!(reasons.iter().any(|r| r.contains(reason)), "{reasons:?}");
             }
         }
-        let nothing_assigned = upgraded()
-            .with(&["a1"], |said| said.road.as_mut().unwrap().assignment = 0)
-            .with(&["b1", "b2"], |said| {
-                said.road.as_mut().unwrap().other_site = 0
+        // Before anything has been assigned.
+        let files = upgraded().with(&["a1", "a2", "b1", "b2"], |said| {
+            let version = 7;
+            said.road = Some(RoadStatus {
+                version,
+                file: true,
+                ..RoadStatus::default()
             });
-        assert_eq!(ask(&nothing_assigned, "b"), (Way::Forward, vec![]));
+        });
+        assert_eq!(ask(&files, "b"), (Way::Forward, vec![]));
         let (_, reasons) = ask(&upgraded().without("b2"), "b");
-        assert_eq!(reasons, ["b2: connection refused"]);
+        assert_eq!(
+            reasons,
+            ["b2: does not answer, but could take control: connection refused"]
+        );
         let refused = upgraded().with(&["b2"], |said| {
             let road = said.road.as_mut().unwrap();
             (road.wanted, road.problem) = (3, "line 1".into());
@@ -257,9 +309,7 @@ mod tests {
     /// AC3: the same for the road.
     #[test]
     fn inv_30_a_newer_road_needs_the_gate_as_well() {
-        let newer = look("1.0").with(&["b1", "b2"], |said| {
-            said.road.as_mut().unwrap().version = 2;
-        });
+        let newer = roads((1, 1, 2), (2, 2, 1));
         let (way, reasons) = ask(&newer, "b");
         assert_eq!((way, reasons.len()), (Way::Forward, 2));
         let newer = newer.with(&["b1", "b2"], |said| {
@@ -298,24 +348,83 @@ mod tests {
         // One of them is enough.
         let one = after.without("a1");
         assert_eq!(ask(&one, "a"), (Way::Back, vec![]));
+        let (_, active) = one.in_control().unwrap();
+        let notes = notes(&one, active, &"a".into());
+        assert!(notes[0].contains("a1: does not answer"), "{notes:?}");
+        assert!(notes[1].contains("worked out something else"), "{notes:?}");
         let none = one.with(&["a2"], |said| said.ready = false);
         assert_eq!(ask(&none, "a").1.len(), 1);
-        // An older road is a way back too.
-        let road = look("1.0").with(&["b1", "b2"], |said| {
-            said.road = Some(RoadStatus::default())
-        });
-        assert_eq!(ask(&road, "b"), (Way::Back, vec![]));
     }
 
+    /// Site a is in control. For each site: the assignment, its version, and what it has heard
+    /// that the other one is to run. Version 0 is the file, which says that it is version 1.
+    fn roads(a: (u64, u64, u64), b: (u64, u64, u64)) -> Look {
+        let road = |(assignment, version, other_site): (u64, u64, u64)| RoadStatus {
+            assignment,
+            version: version.max(1),
+            other_site,
+            file: version == 0,
+            ..RoadStatus::default()
+        };
+        let look = look("1.0").with(&["a1", "a2"], |said| said.road = Some(road(a)));
+        look.with(&["b1", "b2"], |said| said.road = Some(road(b)))
+    }
+
+    /// AC3 and AC4: which road is newer follows from when it was assigned.
     #[test]
-    fn a_swap_needs_one_node_that_is_ready() {
+    fn inv_30_a_road_is_newer_if_it_was_assigned_later() {
+        let way = |a, b| ask(&roads(a, b), "b").0;
+        // The first version of the database has the number that stands in the file.
+        assert_eq!(way((0, 0, 1), (1, 1, 0)), Way::Forward);
+        assert_eq!(way((1, 1, 0), (0, 0, 1)), Way::Back);
+        // An old version is staged again.
+        assert_eq!(way((2, 5, 3), (3, 3, 5)), Way::Forward);
+        assert_eq!(way((3, 3, 5), (2, 5, 3)), Way::Back);
+        // Finished: the same version, assigned at different times.
+        assert_eq!(way((3, 2, 2), (4, 2, 2)), Way::Swap);
+        // Version 2 is reverted, and the node in control has not heard it, or has.
+        assert_eq!(way((2, 2, 1), (3, 1, 1)), Way::Back);
+        assert_eq!(way((2, 2, 0), (3, 0, 0)), Way::Back);
+        assert_eq!(way((3, 1, 1), (4, 1, 1)), Way::Swap);
+        // It is the other site that has not heard it. Version 2 must not come back.
+        assert_eq!(way((5, 1, 1), (4, 2, 2)), Way::Forward);
+        assert_eq!(way((1, 1, 1), (2, 2, 1)), Way::Forward);
+        for stale in [roads((5, 1, 1), (4, 2, 2)), roads((1, 1, 1), (2, 2, 1))] {
+            let compared = stale.with(&["b1", "b2"], |said| said.shadow = vec![passed("1.0")]);
+            let (_, reasons) = ask(&compared, "b");
+            assert!(!reasons.is_empty());
+            assert!(reasons[0].contains("reach the database"), "{reasons:?}");
+        }
+        // Nor is the gate shut because the node in control has refused what it should run.
+        let refused = roads((1, 1, 1), (1, 1, 2)).with(&["a1"], |said| {
+            let road = said.road.as_mut().unwrap();
+            (road.wanted, road.problem) = (2, "line 1".into());
+        });
+        let refused = refused.with(&["b1", "b2"], |said| {
+            said.release = "1.1".into();
+            said.shadow = vec![passed("1.0")];
+        });
+        assert_eq!(ask(&refused, "b"), (Way::Forward, vec![]));
+    }
+
+    /// AC3: a node that does not answer could take control with anything.
+    #[test]
+    fn a_swap_needs_to_know_every_node() {
         assert_eq!(ask(&look("1.0"), "b"), (Way::Swap, vec![]));
-        let one = look("1.0").without("b1");
+        let one = look("1.0").with(&["b1"], |said| said.ready = false);
         assert_eq!(ask(&one, "b"), (Way::Swap, vec![]));
-        let none = one.without("b2");
+        let none = one.with(&["b2"], |said| said.ready = false);
         assert_eq!(
             ask(&none, "b").1,
             ["no node at site b is ready to take over"]
+        );
+        let silent = look("1.0").without("b1");
+        assert_eq!(
+            ask(&silent, "b"),
+            (
+                Way::Swap,
+                vec!["b1: does not answer, but could take control: connection refused".into()]
+            )
         );
     }
 

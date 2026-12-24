@@ -24,9 +24,10 @@ every time that control goes to something newer, and there is no way around it i
   machine, and there is no state of an upgrade that could be wrong or lost.
 - A2. The one step that this program takes is `caudalis handover SITE`, for an upgrade, for a new
   version of the road, for the monthly swap and for the way back. It works out itself which of them
-  it is. Control goes to something newer if the nodes there have a higher release, or run a later
-  assignment of the road. Then the gate is asked. Otherwise it is not, because the way back must
-  never be shut (ADR 0011, step 4).
+  it is. Control goes to something newer if a node there has a higher release, or a road that was
+  staged there later, whatever its number is. Then the gate is asked. Otherwise it is not, because
+  the way back must never be shut (ADR 0011, step 4). A road that has been taken back is newer too,
+  if a node still runs it: it must not come back.
 - A3. Releases are compared as numbers between dots. The node's own release is that of the build.
   Only a lab may give another name, with the setting `release`, to play an upgrade.
 - A4. The gate asks every node of the site, since any of them may take control. Each must answer, be
@@ -35,21 +36,27 @@ every time that control goes to something newer, and there is no way around it i
   to zero.
 - A5. A round in which neither node has measured anything counts as one that agreed. No detector can
   be connected yet (spec 007), so without this no installation with a detector station on its road
-  could ever be upgraded. A node that measures nothing while the other does is still kept out. The
+  could ever be upgraded. The limits must be the same in such a round. A node that measures nothing
+  while the other does is still kept out, and its quiet rounds until then count no more. The
   gate then says in how many rounds nothing was measured, for a person to judge.
-- A6. The way back and the monthly swap ask only for one node that is ready there.
+- A6. The way back asks only for one node that is ready there. The monthly swap also wants an answer
+  from every node there: a silent one could take control with a release that nobody knows. After each
+  handover the program checks that the node in control runs what it did when the gate was asked.
 - A7. The gate is in this program and not in the node. The operator API still hands over for a
   supervisor who calls it directly. A node that refused could refuse the way back because of a
   mistake in the new release, which is when it is needed most.
 - A8. A step of the upgrade that is waiting is no failure. A gate that is shut is one for
   `handover`, whose exit code says so.
 - A9. The soak period starts when a node of the new release has taken control and none of the old
-  one has since. The audit log knows that (spec 012). Without a history the program says that it does
-  not know. **7 days** by default (ADR 0011), and `soak-days` in `cli.conf` changes it. Nothing
+  one has since. The audit log knows that (spec 012). If an epoch is missing in it, the period starts
+  after that one, which may be too late but never too early. Without a history the program says that
+  it does not know. **7 days** by default (ADR 0011), and `soak-days` in `cli.conf` changes it. Nothing
   enforces it.
 - A10. `status` says what a person should look at: a node that does not answer or is not ready,
   nobody or two in control, a road that waits, a history that is not written, a mismatch in shadow,
   more than two releases at once. It succeeds even then, since looking was what was asked.
+- A11. `caudalis config stage` refuses a new road while two releases run, because the old site would
+  then have something newer and the way back would be shut.
 
 ## Invariants touched
 
@@ -66,13 +73,15 @@ every time that control goes to something newer, and there is no way around it i
   Test: `cli a_status_names_every_node_and_every_problem`.
 - [x] AC2 (INV-28): `handover` moves control, waits until a node there has it and says how long that
   took. If it fails it says why and where control is.
-  Test: `integration inv_28_30_an_upgrade_goes_from_one_site_to_the_other`.
+  Test: `integration inv_28_30_an_upgrade_goes_from_one_site_to_the_other`, `cli
+  inv_28_control_goes_and_people_hear_of_it`, `inv_28_a_handover_that_is_called_off_is_told`.
 - [x] AC3 (ADR 0011, INV-30): control does not go to a newer release or a newer road unless every
   node there has passed the gate. The reasons are told for each node.
   Test: `cli inv_30_nothing_newer_goes_through_a_gate_that_is_shut`,
   `inv_30_a_newer_road_needs_the_gate_as_well`.
 - [x] AC4 (ADR 0011): the way back is open at once, also after a mismatch.
-  Test: `cli the_way_back_is_open`.
+  Test: `cli the_way_back_is_open`, `inv_30_a_road_is_newer_if_it_was_assigned_later`,
+  `a_way_back_that_is_shut_is_told`.
 - [x] AC5: a round without any measurement is evidence, and a node that alone measures nothing is
   not let in.
   Test: `core quiet_steps_count_only_if_the_whole_road_is_quiet`.
@@ -93,7 +102,7 @@ every time that control goes to something newer, and there is no way around it i
 
 ## Handoff
 
-- **Done:** all steps. The lab test passes.
-- **Next:** what the review by a fresh agent finds.
+- **Done:** all steps, and what the review by a fresh agent found.
+- **Next:** the pull request.
 - **Failing:** nothing.
 - **Blocked:** nothing.

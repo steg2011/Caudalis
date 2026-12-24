@@ -234,9 +234,12 @@ value it takes one from the configuration.
   ADR 0011; the lab command `play upgrade`, and a lab test that plays an upgrade and the way back.
 - **Confirm:** 014 A4 (**360 steps, an hour, before anything newer may drive the road**; the number
   is provisional), A5 (rounds without any measurement count as agreement, because no detector can
-  be connected yet), A6 (the way back and the monthly swap need only one node that is ready), A7
+  be connected yet), A6 (the way back needs only one node that is ready, and the monthly swap an answer
+  from every node), A11 (no new road while two releases run), A7
   (**the gate is in the program and not in the node**: a supervisor who calls the API directly goes
   around it), A9 (nothing enforces the soak period).
+- **Review found and fixed:** the gate compared the numbers of road versions and not when they were
+  assigned, ignored a node that did not answer, and let a node through that was deaf to its detectors.
 - **Read first:** `crates/cli/src/gate.rs`, then "Upgrades" in `deploy/README.md`.
 
 ## M15 Field processor hardening

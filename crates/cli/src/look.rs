@@ -125,7 +125,7 @@ fn line(said: &NodeStatus) -> String {
         (false, true) => "ready to take over".to_owned(),
         (false, false) => "not ready".to_owned(),
     };
-    let road = said.road.clone().unwrap_or_default().version;
+    let road = road_name(said);
     let lab = if said.lab { ", a lab" } else { "" };
     let mut line = format!("{what}, release {}, road {road}{lab}", said.release);
     for shadow in &said.shadow {
@@ -151,21 +151,51 @@ pub fn mismatch(shadow: &ShadowCount) -> String {
     )
 }
 
-/// Compares the names of two releases: numbers between dots, and a pre-release after a dash, which
-/// comes before the release itself. Anything else is compared as text.
+/// Compares the names of two releases as people read them: numbers between dots, and a
+/// pre-release after a dash, which comes before the release itself. What follows a plus is
+/// compared last, because another build is another program. Anything else is compared as text.
 pub fn compare_releases(one: &str, other: &str) -> Ordering {
-    let parts = |release: &str| {
-        let (numbers, before) = match release.split_once('-') {
-            Some((numbers, before)) => (numbers.to_owned(), Some(before.to_owned())),
-            None => (release.to_owned(), None),
+    let parts = |release| {
+        let (name, build) = str::split_once(release, '+').unwrap_or((release, ""));
+        let (numbers, before) = match name.split_once('-') {
+            Some((numbers, before)) => (numbers, Some(before)),
+            None => (name, None),
         };
         let numbers: Option<Vec<u64>> = numbers.split('.').map(|n| n.parse().ok()).collect();
         // A version without a dash is the greatest of its number.
-        numbers.map(|numbers| (numbers, before.is_none(), before))
+        numbers.map(|numbers| (numbers, before.is_none(), before.map(words), words(build)))
     };
-    match (parts(one), parts(other)) {
-        (Some(one), Some(other)) => one.cmp(&other),
-        _ => one.cmp(other),
+    // Those that are no versions come first, so that any three have an order.
+    let order = parts(one).cmp(&parts(other));
+    order.then_with(|| one.cmp(other))
+}
+
+/// The numbers and what stands between them, so that rc10 comes after rc2.
+fn words(text: &str) -> Vec<(Option<u64>, &str)> {
+    let mut words = Vec::new();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let digits = first.is_ascii_digit();
+        let end = rest.find(|c: char| c.is_ascii_digit() != digits);
+        let (word, after) = rest.split_at(end.unwrap_or(rest.len()));
+        // Too long for a number is a word.
+        words.push((word.parse().ok(), word));
+        rest = after;
+    }
+    words
+}
+
+/// The number of a node's road in the database, or 0 for the file of the installation.
+pub fn road_number(said: &NodeStatus) -> u64 {
+    let road = said.road.as_ref().filter(|road| !road.file);
+    road.map_or(0, |road| road.version)
+}
+
+/// The road of a node, for people.
+pub fn road_name(said: &NodeStatus) -> String {
+    match road_number(said) {
+        0 => "of its file".to_owned(),
+        number => number.to_string(),
     }
 }
 
@@ -189,6 +219,7 @@ pub mod tests {
                 epoch: 7,
                 road: Some(RoadStatus {
                     version: 1,
+                    assignment: 1,
                     other_site: 1,
                     ..RoadStatus::default()
                 }),
@@ -285,12 +316,18 @@ pub mod tests {
     #[test]
     fn releases_have_an_order() {
         let sorted = [
+            "no version",
             "0.9",
-            "1.0.0-rc1",
             "1.0.0-rc2",
+            "1.0.0-rc10",
+            "1.0.0-rc.2",
+            "1.0.0-rc.10",
             "1.0.0",
+            "1.0.0+x",
             "1.0.1",
             "1.10",
+            "1.10+2",
+            "1.10+10",
             "2",
         ];
         for pair in sorted.windows(2) {

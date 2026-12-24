@@ -255,6 +255,8 @@ mod tests {
         let good = "node a\nnetwork n\ninstallation lab\netcd http://e:1\nevent-log l\nroad r\n\
                     operators o\nsite-node a s b:1\nno-tls\n";
         assert!(read_config(good).unwrap().node.site.lab);
+        let other = read_config(&format!("{good}\nrelease 99.0")).unwrap();
+        assert_eq!(other.node.site.release, "99.0");
         for (added, problem) in [
             ("node b", "line 10: node: may be given only once"),
             ("site-node a s c:1", "there already"),
@@ -305,6 +307,13 @@ mod tests {
                 "for a lab only",
             ),
             ("http://e:1", "https://e:1", "http:// without"),
+            ("no-tls", "no-tls\nrelease 1.2-rc1", "numbers and dots"),
+            // A production node says what it is.
+            (
+                "installation lab\n",
+                "installation production\nrelease 1.2\n",
+                "release is for a lab only",
+            ),
         ] {
             let error = read_config(&good.replacen(from, to, 1)).unwrap_err();
             assert!(error.to_string().contains(problem), "{to}: {error}");
