@@ -91,6 +91,10 @@ cannot stop a node, and control moves between sites on request in under a second
   the present one, and **no run mixes different releases of the log**. That a node keeps
   fields and kinds of event it does not know is shown by unit tests only (AC1, A12).
   **INV-29 is met in part only**, until there are two releases.
+- A18. A report carries a random number that marks the start of the field processor. Reports
+  of one start are put in order however late they come. Between two starts the rule of
+  spec 001 stays: after 12 s of silence a site believes whatever comes, because the field
+  processor may have been replaced. This field is an addition to `StateReport`.
 - A17. A new kind of event may be written only by a release whose predecessor can carry it,
   as with database migrations: first expand, then contract.
 

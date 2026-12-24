@@ -1404,8 +1404,9 @@ impl World {
             return;
         };
         let clock = node.clock.uptime(self.start, self.now);
+        let boot = self.now.as_millis();
         let (config, signs, disk) = (node.config.clone(), node.signs.clone(), node.disk.clone());
-        match Agent::start(config, signs, disk, clock) {
+        match Agent::start(config, signs, disk, boot, clock) {
             Ok(agent) => {
                 // Has it be recorded either way: starting may settle a command in doubt.
                 node.unsaved = !agent.unsaved();

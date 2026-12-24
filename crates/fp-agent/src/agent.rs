@@ -134,6 +134,8 @@ pub struct Agent<D, S> {
     store: S,
     highest_epoch: u64,
     revision: u64,
+    /// Marks this start in reports.
+    boot: u64,
     devices: BTreeMap<DeviceId, Device>,
     /// Saved state of devices that are no longer in the configuration, kept as it was.
     strangers: Vec<DeviceState>,
@@ -161,6 +163,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         config: AgentConfig,
         driver: D,
         store: S,
+        boot: u64,
         now: Uptime,
     ) -> Result<Self, StartError> {
         let saved = match store.load()? {
@@ -173,6 +176,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             store,
             highest_epoch: saved.highest_epoch,
             revision: saved.revision,
+            boot,
             devices: BTreeMap::new(),
             strangers: Vec::new(),
             unsaved: false,
@@ -524,6 +528,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         self.reports += 1;
         Some(StateReport {
             serial: self.reports,
+            boot: self.boot,
             field_processor_id: self.config.id.as_str().to_owned(),
             revision: self.revision,
             snapshot,
