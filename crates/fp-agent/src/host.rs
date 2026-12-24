@@ -325,7 +325,10 @@ impl<D: SignDriver> Worker<D> {
             Work::Command(link, command) => self.commands.push_back((link, command)),
             Work::Connected(at, site) => {
                 self.agent.on_connect(at, site);
-                if let Some(shown) = self.displays.again(self.agent.boot()) {
+                if let Some(shown) = self
+                    .displays
+                    .again(self.clock.now().wall, self.agent.boot())
+                {
                     self.tell(Done::Shown(shown));
                 }
             }

@@ -92,8 +92,10 @@ pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
     }
     if probes {
         for second in 0..100 {
-            let at = Duration::from_millis(second * 1_000 + world.rng.between(0, 999));
-            world.after(at, |world| drop(world.probe()));
+            for site in ["a", "b"] {
+                let at = Duration::from_millis(second * 1_000 + world.rng.between(0, 999));
+                world.after(at, move |world| drop(world.probe(site)));
+            }
         }
     }
     world.after(Duration::from_secs(90), World::mend_links);

@@ -455,7 +455,12 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             device.slots = slots;
             device.refused = None;
         }
-        info!(device = %id, epoch, plan, sequence = applied.sequence, "command applied");
+        if before.shown == device.shown && before.slots == device.slots {
+            // An algorithm or a probe repeats itself, up to once a second.
+            debug!(device = %id, epoch, plan, sequence = applied.sequence, "command applied again");
+        } else {
+            info!(device = %id, epoch, plan, sequence = applied.sequence, "command applied");
+        }
         command.ack(AckResult::Applied, "")
     }
 

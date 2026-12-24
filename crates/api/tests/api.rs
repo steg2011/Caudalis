@@ -504,11 +504,16 @@ async fn a_probe_says_which_ways_work() {
         node.bench.core.load_road(road);
     };
     server.node.with(core);
-    // The canary answers through these sites, as soon as it is asked.
-    let answers = |result: AckResult, sites: &'static [&str]| {
+    // The canary answers through these sites, so long after it is asked.
+    let answers = |result: AckResult, sites: &'static [&str], after: u64| {
         let node = server.node.clone();
         std::thread::spawn(move || {
-            while !node.with(move |node| {
+            let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+            while node.with(|node| node.sent.is_empty()) {
+                pause(1);
+            }
+            pause(after);
+            node.with(move |node| {
                 let sent = std::mem::take(&mut node.sent);
                 for (dispatch, site) in sent.iter().flat_map(|d| sites.iter().map(move |s| (d, s)))
                 {
@@ -516,22 +521,42 @@ async fn a_probe_says_which_ways_work() {
                     (*site).clone_into(&mut ack.via_site);
                     node.bench.core.on_ack(&ack);
                 }
-                !sent.is_empty()
-            }) {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
+            });
         })
     };
-    for (result, sites, applied, ways) in [
-        (AckResult::Applied, &["a", "b"][..], true, &["a", "b"][..]),
-        (AckResult::AlreadyApplied, &["b"], true, &["b"]),
+    for (result, sites, after, applied, ways, waited) in [
+        (
+            AckResult::Applied,
+            &["a", "b"][..],
+            0,
+            true,
+            &["a", "b"][..],
+            0..500,
+        ),
+        (AckResult::AlreadyApplied, &["b"], 0, true, &["b"], 500..800),
         // From an older release, which does not say where it is.
-        (AckResult::Applied, &[""], true, &[]),
-        (AckResult::StorageFailed, &["a", "b"], false, &[]),
-        (AckResult::UnknownDevice, &["a", "b"], false, &[]),
+        (AckResult::Applied, &[""], 0, true, &[], 500..800),
+        // Slow, but still in time for whoever asked.
+        (AckResult::Applied, &["b"], 600, true, &["b"], 600..800),
+        (
+            AckResult::StorageFailed,
+            &["a", "b"],
+            0,
+            false,
+            &[],
+            800..900,
+        ),
+        (
+            AckResult::UnknownDevice,
+            &["a", "b"],
+            0,
+            false,
+            &[],
+            800..900,
+        ),
     ] {
-        let thread = answers(result, sites);
-        let since = std::time::Instant::now();
+        let thread = answers(result, sites, after);
+        let since = tokio::time::Instant::now();
         let probed = probe().await.unwrap();
         thread.join().unwrap();
         assert_eq!(
@@ -542,16 +567,13 @@ async fn a_probe_says_which_ways_work() {
             )
         );
         // It waits only while there is something to wait for.
-        assert_eq!(
-            since.elapsed().as_millis() >= 500,
-            ways.len() < 2,
-            "{probed:?}"
-        );
+        let elapsed = since.elapsed().as_millis();
+        assert!(waited.contains(&elapsed), "{elapsed} ms: {probed:?}");
     }
     // None of it is an operator's command, and nobody can set the canary by hand.
     server.node.with(|node| {
         let desk = node.bench.core.commander().desk().unwrap();
-        assert!(desk.sent().is_empty() && desk.probes().len() == 5);
+        assert!(desk.sent().is_empty() && desk.probes().len() == 6);
         assert_eq!(node.bench.core.take_alarms(), []);
     });
     let kim = server.client("operator");

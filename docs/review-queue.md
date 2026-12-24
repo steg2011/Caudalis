@@ -7,6 +7,15 @@ cost most to change later, or that affect what drivers see.
 
 Delete an entry once you have reviewed it.
 
+## Waiting for you: GitHub Actions does not start
+
+Since 2026-12-24 19:25 UTC GitHub refuses to start any job here: "recent account payments have
+failed or your spending limit needs to be increased". See Billing & plans in the settings of the
+account. Nothing is merged without CI, so from pull request 13 on the milestones are stacked, each
+on the one before. `just check`, `just integration` and `just lab-test` ran on the development
+machine instead, and each pull request says with what result. Once CI runs again, merge them oldest
+first.
+
 ## Open questions, with provisional defaults
 
 `docs/architecture.md` leaves these open. The code does not decide them. Where it needs a
@@ -212,5 +221,7 @@ value it takes one from the configuration.
 - **Confirm:** 013 A1 (a machine of its own), A2 and A3 (what the canary is, and that a probe sets
   the algorithm slot, so that the event log does not grow), A4 (**900 ms**, and one way is enough),
   A5 (**planned work and a broken canary count as interruptions**), A8 (the new role), A9 (two
-  reports, which nobody adds up).
+  reports, which nobody adds up, and **a cut between the sites counts at the site without control**).
+  Two existing messages have a new optional field, which CLAUDE.md has you sign off:
+  `CommandAck.via_site` and `Telemetry.sent_at_ms`.
 - **Read first:** `crates/probe/src/report.rs`, then `probe` in `crates/core/src/site.rs`.

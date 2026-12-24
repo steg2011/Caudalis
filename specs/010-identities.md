@@ -1,7 +1,7 @@
 # Spec 010: Identities, TLS and scoped credentials
 
 - Branch: `m10/identities`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0002, 0004, 0010
 
 ## Goal
