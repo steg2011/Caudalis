@@ -1,5 +1,5 @@
-//! Spec 009, AC6: the lab in Docker, with the programs, configuration files and images as
-//! somebody installs them. `just lab-test` builds what it needs.
+//! Spec 009, AC6, and spec 011: the lab in Docker, with the programs, configuration files and
+//! images as somebody installs them. `just lab-test` builds what it needs.
 #![allow(clippy::unwrap_used)]
 
 use std::process::Command;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use caudalis_api::{Client, ClientError};
 use caudalis_host::{Clock, SystemClock, random};
 use caudalis_integration::NODES;
-use caudalis_proto::api::{CommandSent, NodeStatus, SetOverride};
+use caudalis_proto::api::{CommandSent, Done, HandOver, NodeStatus, SetOverride, View};
 use caudalis_proto::field::output_value::Value;
 
 struct Lab {
@@ -212,4 +212,227 @@ fn inv_15_26_the_lab_plays_outages() {
         assert!(said.contains("Server is ready"), "{said}");
         assert!(!said.contains("Violation"), "{said}");
     }
+}
+
+/// Spec 011.
+struct Versions<'a> {
+    lab: &'a Lab,
+    clients: Vec<(&'static str, Client)>,
+}
+
+impl Versions<'_> {
+    fn admin(&self, arguments: &[&str]) -> Result<String, String> {
+        self.lab
+            .run("./play", &[&["admin", "config"], arguments].concat())
+    }
+
+    fn status(&self, node: &str) -> Option<NodeStatus> {
+        let (_, client) = self.clients.iter().find(|(name, _)| *name == node)?;
+        let status = client.get::<NodeStatus>("/v1/status");
+        self.lab.runtime.block_on(status).ok()
+    }
+
+    /// The version that a node runs, and what is wrong with another.
+    fn road(&self, node: &str) -> Option<(u64, String)> {
+        let road = self.status(node)?.road?;
+        Some((road.version, road.problem))
+    }
+
+    fn wait_for(&self, nodes: &[&str], version: u64) {
+        let what = format!("{nodes:?} run version {version}");
+        self.lab.wait_until(&what, 30, || {
+            let runs = |node: &&str| self.road(node) == Some((version, String::new()));
+            nodes.iter().all(runs)
+        });
+    }
+
+    fn site_in_control(&self) -> &'static str {
+        let node = self.lab.in_control(&self.clients).unwrap();
+        if node.starts_with('a') { "a" } else { "b" }
+    }
+
+    fn hand_over(&self, to: &str) {
+        self.lab.wait_until("the handover", 30, || {
+            let node = self.lab.in_control(&self.clients);
+            let Some(node) = node else { return false };
+            if node.starts_with(to) {
+                return true;
+            }
+            let (_, client) = self.clients.iter().find(|(name, _)| *name == node).unwrap();
+            let to = HandOver {
+                to_site: to.to_owned(),
+            };
+            let asked = client.post::<Done>("/v1/handover", &to);
+            let _ = self.lab.runtime.block_on(asked);
+            false
+        });
+    }
+
+    fn set(&self, sign: &str, value: Value) -> bool {
+        let node = self.lab.in_control(&self.clients);
+        node.is_some_and(|node| {
+            let (_, client) = self.clients.iter().find(|(name, _)| *name == node).unwrap();
+            self.lab.set(client, sign, value).is_ok()
+        })
+    }
+}
+
+/// AC1, AC3, AC4, AC7 and AC8 of spec 011.
+#[test]
+fn inv_15_18_the_road_changes_one_site_after_the_other() {
+    let lab = Lab::up();
+    let mut site = Versions {
+        lab: &lab,
+        clients: NODES.map(|node| (node, lab.client(node))).to_vec(),
+    };
+    lab.wait_until("a node is in control", 20, || {
+        lab.in_control(&site.clients).is_some()
+    });
+    assert!(site.admin(&["migrate"]).unwrap().contains("changes made"));
+    let refused = site.admin(&["add", "/lab/token", "not a road"]);
+    assert!(refused.unwrap_err().contains("line 1"));
+    for (file, version) in [
+        ("/lab/road.conf", "version 1"),
+        ("/lab/road-2.conf", "version 2"),
+    ] {
+        assert_eq!(site.admin(&["add", file, "a note"]).unwrap(), version);
+    }
+    let sites = |first: &str| if first == "a" { ["a", "b"] } else { ["b", "a"] };
+    let nodes = |site: &str| {
+        if site == "a" {
+            ["a1", "a2"]
+        } else {
+            ["b1", "b2"]
+        }
+    };
+
+    // The road as it is comes from the database now.
+    let [old, new] = sites(site.site_in_control());
+    site.admin(&["stage", "1"]).unwrap();
+    let refused = site.admin(&["finish"]);
+    assert!(refused.unwrap_err().contains("was not given a version"));
+    site.hand_over(new);
+    lab.wait_until("the version is finished", 30, || {
+        site.admin(&["finish"]).is_ok()
+    });
+    site.wait_for(&NODES, 1);
+    lab.wait_until("a sign is set", 10, || {
+        site.set("speed1", Value::SpeedKmh(60))
+    });
+    lab.wait_until("the sign shows it", 5, || {
+        lab.sign("fp1", "speed1").0 == "speed 60"
+    });
+    let before = lab.sign("fp1", "speed1");
+
+    // AC8: a new gantry, first at the site that is not in control.
+    let (first, second) = (old, new);
+    site.admin(&["stage", "2"]).unwrap();
+    site.wait_for(&nodes(first), 2);
+    assert_eq!(site.road(nodes(second)[0]), Some((1, String::new())));
+    lab.play(&["users"]);
+    let fp3 = ["fp3", "nats-fp3", "driver-fp3", "agent-fp3"];
+    lab.compose(&[&["up", "--detach", "--wait"], &fp3[..]].concat());
+    site.hand_over(first);
+    lab.wait_until("the version is finished", 30, || {
+        site.admin(&["finish"]).is_ok()
+    });
+    site.wait_for(&NODES, 2);
+    lab.wait_until("the new sign is set", 20, || {
+        site.set("speed4", Value::SpeedKmh(80))
+    });
+    lab.wait_until("the new sign shows it", 5, || {
+        lab.sign("fp3", "speed4").0 == "speed 80"
+    });
+    assert_eq!(lab.sign("fp1", "speed1"), before);
+
+    // AC3: nodes start and hand over without the database.
+    lab.compose(&["kill", "db"]);
+    let node = nodes(second)[0];
+    lab.play(&["kill", node]);
+    lab.play(&["start", node]);
+    site.clients = NODES.map(|node| (node, lab.client(node))).to_vec();
+    site.wait_for(&[node], 2);
+    site.hand_over(second);
+    lab.wait_until("a sign is set", 10, || {
+        site.set("speed4", Value::SpeedKmh(70))
+    });
+    // The sign is on no other version, so nobody may lose it (A8).
+    lab.compose(&["up", "--detach", "--wait", "--no-recreate", "db"]);
+    site.admin(&["revert"]).unwrap();
+    let node = nodes(first)[0];
+    lab.wait_until("the nodes wait for the sign", 20, || {
+        let road = site.road(node);
+        road.is_some_and(|(version, problem)| version == 2 && problem.contains("speed4"))
+    });
+    lab.wait_until("the sign shows it", 5, || {
+        lab.sign("fp3", "speed4").0 == "speed 70"
+    });
+    let holder = lab.in_control(&site.clients).unwrap();
+    let (_, client) = site
+        .clients
+        .iter()
+        .find(|(name, _)| *name == holder)
+        .unwrap();
+    let release = client.delete::<CommandSent>("/v1/devices/speed4/override");
+    lab.runtime.block_on(release).unwrap();
+    site.wait_for(&NODES, 1);
+
+    // AC4: a version that stops the program. Here somebody else does.
+    let good = |node: &str| {
+        let state = "/var/lib/caudalis-node/versions/state";
+        let read = [
+            "compose",
+            "exec",
+            "--no-TTY",
+            &format!("node-{node}"),
+            "cat",
+            state,
+        ];
+        let text = lab.run("docker", &read).unwrap_or_default();
+        let line = |key: &str| {
+            let mut lines = text.lines().filter_map(|line| line.strip_prefix(key));
+            lines.next().map(str::to_owned)
+        };
+        line("now").is_some() && line("now") == line("good")
+    };
+    lab.wait_until("version 1 has proved itself", 40, || good(node));
+    let in_control = site.site_in_control();
+    let [_, standby] = sites(in_control);
+    let node = nodes(standby)[0];
+    lab.wait_until("version 1 has proved itself", 40, || good(node));
+    site.admin(&["stage", "2"]).unwrap();
+    site.wait_for(&nodes(standby), 2);
+    for _ in 0..2 {
+        lab.compose(&["kill", &format!("node-{node}")]);
+        lab.compose(&["start", &format!("node-{node}")]);
+        lab.wait_until("the node answers", 20, || site.road(node).is_some());
+    }
+    lab.wait_until("the node has gone back", 20, || {
+        let road = site.road(node);
+        road.is_some_and(|(version, why)| version == 1 && why.contains("stopped twice"))
+    });
+    assert_eq!(site.road(nodes(standby)[1]), Some((2, String::new())));
+    let (_, client) = site.clients.iter().find(|(name, _)| *name == node).unwrap();
+    lab.wait_until("operators are told", 20, || {
+        let view = lab.runtime.block_on(client.get::<View>("/v1/view"));
+        view.is_ok_and(|view| view.alarms.iter().any(|a| a.kind == "road_refused"))
+    });
+    site.admin(&["revert"]).unwrap();
+    site.wait_for(&NODES, 1);
+
+    // AC1: a version that only a newer tool could have added.
+    let sql = "INSERT INTO config_version VALUES (3, now(), 'x', 'x', 'corridor');
+        INSERT INTO assignment (site, version, previous, author) VALUES ";
+    let sql = format!("{sql} ('{standby}', 3, 1, 'x')");
+    let psql = [
+        "exec", "--no-TTY", "--user", "postgres", "db", "psql", "caudalis", "-c", &sql,
+    ];
+    lab.compose(&psql);
+    lab.wait_until("the node refuses it", 20, || {
+        let road = site.road(node);
+        road.is_some_and(|(version, why)| version == 1 && why.contains("line 1"))
+    });
+    site.admin(&["revert"]).unwrap();
+    site.wait_for(&NODES, 1);
+    assert_eq!(lab.sign("fp1", "speed1"), before);
 }

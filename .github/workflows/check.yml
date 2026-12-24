@@ -50,6 +50,7 @@ jobs:
           docker pull --quiet gcr.io/etcd-development/etcd:v3.6.7
           docker pull --quiet nats:2.12.15-alpine
           docker pull --quiet debian:trixie-slim
+          docker pull --quiet timescale/timescaledb:2.32.3-pg17
       - run: just integration
       - run: just lab-test
       - name: Nothing is left behind

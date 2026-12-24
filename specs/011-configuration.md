@@ -72,24 +72,36 @@ once. A node never needs the database to run.
 
 ## Acceptance criteria
 
-- [ ] AC1: a version that cannot be read, or describes a road that cannot be, is refused by the
+- [x] AC1: a version that cannot be read, or describes a road that cannot be, is refused by the
   tool and by a node, and the node goes on with what it has. Tests: tool and node.
-- [ ] AC2: with a real Postgres: versions get numbers in order, also when two people add one at the
+  Test: `integration inv_15_18_the_road_changes_one_site_after_the_other`, `noded
+  a_text_that_cannot_be_read_is_refused`.
+- [x] AC2: with a real Postgres: versions get numbers in order, also when two people add one at the
   same time; `stage`, `finish` and `revert` follow A5 and refuse everything else; the user of a
   node cannot write.
-- [ ] AC3 (INV-15): nodes start, run and hand over without the database. What was assigned
+  Test: `integration versions_and_who_runs_them`, `db assignment::tests`.
+- [x] AC3 (INV-15): nodes start, run and hand over without the database. What was assigned
   meanwhile is taken when it is back.
-- [ ] AC4: a node that dies while it tries a version goes back to the last good one as A7 says,
+  Test: `integration inv_15_18_the_road_changes_one_site_after_the_other`.
+- [x] AC4: a node that dies while it tries a version goes back to the last good one as A7 says,
   and tells operators.
-- [ ] AC5 (INV-17, INV-18): in simulation: versions staged, activated and reverted between
+  Test: `noded versions::tests`, `integration
+  inv_15_18_the_road_changes_one_site_after_the_other`.
+- [x] AC5 (INV-17, INV-18): in simulation: versions staged, activated and reverted between
   incidents and outages; no plan changes, and every invariant holds. A sign in use is not lost
   (A8).
-- [ ] AC6 (INV-30): the gate opens after a change on one corridor, and stays shut for a mismatch on
+  Test: `sim tests/configuration.rs`, `sim random_runs_keep_every_invariant`, `gateway
+  inv_18_a_sign_in_use_keeps_its_route`.
+- [x] AC6 (INV-30): the gate opens after a change on one corridor, and stays shut for a mismatch on
   any corridor that is the same.
-- [ ] AC7: the status of a node names the version it runs, the one it should run, and why it does
+  Test: `core inv_30_a_corridor_that_has_changed_asks_for_new_evidence`, `sim
+  inv_30_the_gate_opens_for_a_new_version`.
+- [x] AC7: the status of a node names the version it runs, the one it should run, and why it does
   not.
-- [ ] AC8: in the lab: a new gantry is staged, activated by a handover and finished; its field
+  Test: `integration inv_15_18_the_road_changes_one_site_after_the_other`.
+- [x] AC8: in the lab: a new gantry is staged, activated by a handover and finished; its field
   processor connects without a restart of anything.
+  Test: `integration inv_15_18_the_road_changes_one_site_after_the_other`.
 
 ## Plan
 
@@ -101,7 +113,9 @@ once. A node never needs the database to run.
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** plan step 1.
-- **Failing:** nothing.
+- **Done:** all of the plan.
+- **Next:** review by a fresh agent, then milestone M12, spec 012.
+- **Failing:** nothing known.
 - **Blocked:** nothing.
+- The first version ever has none before it, so `revert` cannot take it back. A node that cannot
+  use it goes back to the file by itself.

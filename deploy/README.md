@@ -2,7 +2,7 @@
 
 | Directory | What it holds |
 | --- | --- |
-| `config/` | An example of every configuration file, with an explanation of each line. They go to `/etc/caudalis`. |
+| `config/` | An example of every configuration file, with an explanation of each line. They go to `/etc/caudalis`, except `database/`. |
 | `systemd/` | Units of our own programs, their users and their directories. |
 | `containers/` | Quadlet files for etcd, NATS and plugins, and the rule that images need a signature. |
 | `lab/` | Two sites, a witness and two cabinets in Docker, for development only (ADR 0009). |
@@ -11,8 +11,10 @@
 
 | Machine | Units | Configuration |
 | --- | --- | --- |
-| Site node | `caudalis-etcd`, `caudalis-nats`, `caudalis-node` | `etcd.env`, `nats.conf`, `node.conf`, `road.conf`, `operators.conf` |
+| Site node | `caudalis-etcd`, `caudalis-nats`, `caudalis-node`, `caudalis-bus-users.path` | `etcd.env`, `nats.conf`, `node.conf`, `road.conf`, `operators.conf` |
 | Witness | `caudalis-etcd` | `etcd.env` |
+| Database | any Postgres 17 with TimescaleDB, one writable server and replicas | `database/` |
+| Administrator's | none, the program `caudalis` | `cli.conf` |
 | Field processor | `caudalis-cabinet-nats`, one unit for each driver, `caudalis-fp-agent` | `cabinet-nats.conf`, `fp-agent.conf`, `driver-sample.env` |
 
 Programs go to `/usr/bin`, units to `/etc/systemd/system`, Quadlet files to
@@ -23,7 +25,8 @@ Programs go to `/usr/bin`, units to `/etc/systemd/system`, Quadlet files to
 
 `scripts/test-units.sh` checks all of them, and is a part of `just check`.
 
-Not here yet: metrics (M16); the appliance image, which has no milestone.
+Not here yet: metrics (M16); the appliance image, which has no milestone; replication and
+failover of the database, which nobody has chosen (spec 011, A3).
 
 ## Certificates
 
@@ -38,6 +41,8 @@ runs the program may read it.
 | `bus` | site node | what nodes and field processors call it, and `127.0.0.1` |
 | `etcd` | site node, witness | what members and nodes call it, and `127.0.0.1` |
 | `etcd-client` | site node | anything |
+| `admin` | administrator's machine | `admin`, for the database |
+| the database's | database | what nodes and the administrator call it |
 | `field` | field processor | `field-fp1`, with its ID |
 | `agent` | field processor | `agent` |
 | `bus` | field processor | `127.0.0.1` |
@@ -49,8 +54,9 @@ API, one for each site; those for etcd, one for each site and the witness; and o
 cabinet. The names in a cabinet are the same everywhere, so with a common authority a key that
 is stolen from one would open all. `scripts/dev-ca.sh` makes all of them for development, and `lab/prepare` shows how.
 
-`bus` also has `users.conf`, who may do what there. Write it again and reload the bus whenever a
-field processor, a driver or an integration comes or goes:
+`bus` also has `users.conf`, who may do what there. On a site node, `caudalis-bus-users.path`
+writes it again whenever the node takes another version of the road. For everything else, such as
+an integration or a driver that comes or goes, do it by hand:
 
 ```sh
 cd /etc/caudalis/tls/bus
@@ -69,6 +75,27 @@ Every unit sets `SSL_CERT_FILE` to the authorities of its own program. The NATS 
 certificates of the operating system before each connection, although it does not use them, and
 does not connect if one of them is broken.
 
+## Versions of the road
+
+Until there is a database, or while it has assigned nothing, a node runs its `road.conf`. The
+database is outside the control path: without it only this section stops working (ADR 0008).
+
+1. For a new database, run `config/database/init.sql` as the user `postgres`, and use `pg_hba.conf`
+   and `pg_ident.conf`. Then `caudalis config migrate`, and again before each new release.
+2. `caudalis config add road.conf "what is new"` checks the file and gives it a number.
+3. `caudalis config stage 7` gives version 7 to the site that is not in control.
+4. See in `GET /v1/status` of its nodes that they run it (`road`), and how they compare
+   (`shadow`). `changed` names the corridors that nobody could compare.
+5. Hand over with `POST /v1/handover`. The new version now drives the road.
+6. `caudalis config finish` gives it to the other site.
+
+`caudalis config revert` takes the last version away again, before or after step 6. A node that
+stops twice while it tries a version goes back by itself and raises an alarm. So does one that
+cannot read it. The very first version has none before it to go back to.
+
+A sign that an operator or a plan has set must be released before a version without it can be
+taken. The status says which one it is.
+
 ## Lab
 
 - `just lab` builds the programs and starts everything. The operator APIs are then at
@@ -76,5 +103,16 @@ does not connect if one of them is broken.
   the authorities are in `deploy/lab/run/api-a1/ca.pem`.
 - `just lab-play kill a1` turns a machine off, and `just lab-play start a1` on again. There is
   also `cut` and `mend` for the links between sites, and `signs`.
+- To add a gantry, which `fp3` drives:
+
+  ```sh
+  just lab-play admin config migrate
+  just lab-play admin config add /lab/road-2.conf "one more gantry"
+  just lab-play admin config stage 1
+  just lab-play users
+  docker compose -f deploy/lab/compose.yaml up --detach --wait fp3 nats-fp3 driver-fp3 agent-fp3
+  ```
+
+  Then hand over, and `just lab-play admin config finish`.
 - `just lab-down` removes it.
 - `just lab-test` starts one of its own beside it, plays outages and removes it.
