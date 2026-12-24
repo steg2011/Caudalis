@@ -31,7 +31,8 @@ violations=(
 } >"$work/src/lib.rs"
 
 cd "$work"
-log="$(CARGO_TARGET_DIR="$work/target" cargo clippy --offline 2>&1)" || true
+# No colour, whatever the caller asks for: the escape codes would break the match below.
+log="$(CARGO_TERM_COLOR=never CARGO_TARGET_DIR="$work/target" cargo clippy --offline 2>&1)" || true
 for i in "${!violations[@]}"; do
   line=$((i + 1))
   grep -q -- "--> src/lib.rs:$line:" <<<"$log" || {
