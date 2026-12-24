@@ -285,7 +285,7 @@ impl NodeHandle {
         self.with(|node| {
             let now = node.clock.now();
             let fields = (node.fields.len(), node.sessions.len());
-            let mut page = page(&mut node.counts, now, &node.core, fields);
+            let mut page = page(&node.counts, now, &node.core, fields);
             let mut links = page.gauge(
                 "caudalis_bus_connected",
                 "Whether this node is connected to the bus server of each node.",
