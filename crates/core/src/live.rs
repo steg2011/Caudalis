@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -9,11 +10,18 @@ use caudalis_proto::{DeviceId, PlanId, Uptime};
 /// report everything every 5 s, so this allows for two lost reports.
 pub const STALE_AFTER: Duration = Duration::from_secs(12);
 
+/// How long a field processor must have been silent before any other start of it is believed,
+/// even one that by its clock and its counts is earlier: its disk or its clock may have been
+/// lost. Longer than any message can be on its way.
+const FORGET_AFTER: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Debug)]
 struct Live {
     /// Revision and serial number of the report.
     version: (u64, u64),
     boot: u64,
+    started_at_ms: u64,
+    unsaved: bool,
     heard_at: Uptime,
     report: DeviceReport,
     /// The count of changes when the report last said something new.
@@ -38,11 +46,19 @@ impl LiveState {
         for device in &report.devices {
             let id = DeviceId::new(&device.device_id);
             let old = self.devices.get(&id).is_some_and(|live| {
-                // After a long silence, another start may be of a new field processor, which
-                // counts from the beginning again.
-                let same = report.boot != 0 && report.boot == live.boot;
-                let believed = same || now.since(live.heard_at) < STALE_AFTER;
-                version < live.version && believed
+                let earlier = version < live.version;
+                if report.boot != 0 && report.boot == live.boot {
+                    return earlier;
+                }
+                // Another start. If its disk was full before, it may count from less again.
+                // One of the previous release does not say when it started.
+                let (started, known) = (report.started_at_ms, live.started_at_ms);
+                let earlier = match started.cmp(&known) {
+                    Ordering::Equal => earlier,
+                    _ if started == 0 || known == 0 => earlier,
+                    order => order.is_lt(),
+                };
+                earlier && now.since(live.heard_at) < FORGET_AFTER
             });
             if !old {
                 let same = self.devices.get(&id).filter(|live| {
@@ -59,6 +75,8 @@ impl LiveState {
                     changed,
                     version,
                     boot: report.boot,
+                    started_at_ms: report.started_at_ms,
+                    unsaved: report.unsaved,
                     heard_at: now,
                     report: device.clone(),
                 };
@@ -98,10 +116,12 @@ impl LiveState {
         live.is_some_and(|live| now.since(live.heard_at) < STALE_AFTER)
     }
 
-    /// Has this device been reported on lately, and later than the given moment?
+    /// Has this device been reported on lately, and later than the given moment? Not if the
+    /// field processor could not save what it reported: after a restart it may hold again
+    /// what it let go of, so nothing may be concluded from it.
     pub fn heard_since(&self, now: Uptime, device: &DeviceId, moment: Uptime) -> bool {
         let live = self.devices.get(device);
-        self.heard(now, device) && live.is_some_and(|live| live.heard_at >= moment)
+        self.heard(now, device) && live.is_some_and(|live| live.heard_at >= moment && !live.unsaved)
     }
 
     /// Every device ever reported on.
@@ -199,13 +219,64 @@ mod tests {
         assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(100)));
     }
 
+    /// Found by seed 2643: plans were taken for gone that came back with a restart, because
+    /// the disk had been full when they were let go.
+    #[test]
+    fn inv_19_nothing_is_concluded_from_what_a_restart_would_undo() {
+        let mut live = LiveState::default();
+        let unsaved = |serial, unsaved| StateReport {
+            serial,
+            unsaved,
+            ..report(1, vec![device("s1", 60)])
+        };
+        let known = |live: &LiveState| {
+            let (now, device) = (at(10), "s1".into());
+            assert!(live.heard(now, &device));
+            live.heard_since(now, &device, at(0))
+        };
+        live.on_report(at(1), &unsaved(1, true));
+        assert!(!known(&live));
+        live.on_report(at(2), &unsaved(2, false));
+        assert!(known(&live));
+    }
+
+    /// Found by seed 1290: a report from before a restart came 17 s late, after a silence.
+    #[test]
+    fn inv_21_starts_are_in_the_order_of_their_clock() {
+        let from = |started_at_ms, revision, kmh| StateReport {
+            boot: 1_000 - started_at_ms,
+            started_at_ms,
+            ..report(revision, vec![device("s1", kmh)])
+        };
+        let mut live = LiveState::default();
+        // The disk was full before the restart, so it counts from less again.
+        live.on_report(at(0), &from(7, 50, 60));
+        live.on_report(at(1), &from(8, 40, 80));
+        assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(80)));
+        live.on_report(at(2), &from(7, 51, 60));
+        live.on_report(at(40_000), &from(7, 52, 60));
+        assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(80)));
+        // This node may hear of the earlier start first when it has heard of none.
+        let mut live = LiveState::default();
+        live.on_report(at(0), &from(7, 50, 60));
+        for revision in 40..50 {
+            live.on_report(at(revision), &from(8, revision, 80));
+            assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(80)));
+        }
+        // Its clock was lost.
+        live.on_report(at(20_000), &from(1, 60, 100));
+        assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(80)));
+        live.on_report(at(61_000), &from(1, 61, 100));
+        assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(100)));
+    }
+
     #[test]
     fn a_replaced_field_processor_is_believed_in_the_end() {
         let mut live = LiveState::default();
         live.on_report(at(0), &report(900, vec![device("s1", 80)]));
-        live.on_report(at(5_000), &report(1, vec![device("s1", 100)]));
+        live.on_report(at(59_999), &report(1, vec![device("s1", 100)]));
         assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(80)));
-        live.on_report(at(12_000), &report(2, vec![device("s1", 100)]));
+        live.on_report(at(60_000), &report(2, vec![device("s1", 100)]));
         assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(100)));
     }
 

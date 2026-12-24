@@ -13,7 +13,7 @@ use caudalis_fp_agent::{
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, Command, LaneState, OutputValue, SourceClass};
-use caudalis_proto::{Bytes, DeviceId, Timestamp, Uptime};
+use caudalis_proto::{Bytes, DeviceId, Now, Timestamp};
 use proptest::prelude::*;
 
 /// Signs that show whatever they are told, except a speed of 13.
@@ -37,7 +37,7 @@ impl Signs {
 impl SignDriver for Signs {
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection> {
         if value.value == Some(Value::SpeedKmh(13)) {
-            return Err(ControllerRejection("no such speed".into()));
+            return Err(ControllerRejection::Refused("no such speed".into()));
         }
         self.0.borrow_mut().insert(device.clone(), value.clone());
         Ok(())
@@ -127,7 +127,7 @@ impl Bench {
             self.signs.clone(),
             self.disk.clone(),
             1,
-            Uptime::default(),
+            Now::default(),
         )
         .unwrap()
     }

@@ -1,15 +1,26 @@
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::{Bytes, DeviceId};
 
-/// A sign controller refused to show a value.
+/// A sign was not brought to show a value.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("controller refused: {0}")]
-pub struct ControllerRejection(pub String);
+pub enum ControllerRejection {
+    /// Its controller says no.
+    #[error("controller refused: {0}")]
+    Refused(String),
+    /// There is no answer from the controller, or no way to it. It may show the value all the
+    /// same.
+    #[error("controller not reached: {0}")]
+    Unreachable(String),
+}
 
 /// The southbound side: drives sign controllers.
 pub trait SignDriver {
     /// Asks the controller to show a value. On an error the sign keeps its present frame.
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection>;
+
+    /// The agent has started, and this is what the device should show. For a driver that may
+    /// not be there yet: it is to see to it when it is.
+    fn expect(&mut self, _device: &DeviceId, _value: &OutputValue) {}
 
     /// Is the device lit and answering?
     fn healthy(&self, device: &DeviceId) -> bool;

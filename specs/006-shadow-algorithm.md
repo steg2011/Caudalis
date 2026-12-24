@@ -62,6 +62,12 @@ and every other node takes the same step and compares the results.
   model that contradicts A8: nodes with different roads cannot be compared. Left to milestone
   M11, which brings versions of the road model.
 - A13. The name of a release is a setting, by default the version of the crate.
+- A15. Two faults of milestone M4 that longer simulation runs found are fixed here (seeds 1290
+  and 2643). A report from before a restart of a field processor could replace a newer one if it
+  came very late: reports now say when the field processor started. And a node concluded from a
+  report that a plan was gone although the field processor could not save that, so that a
+  restart brought the plan back: reports now say so. Both are new fields in `StateReport`. A
+  start that is earlier by the clock is believed after 60 s of silence, in case the clock was lost.
 - A14. A clock set back by up to 4 rounds makes the algorithm wait, not start over.
 - A10. The step also goes to the peer at the active site. It costs nothing and finds a node
   with a bad build.

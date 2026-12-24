@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use caudalis_integration::{Lab, NODES, PLUGIN};
 use caudalis_plugin_sdk::{Guard, IntegrationConfig, SingleActive, run_integration};
+use tokio::sync::Notify;
 
 /// The guards of the instances that are active.
 type Active = Arc<Mutex<BTreeMap<&'static str, Guard>>>;
@@ -38,6 +39,8 @@ fn inv_01_04_one_integration_is_active() {
     lab.lead_etcd_from("a1");
     lab.start_nodes();
     let active = Active::default();
+    let stops = NODES.map(|node| (node, Arc::new(Notify::new())));
+    let stops = BTreeMap::from(stops);
     for node in NODES {
         let config = IntegrationConfig {
             name: PLUGIN.into(),
@@ -47,7 +50,9 @@ fn inv_01_04_one_integration_is_active() {
         let active = active.clone();
         let plugin = Plugin { node, active };
         let clock = lab.record.clock.clone();
-        lab.runtime.spawn(run_integration(config, clock, plugin));
+        let stop = stops[node].clone();
+        lab.runtime
+            .spawn(async move { run_integration(config, clock, plugin, stop.notified()).await });
     }
     let watched = active.clone();
     let watch = lab.runtime.spawn(async move {
@@ -78,5 +83,15 @@ fn inv_01_04_one_integration_is_active() {
     lab.mend();
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(open(&active), [(second, next)]);
+
+    // One that is stopped in good order leaves the lease to others at once.
+    stops[second].notify_one();
+    let taken = || open(&active).iter().any(|(node, _)| *node != second);
+    lab.wait_until(
+        "the lease was given back",
+        Duration::from_millis(1_500),
+        taken,
+    );
+    assert_eq!(open(&active)[0].1, next + 1);
     assert!(!watch.is_finished());
 }

@@ -40,7 +40,8 @@ pub trait Driver {
     /// it showed before.
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), Refused>;
 
-    /// Every sign of this driver as its controller sees it. Called twice a second.
+    /// Every sign of this driver as its controller sees it. Called twice a second. Requests
+    /// wait meanwhile, so return what is known and do not wait for a controller.
     fn signs(&mut self) -> Vec<Sign>;
 }
 

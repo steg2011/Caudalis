@@ -103,7 +103,7 @@ value it takes one from the configuration.
 - **Read first:** `crates/node/src/host.rs`, `crates/etcd/src/lib.rs`, then
   `crates/integration/tests/scenarios.rs`.
 
-## M6 One control algorithm in shadow
+## M6 One control algorithm in shadow: pull request 7, merged 2026-12-24 as 4d91657
 
 - **Added:** detector measurements from the field processors to both sites, queue protection
   by speed limits as a pure function, and a comparator. The active node publishes each step
@@ -112,6 +112,8 @@ value it takes one from the configuration.
   thresholds are provisional and need a traffic engineer), A11 (what the gate asks for:
   no mismatch, enough steps compared, and that the node by itself would set the same limits),
   A12 (whether changes of the road model go through the shadow step is not settled).
+- **Also fixed:** two faults of M4 that longer simulation runs found (006 A15): what a field
+  processor said before a restart, or could not save, was taken for final.
 - **To think about:** a release that changes the algorithm on purpose never passes the gate,
   because ADR 0011 allows no override. That needs a decision before the first such release.
 - **Read first:** `crates/control/src/speed.rs`, `crates/core/src/shadow.rs`.
@@ -125,6 +127,10 @@ value it takes one from the configuration.
   waits up to 300 ms for a driver, and does nothing else meanwhile), A4 (no answer counts as
   a refusal, and a sign that shows something else is corrected within about a second), A7 (an
   integration gets its lease through its node, not from etcd).
+  Also A13 (how patiently a sign is corrected that shows the wrong thing).
+- **Review found and fixed:** a driver that started later than the agent left signs dark for good
+  and lost an acknowledged command; a status could make the agent undo its own command; a slow
+  driver cost the sessions with both sites.
 - **Not decided here:** who may sign plugins. Nothing is signed yet.
 - **Read first:** `crates/proto/proto/caudalis/plugin/v1/plugin.proto`, then
   `crates/fp-agent/src/driver_link.rs` and `crates/plugin-sdk/src/single.rs`.

@@ -85,8 +85,7 @@ impl Cabinet {
         };
         let signs = RemoteSigns::start(drivers, self.clock.clone()).unwrap();
         let state = StateFile(self.dir.join("state"));
-        let now = self.clock.now().uptime;
-        Agent::start(config, signs, state, random(), now).unwrap()
+        Agent::start(config, signs, state, random(), self.clock.now()).unwrap()
     }
 
     fn shows(&self, sign: &str) -> String {

@@ -211,3 +211,27 @@ fn an_answer_to_another_instance_is_ignored() {
     });
     assert!(!integration.is_active());
 }
+
+/// The answer that says it got the lease is lost. The next one says that it holds it, and it
+/// need not wait for its own lease to run out.
+#[test]
+fn a_lost_answer_costs_little() {
+    let clock = Arc::new(TestClock::default());
+    let mut store = MemoryStore::default();
+    let mut integration = Integration::new("p", "a".into(), 7, clock.clone(), Plugin::default());
+    let mut lost_at = None;
+    while !integration.is_active() {
+        let now = Uptime::from_millis(clock.0.fetch_add(10, Ordering::SeqCst) + 10);
+        assert!(lost_at.is_none_or(|at| now.since(at) < Duration::from_millis(1_000)));
+        let Some(request) = integration.on_tick() else {
+            continue;
+        };
+        let answer = answer(&mut store, now, 0, &request);
+        if lost_at.is_none() && matches!(answer.outcome, Some(Outcome::Granted(_))) {
+            lost_at = Some(now);
+        } else {
+            integration.on_answer(answer);
+        }
+    }
+    assert!(lost_at.is_some());
+}
