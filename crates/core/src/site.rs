@@ -55,7 +55,7 @@ impl Default for SiteConfig {
 
 /// Names one proposal on one node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ProposalId(u64);
+pub struct ProposalId(pub u64);
 
 /// Nothing was proposed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -255,6 +255,8 @@ pub struct SiteCore<S> {
     /// Plans sent in this tenure.
     plans: BTreeMap<PlanId, SentPlan>,
     tenure: Option<Tenure>,
+    /// Who is acting. Empty unless an operator is.
+    operator: String,
     /// Desks of tenures that have ended.
     ended: Vec<CommandDesk>,
     /// Refusals now on the road that the operator knows of.
@@ -288,7 +290,31 @@ impl<S: LogStore> SiteCore<S> {
             refusals: BTreeSet::new(),
             watch_at: Uptime::default(),
             alarms: Vec::new(),
+            operator: String::new(),
         }
+    }
+
+    /// Does something for an operator, whose name goes into the events that this causes.
+    pub fn on_behalf_of<T>(&mut self, operator: &str, action: impl FnOnce(&mut Self) -> T) -> T {
+        operator.clone_into(&mut self.operator);
+        let result = action(self);
+        self.operator.clear();
+        result
+    }
+
+    /// Whether this node may command now, and is not about to hand over.
+    pub fn in_control(&self, now: Uptime) -> Option<u64> {
+        self.authority(now).ok()
+    }
+
+    /// Whether the road model has this device, or a field processor has reported it.
+    pub fn knows(&self, device: &DeviceId) -> bool {
+        corridor_of(&self.planner.road, device).is_some() || self.live.device(device).is_some()
+    }
+
+    /// The road model that proposals are made from.
+    pub fn road(&self) -> &RoadModel {
+        &self.planner.road
     }
 
     /// The right to command and the commands sent.
@@ -381,6 +407,7 @@ impl<S: LogStore> SiteCore<S> {
             node: self.replica.node().as_str().to_owned(),
             at_ms: now.wall.as_millis(),
             change: Some(change),
+            operator: self.operator.clone(),
         };
         if let Err(error) = self.replica.write(epoch, &event) {
             // The command itself has gone out. The road will be compared with the log.

@@ -9,6 +9,7 @@ const FIELD: &str = "caudalis/field/v1/field.proto";
 const CONTROL: &str = "caudalis/control/v1/control.proto";
 const LOG: &str = "caudalis/log/v1/log.proto";
 const LEASE: &str = "caudalis/lease/v1/lease.proto";
+const API: &str = "caudalis/api/v1/api.proto";
 const PLUGIN: &str = "caudalis/plugin/v1/plugin.proto";
 
 fn main() -> std::io::Result<()> {
@@ -26,8 +27,14 @@ fn main() -> std::io::Result<()> {
         .bytes(["."])
         .extern_path(".caudalis.field.v1", "crate::field")
         .extern_path(".caudalis.control.v1", "crate::control")
+        .compile_protos(&[LOG], &["proto"])?;
+    prost_build::Config::new()
+        .bytes(["."])
+        .extern_path(".caudalis.field.v1", "crate::field")
+        .extern_path(".caudalis.control.v1", "crate::control")
+        .extern_path(".caudalis.log.v1", "crate::log")
         .file_descriptor_set_path(out.join("current.bin"))
-        .compile_protos(&[LOG, LEASE, PLUGIN], &["proto"])?;
+        .compile_protos(&[API, LEASE, PLUGIN], &["proto"])?;
     let frozen = prost_build::Config::new().load_fds(&[FIELD, LOG], &["frozen"])?;
     std::fs::write(out.join("frozen.bin"), frozen.encode_to_vec())
 }
