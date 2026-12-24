@@ -15,7 +15,7 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
     AckResult, Command, CommandAction, LaneState, OutputValue, PlanClaim, SourceClass, StateReport,
 };
-use caudalis_proto::{Bytes, DeviceId, Timestamp};
+use caudalis_proto::{Bytes, DeviceId, Timestamp, Uptime};
 use proptest::prelude::*;
 
 #[derive(Default)]
@@ -87,9 +87,12 @@ fn text(text: &str) -> OutputValue {
     Value::Text(text.into()).into()
 }
 
-fn at(millis: u64) -> Timestamp {
-    Timestamp::from_millis(millis)
+fn at(millis: u64) -> Uptime {
+    Uptime::from_millis(millis)
 }
+
+/// No command here is ever late.
+const WALL: Timestamp = Timestamp::from_millis(0);
 
 impl Bench {
     fn start(&self, now: u64) -> Agent<Bench, Bench> {
@@ -198,7 +201,7 @@ impl Centre {
 
 /// Sends a command that must be applied.
 fn apply(agent: &mut Agent<Bench, Bench>, command: &Command) {
-    let ack = agent.on_command(at(0), command);
+    let ack = agent.on_command(WALL, command);
     assert_eq!(ack.result(), AckResult::Applied, "{}", ack.detail);
 }
 
@@ -234,13 +237,13 @@ fn the_centre_cannot_write_the_cabinets_slots() {
     let (bench, mut centre) = (Bench::default(), Centre::default());
     let mut agent = bench.start(0);
     for source in [SourceClass::LocalMaintenance, SourceClass::LocalFallback] {
-        let ack = agent.on_command(at(0), &centre.command("s1", source, None, Some(kmh(50))));
+        let ack = agent.on_command(WALL, &centre.command("s1", source, None, Some(kmh(50))));
         assert_eq!(ack.result(), AckResult::Malformed);
     }
     let mut anonymous = centre.plan("s1", "p", Some(kmh(50)));
     anonymous.plan = None;
     assert_eq!(
-        agent.on_command(at(0), &anonymous).result(),
+        agent.on_command(WALL, &anonymous).result(),
         AckResult::Malformed
     );
     assert_eq!(bench.showing("s1"), kmh(100));
@@ -253,7 +256,7 @@ fn inv_14_a_refused_frame_is_reported_against_its_plan_and_leaves_no_claim() {
     apply(&mut agent, &centre.plan("m1", "p1", Some(text("SLOW"))));
     bench.refuse(&text("QUEUE"));
     let queue = centre.ranked_plan("m1", "p2", 9, 0, Some(text("QUEUE")));
-    let ack = agent.on_command(at(0), &queue);
+    let ack = agent.on_command(WALL, &queue);
     assert_eq!(ack.result(), AckResult::ControllerRejected);
     assert_eq!(ack.plan_id, "p2");
     assert_eq!(bench.showing("m1"), text("SLOW"));
@@ -272,7 +275,7 @@ fn a_release_stands_even_if_the_controller_refuses_what_is_left() {
     let mut agent = bench.start(0);
     apply(&mut agent, &centre.operator("s1", Some(kmh(50))));
     bench.refuse(&kmh(100));
-    let ack = agent.on_command(at(0), &centre.operator("s1", None));
+    let ack = agent.on_command(WALL, &centre.operator("s1", None));
     assert_eq!(ack.result(), AckResult::ControllerRejected);
     assert_eq!(bench.showing("s1"), kmh(50));
     // Still refused, then accepted.
@@ -292,11 +295,11 @@ fn a_release_that_was_refused_survives_a_restart() {
     apply(&mut agent, &centre.operator("s1", Some(kmh(50))));
     bench.refuse(&kmh(100));
     let release = centre.operator("s1", None);
-    let ack = agent.on_command(at(0), &release);
+    let ack = agent.on_command(WALL, &release);
     drop(agent);
     let mut agent = bench.start(0);
     assert_eq!(agent.output("s1"), Some(&kmh(50)));
-    assert_eq!(agent.on_command(at(0), &release), ack);
+    assert_eq!(agent.on_command(WALL, &release), ack);
     bench.accept_everything();
     agent.on_tick(at(1_000));
     assert_eq!(bench.showing("s1"), kmh(100));

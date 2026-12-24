@@ -14,12 +14,19 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
     AckResult, CommandAction, DeviceReport, PlanClaim, PlanValue, Slots, StateReport,
 };
-use caudalis_proto::{DeviceId, PlanId, Timestamp};
+use caudalis_proto::{DeviceId, Now, PlanId, Timestamp, Uptime};
 
 const PLAN_TIMEOUT: u64 = 3_000;
 
-fn at(millis: u64) -> Timestamp {
-    Timestamp::from_millis(millis)
+fn up(millis: u64) -> Uptime {
+    Uptime::from_millis(millis)
+}
+
+fn at(millis: u64) -> Now {
+    Now {
+        wall: Timestamp::from_millis(1_000_000 + millis),
+        uptime: up(millis),
+    }
 }
 
 fn road_devices(road: &RoadModel) -> BTreeSet<DeviceId> {
@@ -100,7 +107,7 @@ impl Bench {
             road: Road::new(),
         };
         bench.wait(5);
-        bench.core.on_report(at(bench.now), &bench.road.report());
+        bench.core.on_report(up(bench.now), &bench.road.report());
         bench
     }
 
@@ -115,9 +122,10 @@ impl Bench {
     fn tick(&mut self) {
         let now = at(self.now);
         if let Some(request) = self.core.on_tick(now) {
-            let outcome = self.store.apply(now, &request.scope, &request.op);
+            let outcome = self.store.apply(now.uptime, &request.scope, &request.op);
             let id = request.id;
-            self.core.on_store_reply(now, &StoreReply { id, outcome });
+            self.core
+                .on_store_reply(now.uptime, &StoreReply { id, outcome });
         }
     }
 
@@ -141,13 +149,13 @@ impl Bench {
     }
 
     fn report(&mut self) {
-        self.core.on_report(at(self.now), &self.road.report());
+        self.core.on_report(up(self.now), &self.road.report());
     }
 }
 
 fn core(node: &str, boot: u64) -> SiteCore {
     let config = LeaseConfig::new(Scope("all".into()), node.into(), "a".into(), 3);
-    let lease = LeaseManager::new(config, boot, at(0));
+    let lease = LeaseManager::new(config, boot, up(0));
     let commander = Commander::new(lease, vec!["a1".into(), "b1".into()], DEFAULT_VALIDITY);
     let planner = PlanState {
         road: fixture::road(),
@@ -181,7 +189,7 @@ fn inv_32_a_proposal_sends_nothing() {
     assert!(!proposal.devices.is_empty());
     bench.wait(PLAN_TIMEOUT * 2);
     assert!(bench.core.commander().desk().unwrap().sent().is_empty());
-    assert!(bench.core.active_plans(at(bench.now)).is_empty());
+    assert!(bench.core.active_plans(up(bench.now)).is_empty());
 }
 
 #[test]
@@ -334,11 +342,11 @@ fn inv_21_another_node_learns_the_plans_from_reports_and_can_clear_them() {
     bench.core = core("a2", 200);
     bench.now += 10_000;
     bench.wait(5);
-    assert!(bench.core.active_plans(at(bench.now)).is_empty());
+    assert!(bench.core.active_plans(up(bench.now)).is_empty());
     let clear = bench.core.clear(at(bench.now), &plan);
     assert_eq!(clear, Err(ClearError::Unknown));
     bench.report();
-    let active = bench.core.active_plans(at(bench.now));
+    let active = bench.core.active_plans(up(bench.now));
     assert_eq!(active[&plan].len(), sent.len());
 
     let releases = bench.core.clear(at(bench.now), &plan).unwrap();
@@ -346,9 +354,9 @@ fn inv_21_another_node_learns_the_plans_from_reports_and_can_clear_them() {
     let releases_only = |d: &Dispatch| d.command.action() == CommandAction::Release;
     assert!(releases.iter().all(releases_only));
     // In force until the signs say otherwise.
-    assert_eq!(bench.core.active_plans(at(bench.now)).len(), 1);
+    assert_eq!(bench.core.active_plans(up(bench.now)).len(), 1);
     bench.obey(&releases);
-    assert!(bench.core.active_plans(at(bench.now)).is_empty());
+    assert!(bench.core.active_plans(up(bench.now)).is_empty());
     assert_eq!(bench.core.plan_status(&plan), Some(PlanStatus::Applied));
 }
 

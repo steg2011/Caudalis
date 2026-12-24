@@ -14,6 +14,7 @@ pub struct Session {
     servers: Vec<Endpoint>,
     next: usize,
     retry_at: Timestamp,
+    connections: u64,
     connected: Option<Connection>,
 }
 
@@ -25,13 +26,14 @@ struct Connection {
     last_heard: Timestamp,
 }
 
-/// A change in a session.
+/// A change in a session, as the client sees it. The number identifies the connection, and
+/// goes up with each one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionChange {
     /// Connected to this server.
-    Up(Endpoint),
+    Up(Endpoint, u64),
     /// The connection to this server is over.
-    Down(Endpoint),
+    Down(Endpoint, u64),
 }
 
 impl Session {
@@ -41,6 +43,7 @@ impl Session {
             servers,
             next: 0,
             retry_at: now,
+            connections: 0,
             connected: None,
         }
     }
@@ -53,7 +56,8 @@ impl Session {
     /// Closes the connection, as when the client process ends.
     pub fn close(&mut self, now: Timestamp) -> Option<SessionChange> {
         self.retry_at = now;
-        self.connected.take().map(|c| SessionChange::Down(c.server))
+        let connection = self.connected.take()?;
+        Some(SessionChange::Down(connection.server, self.connections))
     }
 
     /// Checks the connection, or tries the next server if one is due. `boot_of` gives the
@@ -89,7 +93,8 @@ impl Session {
                     boot,
                     last_heard: now,
                 });
-                Some(SessionChange::Up(server))
+                self.connections += 1;
+                Some(SessionChange::Up(server, self.connections))
             }
             None => {
                 self.back_off(now, rng);
@@ -127,11 +132,11 @@ mod tests {
         use SessionChange::{Down, Up};
         let kinds: Vec<_> = changes.iter().map(|(_, c)| c.clone()).collect();
         let expected = [
-            Up("a1".into()),
-            Down("a1".into()),
-            Up("a2".into()),
-            Down("a2".into()),
-            Up("a2".into()),
+            Up("a1".into(), 1),
+            Down("a1".into(), 1),
+            Up("a2".into(), 2),
+            Down("a2".into(), 2),
+            Up("a2".into(), 3),
         ];
         assert_eq!(kinds, expected);
         assert!((2_900..3_100).contains(&changes[1].0), "{changes:?}");

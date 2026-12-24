@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use caudalis_control::PlanValues;
 use caudalis_proto::field::{DeviceReport, StateReport};
-use caudalis_proto::{DeviceId, PlanId, Timestamp};
+use caudalis_proto::{DeviceId, PlanId, Uptime};
 
 /// How long a device may go unreported before it counts as unavailable. Field processors
 /// report everything every 5 s, so this allows for two lost reports.
@@ -12,7 +12,7 @@ pub const STALE_AFTER: Duration = Duration::from_secs(12);
 #[derive(Clone, Debug)]
 struct Live {
     revision: u64,
-    heard_at: Timestamp,
+    heard_at: Uptime,
     report: DeviceReport,
 }
 
@@ -27,7 +27,7 @@ pub struct LiveState {
 
 impl LiveState {
     /// Takes a report. Reports may arrive twice or out of order.
-    pub fn on_report(&mut self, now: Timestamp, report: &StateReport) {
+    pub fn on_report(&mut self, now: Uptime, report: &StateReport) {
         for device in &report.devices {
             let id = DeviceId::new(&device.device_id);
             // A device that has been silent this long may have a new field processor, which
@@ -53,7 +53,7 @@ impl LiveState {
 
     /// Can a plan count on this device? Not if it is silent, faulty, or in the hands of
     /// somebody at the cabinet, since no command from here would show on it (ADR 0006).
-    pub fn available(&self, now: Timestamp, device: &DeviceId) -> bool {
+    pub fn available(&self, now: Uptime, device: &DeviceId) -> bool {
         self.devices.get(device).is_some_and(|live| {
             let slots = live.report.slots.as_ref();
             now.since(live.heard_at) < STALE_AFTER
@@ -89,8 +89,8 @@ mod tests {
     use caudalis_proto::field::output_value::Value;
     use caudalis_proto::field::{PlanClaim, PlanValue, Slots};
 
-    fn at(millis: u64) -> Timestamp {
-        Timestamp::from_millis(millis)
+    fn at(millis: u64) -> Uptime {
+        Uptime::from_millis(millis)
     }
 
     fn device(id: &str, kmh: u32) -> DeviceReport {

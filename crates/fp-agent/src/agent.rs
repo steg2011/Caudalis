@@ -8,7 +8,7 @@ use caudalis_proto::field::{
 };
 use caudalis_proto::{
     CommandHeader, DecodeError, DeviceId, FieldProcessorId, Instruction, Message, PlanId, SiteId,
-    Timestamp,
+    Timestamp, Uptime,
 };
 use tracing::{debug, error, info, warn};
 
@@ -43,7 +43,7 @@ impl DeviceKind {
 }
 
 /// Settings of one device.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DeviceConfig {
     /// What it can display.
     pub kind: DeviceKind,
@@ -55,7 +55,7 @@ pub struct DeviceConfig {
 }
 
 /// Settings of one field processor.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AgentConfig {
     /// This field processor.
     pub id: FieldProcessorId,
@@ -132,11 +132,11 @@ pub struct Agent<D, S> {
     unsaved: bool,
     connected: BTreeSet<SiteId>,
     /// When the last site was lost. `None` while one is connected.
-    cut_off_since: Option<Timestamp>,
+    cut_off_since: Option<Uptime>,
     algorithm_timed_out: bool,
     hold_expired: bool,
-    retry_at: Timestamp,
-    snapshot_at: Timestamp,
+    retry_at: Uptime,
+    snapshot_at: Uptime,
     changed: BTreeSet<DeviceId>,
 }
 
@@ -147,7 +147,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         config: AgentConfig,
         driver: D,
         store: S,
-        now: Timestamp,
+        now: Uptime,
     ) -> Result<Self, StartError> {
         let saved = match store.load()? {
             Some(bytes) => AgentState::decode(bytes)?,
@@ -374,7 +374,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     }
 
     /// A session to a site has opened.
-    pub fn on_connect(&mut self, now: Timestamp, site: SiteId) {
+    pub fn on_connect(&mut self, now: Uptime, site: SiteId) {
         self.connected.insert(site);
         self.cut_off_since = None;
         self.algorithm_timed_out = false;
@@ -383,7 +383,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     }
 
     /// A session to a site has closed.
-    pub fn on_disconnect(&mut self, now: Timestamp, site: &SiteId) {
+    pub fn on_disconnect(&mut self, now: Uptime, site: &SiteId) {
         self.connected.remove(site);
         if self.connected.is_empty() && self.cut_off_since.is_none() {
             self.cut_off_since = Some(now);
@@ -391,7 +391,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     }
 
     /// Does what is due. Call it several times a second.
-    pub fn on_tick(&mut self, now: Timestamp) -> Vec<AgentEvent> {
+    pub fn on_tick(&mut self, now: Uptime) -> Vec<AgentEvent> {
         let events = self.check_outage(now);
         if now >= self.retry_at {
             self.retry_at = now + RETRY_EVERY;
@@ -411,7 +411,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     }
 
     /// INV-16: what to give up when nobody has been in touch for too long.
-    fn check_outage(&mut self, now: Timestamp) -> Vec<AgentEvent> {
+    fn check_outage(&mut self, now: Uptime) -> Vec<AgentEvent> {
         let Some(since) = self.cut_off_since else {
             return Vec::new();
         };
@@ -448,7 +448,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     }
 
     /// The report that is due to every connected site, if any (ADR 0005).
-    pub fn take_report(&mut self, now: Timestamp) -> Option<StateReport> {
+    pub fn take_report(&mut self, now: Uptime) -> Option<StateReport> {
         let snapshot = now >= self.snapshot_at;
         if self.connected.is_empty() || !(snapshot || !self.changed.is_empty()) {
             return None;
@@ -483,6 +483,11 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     /// The slots of a device.
     pub fn slots(&self, device: &str) -> Option<&Slots> {
         self.devices.get(device).map(|d| &d.slots)
+    }
+
+    /// Is the disk behind? A restart now would lose what the last events changed.
+    pub fn unsaved(&self) -> bool {
+        self.unsaved
     }
 
     /// The highest lease epoch seen.

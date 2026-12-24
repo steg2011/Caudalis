@@ -13,7 +13,7 @@ use caudalis_fp_agent::{
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, Command, LaneState, OutputValue, SourceClass};
-use caudalis_proto::{Bytes, DeviceId, Timestamp};
+use caudalis_proto::{Bytes, DeviceId, Timestamp, Uptime};
 use proptest::prelude::*;
 
 /// Signs that show whatever they are told, except a speed of 13.
@@ -122,7 +122,13 @@ impl Bench {
             snapshot_every: Duration::from_secs(5),
         };
         change(&mut config);
-        Agent::start(config, self.signs.clone(), self.disk.clone(), at(0)).unwrap()
+        Agent::start(
+            config,
+            self.signs.clone(),
+            self.disk.clone(),
+            Uptime::default(),
+        )
+        .unwrap()
     }
 }
 

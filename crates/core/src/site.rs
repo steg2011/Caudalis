@@ -4,7 +4,7 @@ use std::time::Duration;
 use caudalis_control::{Conflict, Incident, PlanEvent, PlanState, PlanValues, Proposal, step};
 use caudalis_lease::{StoreReply, StoreRequest};
 use caudalis_proto::field::{CommandAck, OutputValue, PlanClaim, StateReport};
-use caudalis_proto::{DeviceId, PlanId, Timestamp};
+use caudalis_proto::{DeviceId, Now, PlanId, Uptime};
 use tracing::{info, warn};
 
 use crate::{
@@ -100,7 +100,7 @@ struct SentPlan {
     values: PlanValues,
     /// Signs it was computed around that have not come back.
     skipped: BTreeSet<DeviceId>,
-    sent_at: Timestamp,
+    sent_at: Uptime,
     commands: Vec<CommandId>,
     /// The timeout has passed, and the operator was told if need be.
     timed_out: bool,
@@ -148,14 +148,14 @@ impl SiteCore {
     }
 
     /// Takes a report from a field processor.
-    pub fn on_report(&mut self, now: Timestamp, report: &StateReport) {
+    pub fn on_report(&mut self, now: Uptime, report: &StateReport) {
         self.live.on_report(now, report);
     }
 
     /// Passes on an operator's command for one device. No value empties the operator slot.
     pub fn command(
         &mut self,
-        now: Timestamp,
+        now: Now,
         device: &DeviceId,
         value: Option<OutputValue>,
     ) -> Result<Dispatch, NotInControl> {
@@ -165,7 +165,7 @@ impl SiteCore {
     /// Passes on a control algorithm's command. No value empties the algorithm slot.
     pub fn algorithm_command(
         &mut self,
-        now: Timestamp,
+        now: Now,
         device: &DeviceId,
         value: Option<OutputValue>,
     ) -> Result<Dispatch, NotInControl> {
@@ -181,15 +181,11 @@ impl SiteCore {
     ///
     /// Nothing is sent. Only [`SiteCore::confirm`] does that, and only an operator may call
     /// it (INV-32). An earlier proposal for the same incident is withdrawn.
-    pub fn propose(
-        &mut self,
-        now: Timestamp,
-        incident: Incident,
-    ) -> Option<(ProposalId, &Proposal)> {
+    pub fn propose(&mut self, now: Now, incident: Incident) -> Option<(ProposalId, &Proposal)> {
         self.proposals
             .retain(|_, old| old.incident.id != incident.id);
-        self.plan_event(PlanEvent::Active(self.active_plans(now)));
-        self.plan_event(PlanEvent::Unavailable(self.unavailable(now)));
+        self.plan_event(PlanEvent::Active(self.active_plans(now.uptime)));
+        self.plan_event(PlanEvent::Unavailable(self.unavailable(now.uptime)));
         let proposal = self.plan_event(PlanEvent::Incident(incident)).pop()?;
         self.last_proposal += 1;
         let id = ProposalId(self.last_proposal);
@@ -200,14 +196,14 @@ impl SiteCore {
     /// sent together (INV-19). They carry exactly the values the operator saw (INV-18).
     pub fn confirm(
         &mut self,
-        now: Timestamp,
+        now: Now,
         id: ProposalId,
         accept_conflicts: bool,
     ) -> Result<(PlanId, Vec<Dispatch>), ConfirmError> {
-        let epoch = self.commander.authority(now).ok_or(NotInControl)?;
+        let epoch = self.commander.authority(now.uptime).ok_or(NotInControl)?;
         let proposal = self.proposals.get(&id).ok_or(ConfirmError::Unknown)?;
-        let active: BTreeSet<_> = self.active_plans(now).into_keys().collect();
-        let usable = |device| self.live.available(now, device);
+        let active: BTreeSet<_> = self.active_plans(now.uptime).into_keys().collect();
+        let usable = |device| self.live.available(now.uptime, device);
         if proposal.active != active
             || proposal.road_version != self.planner.road.version
             || !proposal.devices.keys().all(usable)
@@ -241,8 +237,8 @@ impl SiteCore {
 
     /// Takes a plan off the road. Works for a plan that another node confirmed too, from
     /// the claims the field processors report.
-    pub fn clear(&mut self, now: Timestamp, plan: &PlanId) -> Result<Vec<Dispatch>, ClearError> {
-        self.commander.authority(now).ok_or(NotInControl)?;
+    pub fn clear(&mut self, now: Now, plan: &PlanId) -> Result<Vec<Dispatch>, ClearError> {
+        self.commander.authority(now.uptime).ok_or(NotInControl)?;
         let mut devices = self.live.devices_of(plan);
         if let Some(sent) = self.plans.get(plan) {
             devices.extend(sent.values.keys().cloned());
@@ -263,7 +259,7 @@ impl SiteCore {
 
     fn send_plan(
         &mut self,
-        now: Timestamp,
+        now: Now,
         plan: &PlanId,
         clearing: bool,
         values: PlanValues,
@@ -276,7 +272,7 @@ impl SiteCore {
             clearing,
             values,
             skipped,
-            sent_at: now,
+            sent_at: now.uptime,
             commands: dispatches
                 .iter()
                 .map(|d| CommandId::of(&d.command))
@@ -324,7 +320,7 @@ impl SiteCore {
     ///
     /// The field processors decide (ADR 0005). This node's own commands count only until
     /// the reports have had time to catch up with them.
-    pub fn active_plans(&self, now: Timestamp) -> BTreeMap<PlanId, PlanValues> {
+    pub fn active_plans(&self, now: Uptime) -> BTreeMap<PlanId, PlanValues> {
         let mut active = self.live.plans();
         for (id, plan) in &self.plans {
             if now.since(plan.sent_at) >= STALE_AFTER {
@@ -340,7 +336,7 @@ impl SiteCore {
         active
     }
 
-    fn unavailable(&self, now: Timestamp) -> BTreeSet<DeviceId> {
+    fn unavailable(&self, now: Uptime) -> BTreeSet<DeviceId> {
         let corridors = self.planner.road.corridors.values();
         let gantries = corridors.flat_map(|c| &c.gantries);
         gantries
@@ -371,10 +367,10 @@ impl SiteCore {
     }
 
     /// Does what is due. Returns the next request for the lease store.
-    pub fn on_tick(&mut self, now: Timestamp) -> Option<StoreRequest> {
+    pub fn on_tick(&mut self, now: Now) -> Option<StoreRequest> {
         let request = self.commander.on_tick(now);
         let due = |plan: &SentPlan| {
-            !plan.timed_out && now.since(plan.sent_at) >= self.config.plan_timeout
+            !plan.timed_out && now.uptime.since(plan.sent_at) >= self.config.plan_timeout
         };
         let late: Vec<_> = self.plans.iter().filter(|(_, p)| due(p)).collect();
         let late: Vec<_> = late
@@ -391,7 +387,7 @@ impl SiteCore {
             let returned: Vec<_> = plan
                 .skipped
                 .iter()
-                .filter(|device| self.live.available(now, device))
+                .filter(|device| self.live.available(now.uptime, device))
                 .cloned()
                 .collect();
             for device in returned {
@@ -424,7 +420,7 @@ impl SiteCore {
     /// Returns the desk of a tenure that has ended, with what was known of its commands. An
     /// operator is told at once about a plan that was still unconfirmed, because no later
     /// reply can be matched to it.
-    pub fn on_store_reply(&mut self, now: Timestamp, reply: &StoreReply) -> Option<CommandDesk> {
+    pub fn on_store_reply(&mut self, now: Uptime, reply: &StoreReply) -> Option<CommandDesk> {
         let unconfirmed: Vec<_> = self
             .plans
             .iter()

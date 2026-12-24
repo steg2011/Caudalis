@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use caudalis_proto::{SiteId, Timestamp};
+use caudalis_proto::{SiteId, Uptime};
 
 use crate::{LeaseId, Scope, StoreOp, StoreOutcome};
 
@@ -10,7 +10,7 @@ struct Tenure {
     lease: LeaseId,
     site: SiteId,
     ttl: Duration,
-    expires_at: Timestamp,
+    expires_at: Uptime,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -21,18 +21,38 @@ struct Record {
 
 /// A lease store in memory, for simulation and tests. It answers as etcd would while etcd
 /// has a quorum.
+///
+/// By default a lease is free the moment it runs out. etcd is slower: see
+/// [`MemoryStore::with_late_revocation`].
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
     records: BTreeMap<Scope, Record>,
+    late_revocation: bool,
 }
 
 impl MemoryStore {
-    /// Performs one operation at the store's own time.
-    pub fn apply(&mut self, now: Timestamp, scope: &Scope, op: &StoreOp) -> StoreOutcome {
-        let record = self.records.entry(scope.clone()).or_default();
-        if record.tenure.as_ref().is_some_and(|t| now >= t.expires_at) {
-            record.tenure = None;
+    /// Creates a store in which a lease that has run out can no longer be renewed, but is
+    /// free only after [`revoke_expired`](Self::revoke_expired).
+    pub fn with_late_revocation() -> Self {
+        Self {
+            records: BTreeMap::new(),
+            late_revocation: true,
         }
+    }
+
+    /// Frees every lease that has run out. An etcd leader does this twice a second.
+    pub fn revoke_expired(&mut self, now: Uptime) {
+        for record in self.records.values_mut() {
+            record.tenure.take_if(|t| now >= t.expires_at);
+        }
+    }
+
+    /// Performs one operation at the store's own time.
+    pub fn apply(&mut self, now: Uptime, scope: &Scope, op: &StoreOp) -> StoreOutcome {
+        if !self.late_revocation {
+            self.revoke_expired(now);
+        }
+        let record = self.records.entry(scope.clone()).or_default();
         match (op, &mut record.tenure) {
             (StoreOp::Read, Some(tenure)) => StoreOutcome::Held {
                 lease: tenure.lease,
@@ -68,7 +88,7 @@ impl MemoryStore {
                 }
             }
             (StoreOp::Renew { lease, epoch }, Some(tenure))
-                if tenure.lease == *lease && record.epoch == *epoch =>
+                if tenure.lease == *lease && record.epoch == *epoch && now < tenure.expires_at =>
             {
                 tenure.expires_at = now + tenure.ttl;
                 StoreOutcome::Renewed {
@@ -85,10 +105,11 @@ impl MemoryStore {
         }
     }
 
-    /// Restarts every TTL, as etcd does when it elects a new leader.
-    pub fn extend_all(&mut self, now: Timestamp) {
+    /// Restarts every TTL and adds `extra`, as etcd does with its election timeout when it
+    /// elects a new leader. That includes a lease that ran out but was not yet revoked.
+    pub fn extend_all(&mut self, now: Uptime, extra: Duration) {
         for tenure in self.records.values_mut().filter_map(|r| r.tenure.as_mut()) {
-            tenure.expires_at = tenure.expires_at.max(now + tenure.ttl);
+            tenure.expires_at = tenure.expires_at.max(now + tenure.ttl + extra);
         }
     }
 }
@@ -97,8 +118,8 @@ impl MemoryStore {
 mod tests {
     use super::*;
 
-    fn at(millis: u64) -> Timestamp {
-        Timestamp::from_millis(millis)
+    fn at(millis: u64) -> Uptime {
+        Uptime::from_millis(millis)
     }
 
     fn acquire(id: u64) -> StoreOp {
@@ -197,14 +218,31 @@ mod tests {
     }
 
     #[test]
+    fn a_lease_that_ran_out_is_not_free_until_it_is_revoked() {
+        let mut store = MemoryStore::with_late_revocation();
+        apply(&mut store, 0, acquire(1));
+        let renew = StoreOp::Renew {
+            lease: LeaseId(1),
+            epoch: 1,
+        };
+        assert_eq!(apply(&mut store, 2_000, renew), StoreOutcome::NotHeld);
+        assert!(matches!(
+            apply(&mut store, 2_000, acquire(2)),
+            StoreOutcome::Held { .. }
+        ));
+        store.revoke_expired(at(2_000));
+        assert_eq!(apply(&mut store, 2_000, acquire(2)), granted(2, 2_000));
+    }
+
+    #[test]
     fn a_new_leader_restarts_the_ttl() {
         let mut store = MemoryStore::default();
         apply(&mut store, 0, acquire(1));
-        store.extend_all(at(1_900));
+        store.extend_all(at(1_900), Duration::from_millis(500));
         assert!(matches!(
-            apply(&mut store, 3_899, StoreOp::Read),
+            apply(&mut store, 4_399, StoreOp::Read),
             StoreOutcome::Held { .. }
         ));
-        assert_eq!(apply(&mut store, 3_900, StoreOp::Read), StoreOutcome::Free);
+        assert_eq!(apply(&mut store, 4_400, StoreOp::Read), StoreOutcome::Free);
     }
 }

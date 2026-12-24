@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use caudalis_core::{CommandDesk, CommandId, Commander, DEFAULT_VALIDITY};
 use caudalis_fp_agent::{Agent, AgentConfig, DeviceKind};
-use caudalis_gateway::{Delivery, Gateway, Routes};
+use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_proto::field::{Command, CommandAck, OutputValue, SourceClass};
-use caudalis_proto::{Bytes, DeviceId, FieldProcessorId, Message, Timestamp};
+use caudalis_proto::{Bytes, DeviceId, FieldProcessorId, Message, Timestamp, Uptime};
 
 use crate::etcd::EtcdCluster;
 use crate::sessions::{Session, SessionChange};
@@ -142,6 +142,8 @@ pub struct World {
     paused: BTreeMap<Endpoint, Timestamp>,
     /// Counts starts of each machine.
     boots: BTreeMap<Endpoint, u64>,
+    /// How wrong the site nodes' clocks are, also while they are off.
+    clocks: BTreeMap<Endpoint, NodeClock>,
     /// Present while the machine is up.
     nodes: BTreeMap<Endpoint, SiteNode>,
     fields: BTreeMap<Endpoint, FieldNode>,
@@ -206,6 +208,7 @@ impl World {
             down: BTreeSet::new(),
             paused: BTreeMap::new(),
             boots: BTreeMap::new(),
+            clocks: BTreeMap::from(NODES.map(|(node, _)| (node.into(), NodeClock::default()))),
             nodes: BTreeMap::new(),
             fields,
         };
@@ -291,7 +294,7 @@ impl World {
         let Some(site_node) = self.nodes.get_mut(node) else {
             return false;
         };
-        let clock = site_node.clock.read(self.start, self.now);
+        let clock = site_node.clock.now(self.start, self.now);
         let issued = site_node
             .commander
             .issue(clock, device, SourceClass::Operator, value.clone());
@@ -317,7 +320,7 @@ impl World {
     /// The node that has authority at this moment.
     pub fn holder(&self) -> Option<Endpoint> {
         let has_authority = |node: &SiteNode| {
-            let clock = node.clock.read(self.start, self.now);
+            let clock = node.clock.uptime(self.start, self.now);
             node.commander.authority(clock).is_some()
         };
         self.nodes
@@ -344,7 +347,8 @@ impl World {
         let Some((_, site)) = NODES.into_iter().find(|(name, _)| *name == node.as_str()) else {
             return;
         };
-        let clock = NodeClock::default();
+        // A restart does not mend the machine's clock.
+        let clock = self.clocks.get(node).copied().unwrap_or_default();
         // Its own member, its peer's, the witness, then the other site.
         let mut endpoints = vec![node.clone()];
         endpoints.extend(nodes_at(site).into_iter().filter(|n| n != node));
@@ -356,7 +360,7 @@ impl World {
             site.into(),
             endpoints.len(),
         );
-        let lease = LeaseManager::new(config, self.rng.bits(), clock.read(self.start, self.now));
+        let lease = LeaseManager::new(config, self.rng.bits(), clock.uptime(self.start, self.now));
         let gateways = NODES.iter().map(|(name, _)| (*name).into()).collect();
         let site_node = SiteNode {
             clock,
@@ -404,6 +408,7 @@ impl World {
 
     /// Sets how wrong a site node's clock is. Call it before the run starts.
     pub fn set_node_clock(&mut self, node: &Endpoint, clock: NodeClock) {
+        self.clocks.insert(node.clone(), clock);
         if let Some(node) = self.nodes.get_mut(node) {
             node.clock = clock;
         }
@@ -414,6 +419,25 @@ impl World {
         if let Some(node) = self.fields.get_mut(field) {
             node.clock = clock;
         }
+    }
+
+    /// Sets a machine's clock forward or back, as NTP or a person might.
+    pub fn step_clock(&mut self, machine: &Endpoint, by_ms: i64) {
+        if let Some(clock) = self.clocks.get_mut(machine) {
+            clock.offset_ms += by_ms;
+        }
+        let node = self.nodes.get_mut(machine).map(|n| &mut n.clock);
+        let field = self.fields.get_mut(machine).map(|f| &mut f.clock);
+        if let Some(clock) = node.or(field) {
+            clock.offset_ms += by_ms;
+            self.note(format!("{machine} clock stepped by {by_ms} ms"));
+        }
+    }
+
+    /// Makes every link carry every message, at an ordinary speed.
+    pub fn mend_links(&mut self) {
+        self.net.set_all(LinkProfile::steady(10));
+        self.note("links are good");
     }
 
     /// Stops a field processor's agent. Its signs keep their frames.
@@ -559,10 +583,16 @@ impl World {
         runs(a) && runs(b) && net.connected(a, b)
     }
 
+    /// The etcd leader's uptime. Its clock is as good as true time.
+    fn etcd_uptime(&self) -> Uptime {
+        Uptime::default() + self.now.since(self.start)
+    }
+
     fn tick(&mut self) {
+        let up = self.etcd_uptime();
         let (net, down, paused) = (&self.net, &self.down, &self.paused);
         let linked = |a: &Endpoint, b: &Endpoint| Self::linked(net, down, paused, a, b);
-        if let Some(leader) = self.etcd.on_tick(self.now, &mut self.rng, linked) {
+        if let Some(leader) = self.etcd.on_tick(up, &mut self.rng, linked) {
             self.note(format!("etcd elected {leader}"));
         }
         self.tick_nodes();
@@ -575,7 +605,7 @@ impl World {
             if self.paused.contains_key(name) {
                 continue;
             }
-            let clock = node.clock.read(self.start, self.now);
+            let clock = node.clock.now(self.start, self.now);
             if let Some(request) = node.commander.on_tick(clock)
                 && let Some(member) = node.endpoints.get(request.endpoint)
             {
@@ -633,17 +663,22 @@ impl World {
     fn session_changed(&mut self, field: &Endpoint, change: SessionChange) {
         let id = FieldProcessorId::new(field.as_str());
         match change {
-            SessionChange::Up(server) => {
+            SessionChange::Up(server, session) => {
                 if let Some(node) = self.nodes.get_mut(&server) {
-                    node.gateway.on_connect(id);
+                    node.gateway.on_connect(id, SessionId(session));
                 }
                 self.note(format!("{field} connected to {server}"));
             }
-            SessionChange::Down(server) => {
-                if let Some(node) = self.nodes.get_mut(&server) {
-                    node.gateway.on_disconnect(&id);
-                }
+            SessionChange::Down(server, session) => {
                 self.note(format!("{field} disconnected from {server}"));
+                // The server is told nothing. It finds out by itself, maybe after the
+                // field processor has come back.
+                let wait = Duration::from_millis(self.rng.between(0, 2_000));
+                self.after(wait, move |world| {
+                    if let Some(node) = world.nodes.get_mut(&server) {
+                        node.gateway.on_disconnect(&id, SessionId(session));
+                    }
+                });
             }
         }
     }
@@ -651,7 +686,8 @@ impl World {
     fn store_request(&mut self, member: &Endpoint, node: &Endpoint, request: &StoreRequest) {
         let (net, down, paused) = (&self.net, &self.down, &self.paused);
         let linked = |a: &Endpoint, b: &Endpoint| Self::linked(net, down, paused, a, b);
-        let Some(reply) = self.etcd.answer(self.now, member, request, linked) else {
+        let up = Uptime::default() + self.now.since(self.start);
+        let Some(reply) = self.etcd.answer(up, member, request, linked) else {
             return;
         };
         if let StoreOutcome::Granted { epoch, .. } = reply.outcome {
@@ -672,7 +708,7 @@ impl World {
         let Some(node) = self.nodes.get_mut(name) else {
             return;
         };
-        let clock = node.clock.read(self.start, self.now);
+        let clock = node.clock.uptime(self.start, self.now);
         let ended = node.commander.on_store_reply(clock, reply);
         let authority = node
             .commander

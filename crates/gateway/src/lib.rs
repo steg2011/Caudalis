@@ -6,7 +6,7 @@
 //! What does not: control authority. A gateway delivers for whichever site holds the lease
 //! and never decides whether a command is current. The field processor does.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use caudalis_proto::field::{AckResult, Command, CommandAck, StateReport};
 use caudalis_proto::{DeviceId, FieldProcessorId};
@@ -27,11 +27,17 @@ pub enum Delivery {
     Refuse(CommandAck),
 }
 
+/// Identifies one connection of a field processor to this node. Never used again, not even
+/// by the same field processor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionId(pub u64);
+
 /// The field gateway of one node.
 #[derive(Clone, Debug)]
 pub struct Gateway {
     routes: Routes,
-    sessions: BTreeSet<FieldProcessorId>,
+    /// The latest session of each field processor that has one.
+    sessions: BTreeMap<FieldProcessorId, SessionId>,
 }
 
 impl Gateway {
@@ -39,18 +45,23 @@ impl Gateway {
     pub fn new(routes: Routes) -> Self {
         Self {
             routes,
-            sessions: BTreeSet::new(),
+            sessions: BTreeMap::new(),
         }
     }
 
     /// A field processor has opened a session with this node.
-    pub fn on_connect(&mut self, field: FieldProcessorId) {
-        self.sessions.insert(field);
+    pub fn on_connect(&mut self, field: FieldProcessorId, session: SessionId) {
+        self.sessions.insert(field, session);
     }
 
     /// A field processor's session with this node has ended.
-    pub fn on_disconnect(&mut self, field: &FieldProcessorId) {
-        self.sessions.remove(field);
+    ///
+    /// A server can take a while to notice that a connection is dead. By then the field
+    /// processor may have a new session, which this must leave alone.
+    pub fn on_disconnect(&mut self, field: &FieldProcessorId, session: SessionId) {
+        if self.sessions.get(field) == Some(&session) {
+            self.sessions.remove(field);
+        }
     }
 
     /// Checks a command from the core and finds the field processor to send it to.
@@ -65,7 +76,7 @@ impl Gateway {
             }
         };
         match self.routes.get(&header.device) {
-            Some(field) if self.sessions.contains(field) => Delivery::Forward(field.clone()),
+            Some(field) if self.sessions.contains_key(field) => Delivery::Forward(field.clone()),
             Some(_) => Delivery::NoSession,
             None => {
                 warn!(device = %header.device, epoch = header.epoch, "no route to device");
@@ -106,8 +117,8 @@ mod tests {
         let routes = [("s1", "fp1"), ("s2", "fp2")];
         let routes = routes.map(|(device, field)| (device.into(), field.into()));
         let mut gateway = Gateway::new(Routes::from(routes));
-        gateway.on_connect("fp1".into());
-        gateway.on_connect("fp2".into());
+        gateway.on_connect("fp1".into(), SessionId(1));
+        gateway.on_connect("fp2".into(), SessionId(2));
         gateway
     }
 
@@ -141,10 +152,19 @@ mod tests {
     #[test]
     fn says_nothing_without_a_session() {
         let mut gateway = gateway();
-        gateway.on_disconnect(&"fp2".into());
+        gateway.on_disconnect(&"fp2".into(), SessionId(2));
         assert_eq!(gateway.on_command(&command("s2")), Delivery::NoSession);
-        gateway.on_connect("fp2".into());
+        gateway.on_connect("fp2".into(), SessionId(3));
         assert_ne!(gateway.on_command(&command("s2")), Delivery::NoSession);
+    }
+
+    #[test]
+    fn a_late_disconnect_leaves_the_new_session_alone() {
+        let mut gateway = gateway();
+        gateway.on_connect("fp2".into(), SessionId(3));
+        gateway.on_disconnect(&"fp2".into(), SessionId(2));
+        let to_fp2 = Delivery::Forward("fp2".into());
+        assert_eq!(gateway.on_command(&command("s2")), to_fp2);
     }
 
     #[test]
