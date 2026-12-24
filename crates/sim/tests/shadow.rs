@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use caudalis_control::{SpeedRules, fixture};
-use caudalis_core::Alarm;
+use caudalis_core::{Alarm, ShadowCounts};
 use caudalis_fp_agent::Reading;
 use caudalis_sim::{Endpoint, Event, LinkProfile, World, WorldConfig, check};
 
@@ -40,6 +40,11 @@ fn limits(world: &World, node: &str) -> Vec<(String, u32)> {
     limits.map(|l| (l.device_id.clone(), l.kmh)).collect()
 }
 
+fn counts(world: &World, node: &Endpoint) -> ShadowCounts {
+    let core = world.core(node).unwrap();
+    core.shadow_counts(core.release())
+}
+
 fn mismatches(world: &World) -> Vec<(Endpoint, Duration)> {
     let history = world.history();
     let entries = history.entries.iter();
@@ -65,7 +70,7 @@ fn inv_30_32_every_node_sees_the_queue_and_commands_nothing() {
     }
     let holder = world.holder().unwrap();
     for node in NODES.map(Endpoint::new) {
-        let counts = world.core(&node).unwrap().shadow_counts();
+        let counts = counts(&world, &node);
         assert_eq!(counts.may_take_over(4), node != holder, "{node} {counts:?}");
         assert_eq!((counts.mismatched, counts.skipped), (0, 0));
     }
@@ -90,9 +95,9 @@ fn inv_30_a_takeover_changes_no_limit() {
     assert_eq!(limits(&world, new.as_str()), before);
     let mut others = NODES.map(Endpoint::new).into_iter();
     let other = others.find(|n| *n != old && *n != new).unwrap();
-    let steps = world.core(&other).unwrap().shadow_counts().compared;
+    let steps = counts(&world, &other).compared;
     world.run_for(seconds(20));
-    assert!(world.core(&other).unwrap().shadow_counts().compared > steps);
+    assert!(counts(&world, &other).compared > steps);
     assert_eq!(check(&world.finish()), []);
 }
 
@@ -115,18 +120,15 @@ fn inv_30_a_standby_with_another_answer_is_found_and_kept_out() {
     };
     world.set_speed_rules(&standby, wrong);
     world.start_node(&standby);
-    world.run_for(seconds(4));
-    // As long as traffic is free, there is no difference to see.
-    assert_eq!(mismatches(&world), []);
-    world.run_for(seconds(41));
+    world.run_for(seconds(45));
     let found = mismatches(&world);
     // Once, though it differs in every round.
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].0, standby);
-    let after = found[0].1 - seconds(20);
-    assert!(after <= seconds(35), "after {after:?}");
+    // At its first step, long before there is a queue at 20 s that would show it.
+    assert!(found[0].1 <= seconds(28), "after {:?}", found[0].1);
     for node in NODES.map(Endpoint::new) {
-        let counts = world.core(&node).unwrap().shadow_counts();
+        let counts = counts(&world, &node);
         let good = node != standby && node != holder;
         assert_eq!(counts.may_take_over(3), good, "{node} {counts:?}");
     }

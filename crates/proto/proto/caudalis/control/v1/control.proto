@@ -18,9 +18,17 @@ message SpeedStep {
   repeated caudalis.field.v1.Measurement measurements = 5;
   SpeedState after = 6;
   repeated SpeedLimit limits = 7;
+  // What the sender's algorithm does with a fixed course of traffic, as one number. It tells
+  // releases apart that act differently, even while the traffic is free.
+  fixed64 behaviour = 8;
+  // The release of the sender.
+  string release = 9;
 }
 
 // What queue protection remembers from one round to the next.
+//
+// The nodes compare it field by field. A release that adds a field must leave it out of the
+// comparison with a step of a release that does not have it.
 message SpeedState {
   // The last round taken in. Zero before the first.
   uint64 round = 1;
