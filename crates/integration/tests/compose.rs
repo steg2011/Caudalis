@@ -8,7 +8,7 @@ use std::time::Duration;
 use caudalis_api::{Client, ClientError};
 use caudalis_host::{Clock, SystemClock, random};
 use caudalis_integration::NODES;
-use caudalis_proto::api::{CommandSent, Done, HandOver, NodeStatus, SetOverride, View};
+use caudalis_proto::api::{CommandSent, Done, HandOver, NodeStatus, RoadStatus, SetOverride, View};
 use caudalis_proto::field::output_value::Value;
 
 struct Lab {
@@ -241,7 +241,12 @@ impl Versions<'_> {
     fn wait_for(&self, nodes: &[&str], version: u64) {
         let what = format!("{nodes:?} run version {version}");
         self.lab.wait_until(&what, 30, || {
-            let runs = |node: &&str| self.road(node) == Some((version, String::new()));
+            // The file of the installation is a version 1 too.
+            let assigned = |road: RoadStatus| road.assignment > 0 && road.version == version;
+            let runs = |node: &&str| {
+                let road = self.status(node).and_then(|status| status.road);
+                road.is_some_and(|road| road.problem.is_empty() && assigned(road))
+            };
             nodes.iter().all(runs)
         });
     }
