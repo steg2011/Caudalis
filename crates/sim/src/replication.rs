@@ -16,6 +16,9 @@ const MOST_DEATHS: u32 = 3;
 /// clock may gain and a tick.
 const JOIN: Duration = Duration::from_millis(9_900);
 
+/// How long the lease store may take to answer.
+const ANSWER: Duration = Duration::from_millis(300);
+
 type Records<'a> = BTreeMap<EventId, &'a LogRecord>;
 
 /// What one node had, as far as the history shows.
@@ -23,6 +26,8 @@ type Records<'a> = BTreeMap<EventId, &'a LogRecord>;
 struct Node<'a> {
     log: Records<'a>,
     ready: bool,
+    /// When it stopped being ready, if it has not started again since.
+    ready_until: Option<Timestamp>,
     /// When it last started, or began to catch up again.
     returned_at: Timestamp,
     started_at: Timestamp,
@@ -116,11 +121,15 @@ pub fn replication(history: &History, found: &mut Vec<Violation>) -> Option<Log>
                 let others = others(&nodes, node);
                 let state = nodes.entry(node).or_default();
                 (state.ready, state.returned_at, state.others) = (false, *at, others);
+                state.ready_until = Some(*at);
             }
             Event::Authority { node, epoch, .. }
                 if commanding.insert(node, *epoch) != Some(*epoch) =>
             {
-                if !nodes.get(node).is_some_and(|n| n.ready) {
+                // It may have asked for the lease just before it heard of the other site.
+                let asked = |until: Timestamp| at.since(until) < ANSWER;
+                let ready = |n: &Node| n.ready || n.ready_until.is_some_and(asked);
+                if !nodes.get(node).is_some_and(ready) {
                     report("INV-24", format!("{node} took the lease but is not ready"));
                 }
             }

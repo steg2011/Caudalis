@@ -128,7 +128,7 @@ impl Bench {
             claim_hold: Duration::from_millis(HOLD),
             snapshot_every: Duration::from_secs(5),
         };
-        Agent::start(config, self.clone(), self.clone(), at(now)).unwrap()
+        Agent::start(config, self.clone(), self.clone(), now + 1, at(now)).unwrap()
     }
 
     fn showing(&self, device: &str) -> OutputValue {

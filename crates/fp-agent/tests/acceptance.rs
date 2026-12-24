@@ -126,6 +126,7 @@ impl Bench {
             config,
             self.signs.clone(),
             self.disk.clone(),
+            1,
             Uptime::default(),
         )
         .unwrap()

@@ -807,12 +807,16 @@ fn catches_a_node_that_is_ready_too_soon() {
     let lease = vec![(100, granted("a1", 2)), (101, authority("a1", 2, 900))];
     assert_eq!(run(lease), ["INV-24"]);
     // It was away, though it never stopped.
-    let away = [
-        (0, ready("a1", false)),
-        (1, granted("a1", 2)),
-        (2, authority("a1", 2, 900)),
-    ];
-    assert_eq!(rules_at(away), ["INV-24"]);
+    let away = |at| {
+        [
+            (0, ready("a1", false)),
+            (at, granted("a1", 2)),
+            (at + 1, authority("a1", 2, 900)),
+        ]
+    };
+    assert_eq!(rules_at(away(400)), ["INV-24"]);
+    // This is the answer to a request from before.
+    assert_eq!(rules_at(away(100)), Vec::<&str>::new());
 }
 
 #[test]
