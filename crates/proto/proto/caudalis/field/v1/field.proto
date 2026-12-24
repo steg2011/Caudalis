@@ -200,3 +200,21 @@ message Welcome {
   // The session of the Hello.
   uint64 session = 2;
 }
+
+// Field processor to both sites: what its detectors have measured.
+message Telemetry {
+  string field_processor_id = 1;
+  repeated Measurement measurements = 2;
+}
+
+// One round at one detector station. A round that arrives twice counts once.
+message Measurement {
+  string station_id = 1;
+  // Which ten seconds: the time since 1970 divided by ten seconds.
+  uint64 round = 2;
+  uint32 vehicles = 3;
+  // The mean speed. Zero if no vehicle passed.
+  uint32 speed_kmh = 4;
+  // How much of the time a vehicle stood over the detector, in thousandths.
+  uint32 occupancy_permille = 5;
+}

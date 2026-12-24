@@ -653,6 +653,7 @@ fn catches_a_step_that_is_too_steep() {
         };
         let corridor = Corridor {
             gantries: vec![gantry(100, "s0"), gantry(200, "s1")],
+            stations: BTreeMap::new(),
             normal_kmh: 100,
             max_step_kmh,
             lanes: 1,

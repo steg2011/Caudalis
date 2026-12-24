@@ -32,6 +32,12 @@ pub mod log {
     include!(concat!(env!("OUT_DIR"), "/caudalis.log.v1.rs"));
 }
 
+/// What the control algorithms remember and work out, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod control {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.control.v1.rs"));
+}
+
 /// What is kept in the lease store, version 1.
 #[allow(missing_docs, clippy::all)]
 pub mod lease {

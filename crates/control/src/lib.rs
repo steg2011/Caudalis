@@ -9,9 +9,11 @@
 pub mod fixture;
 mod plan;
 mod road;
+mod speed;
 
 pub use plan::{
     Conflict, ConflictingSigns, Incident, IncidentKind, PlanEvent, PlanRules, PlanState,
     PlanValues, Proposal, Proposed, Response, step,
 };
 pub use road::{Corridor, DEFAULT_MAX_STEP_KMH, Gantry, RoadModel};
+pub use speed::{PROVISIONAL_SPEED_RULES, SpeedRules, speed_step};
