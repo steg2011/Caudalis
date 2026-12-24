@@ -137,7 +137,7 @@ value it takes one from the configuration.
 - **Read first:** `crates/proto/proto/caudalis/plugin/v1/plugin.proto`, then
   `crates/fp-agent/src/driver_link.rs` and `crates/plugin-sdk/src/single.rs`.
 
-## M8 Operator API
+## M8 Operator API: pull request 9, merged 2026-12-24 as fc77be2
 
 - **Added:** `crates/api`: HTTP with JSON made from protobuf messages, a WebSocket that sends
   a snapshot and then every change, three roles, and a client. Events now name the operator.
