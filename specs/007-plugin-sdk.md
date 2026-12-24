@@ -1,0 +1,110 @@
+# Spec 007: Plugin SDK and a sample driver process
+
+- Branch: `m7/plugin-sdk`
+- Status: In progress
+- ADRs relied on: 0002, 0003, 0004, 0005, 0009, 0010
+
+## Goal
+
+Drivers and integrations are processes of their own that talk over the bus, so that a faulty
+one takes nothing else down (ADR 0010). This adds the contract, a Rust SDK for it, the field
+processor's side of a driver, the lease for integrations that may run only once, a conformance
+check for plugins in any language, and one sample driver.
+
+## Out of scope
+
+- Real sign protocols. The sample drives an invented sign that is a file.
+- Bus credentials per plugin (M10), Quadlet files, the plugin manager and the lab flag (M9).
+- Signing. Who may sign is an open question.
+- Detectors behind a driver process. The port for them exists in `crates/fp-agent`; the
+  contract gets a message when the first detector driver is written.
+
+## Assumptions
+
+Drivers:
+
+- A1. A device driver runs in the cabinet beside the field processor agent, because the field
+  processor runs the southbound drivers (`docs/architecture.md`). It reaches the agent over a
+  small NATS server in the cabinet that listens on the loopback address only. So the
+  protocol is one from end to end (ADR 0004), and credentials can limit a driver.
+- A2. The configuration of the agent says which driver has which devices. A driver cannot
+  claim a device. Subjects: `driver.<driver>.<device>.show` to the driver,
+  `driver.<driver>.<device>.shown` back, and `driver.<driver>.status`.
+- A3. The agent waits up to 300 ms for a driver to show a value, and does nothing else
+  meanwhile. That keeps what spec 001 and 003 prove: an acknowledgement says what the
+  controller did. A driver that misses an answer is not asked again until its next status, so
+  one that hangs costs the cabinet 300 ms and not that much per sign.
+- A4. No answer is reported as a refusal, with the reason. The sign may show the new value all
+  the same. So the driver also says twice a second what each sign shows, and the agent has any
+  sign corrected that shows something else than it should. Until then the sign counts as
+  faulty.
+- A5. A driver touches no sign when it starts, and showing again what a sign shows already
+  must not blank it. The agent does not ask for a value that the driver reports as shown. So
+  restarting either process changes nothing on the road (INV-15).
+- A6. A driver that has said nothing for 2 s is gone, and its devices are faulty. At its start
+  the agent waits up to 3 s for its drivers before it shows the saved outputs.
+
+Integrations at a site:
+
+- A7. An integration runs on every node and talks only to the bus server of that node. It has
+  no access to etcd. It asks the node to carry out operations on the lease named after it,
+  and the node passes them on. The node chooses the scope, the node name and the site, and
+  limits the TTL to 10 s, so a plugin can reach no lease but its own.
+- A8. The SDK contains the same lease manager as the core, so the same fence. `active` and
+  `standby` are callbacks. Before anything that only one may do, the plugin asks the guard
+  that it got with `active`, because a process may be frozen at any point (ADR 0003).
+- A9. The lease of an integration is independent of the control lease. It may be active at the
+  other site.
+
+General:
+
+- A10. The SDK is `crates/plugin-sdk`. Plugins are under `plugins/`, in the same workspace for
+  now. The contract is `caudalis/plugin/v1/plugin.proto`, and plugins in other languages need
+  only that and the subjects.
+- A11. `caudalis-conformance` checks a running driver against the contract. It shows values on
+  the driver's signs, so it is for a test bench.
+- A12. The sample driver takes its settings from the environment.
+
+## Invariants touched
+
+| ID | How this spec touches it |
+|---|---|
+| INV-01, INV-02, INV-04 | One active instance of an integration, through the same lease manager |
+| INV-14 | A refusal by a controller behind a driver process |
+| INV-15 | Restarts of the agent or the driver change no display |
+| INV-10 | A sign that shows something else is corrected |
+
+## Acceptance criteria
+
+- [ ] AC1 (INV-10): after any sequence of commands, lost requests, lost answers, driver
+  restarts and signs that change by themselves, once messages pass again every sign shows what
+  the agent believes. Property test.
+- [ ] AC2: a driver that does not answer costs one wait, not one for each sign.
+- [ ] AC3 (INV-14): a value that the sample driver refuses is acknowledged as refused by the
+  controller, with the reason, over a real bus and a real process.
+- [ ] AC4 (INV-15): killing and restarting the driver process, or the agent, changes no sign. A
+  sign whose display was lost is corrected when the driver is back.
+- [ ] AC5: a driver that is gone makes its devices faulty in the reports, and healthy again when
+  it returns.
+- [ ] AC6 (INV-01, INV-02, INV-04): of four instances of an integration at most one is active at
+  any time, across the loss of the node it runs on, with rising epochs, and a frozen instance
+  finds its guard closed.
+- [ ] AC7: a node refuses lease operations of a plugin that are malformed, and lets it reach
+  only its own scope.
+- [ ] AC8: the conformance check passes for the sample driver, and fails for a driver that
+  breaks any one rule.
+
+## Plan
+
+1. `proto`: the contract. `fp-agent`: the driver link without I/O (AC1, AC2).
+2. `plugin-sdk`: drivers, conformance. `plugins/sample-sign`. (AC8)
+3. `fp-agent`: the driver link over the bus.
+4. `plugin-sdk`, `node`: the lease for integrations (AC7).
+5. `integration`: the sample as a process, single-active over real nodes (AC3 to AC6).
+
+## Handoff
+
+- **Done:** this spec.
+- **Next:** plan step 1.
+- **Failing:** nothing.
+- **Blocked:** nothing.
