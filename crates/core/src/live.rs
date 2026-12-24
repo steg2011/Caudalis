@@ -1,0 +1,188 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use caudalis_control::PlanValues;
+use caudalis_proto::field::{DeviceReport, StateReport};
+use caudalis_proto::{DeviceId, PlanId, Timestamp};
+
+/// How long a device may go unreported before it counts as unavailable. Field processors
+/// report everything every 5 s, so this allows for two lost reports.
+pub const STALE_AFTER: Duration = Duration::from_secs(12);
+
+#[derive(Clone, Debug)]
+struct Live {
+    revision: u64,
+    heard_at: Timestamp,
+    report: DeviceReport,
+}
+
+/// What this site knows about the devices on the road.
+///
+/// It is built from field processor reports and from nothing else (INV-21, ADR 0005). It is
+/// never saved and never copied from the other site.
+#[derive(Clone, Debug, Default)]
+pub struct LiveState {
+    devices: BTreeMap<DeviceId, Live>,
+}
+
+impl LiveState {
+    /// Takes a report. Reports may arrive twice or out of order.
+    pub fn on_report(&mut self, now: Timestamp, report: &StateReport) {
+        for device in &report.devices {
+            let id = DeviceId::new(&device.device_id);
+            // A device that has been silent this long may have a new field processor, which
+            // counts from the beginning again.
+            let old = self.devices.get(&id).is_some_and(|live| {
+                report.revision < live.revision && now.since(live.heard_at) < STALE_AFTER
+            });
+            if !old {
+                let live = Live {
+                    revision: report.revision,
+                    heard_at: now,
+                    report: device.clone(),
+                };
+                self.devices.insert(id, live);
+            }
+        }
+    }
+
+    /// The last report on a device, however old.
+    pub fn device(&self, device: &DeviceId) -> Option<&DeviceReport> {
+        self.devices.get(device).map(|live| &live.report)
+    }
+
+    /// Can a plan count on this device? Not if it is silent, faulty, or in the hands of
+    /// somebody at the cabinet, since no command from here would show on it (ADR 0006).
+    pub fn available(&self, now: Timestamp, device: &DeviceId) -> bool {
+        self.devices.get(device).is_some_and(|live| {
+            let slots = live.report.slots.as_ref();
+            now.since(live.heard_at) < STALE_AFTER
+                && !live.report.faulty
+                && slots.is_none_or(|slots| slots.local_maintenance.is_none())
+        })
+    }
+
+    /// The plans that have a claim on some device, with what each claims.
+    pub fn plans(&self) -> BTreeMap<PlanId, PlanValues> {
+        let mut plans: BTreeMap<PlanId, PlanValues> = BTreeMap::new();
+        for (device, live) in &self.devices {
+            for plan in live.report.slots.iter().flat_map(|slots| &slots.plans) {
+                if let (Some(claim), Some(value)) = (&plan.claim, &plan.value) {
+                    let values = plans.entry(PlanId::new(&claim.plan_id)).or_default();
+                    values.insert(device.clone(), value.clone());
+                }
+            }
+        }
+        plans
+    }
+
+    /// The devices on which a plan has a claim.
+    pub fn devices_of(&self, plan: &PlanId) -> BTreeSet<DeviceId> {
+        let plans = self.plans().remove(plan).unwrap_or_default();
+        plans.into_keys().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caudalis_proto::field::output_value::Value;
+    use caudalis_proto::field::{PlanClaim, PlanValue, Slots};
+
+    fn at(millis: u64) -> Timestamp {
+        Timestamp::from_millis(millis)
+    }
+
+    fn device(id: &str, kmh: u32) -> DeviceReport {
+        DeviceReport {
+            device_id: id.into(),
+            output: Some(Value::SpeedKmh(kmh).into()),
+            slots: Some(Slots::default()),
+            faulty: false,
+        }
+    }
+
+    fn report(revision: u64, devices: Vec<DeviceReport>) -> StateReport {
+        StateReport {
+            field_processor_id: "fp1".into(),
+            revision,
+            snapshot: false,
+            devices,
+        }
+    }
+
+    fn shows(live: &LiveState, id: &str) -> Option<Value> {
+        live.device(&id.into())?.output.clone()?.value
+    }
+
+    #[test]
+    fn inv_21_late_reports_do_not_undo_newer_ones() {
+        let mut live = LiveState::default();
+        live.on_report(at(0), &report(5, vec![device("s1", 80)]));
+        live.on_report(at(1), &report(3, vec![device("s1", 60), device("s2", 70)]));
+        assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(80)));
+        // The same late report was news about another device.
+        assert_eq!(shows(&live, "s2"), Some(Value::SpeedKmh(70)));
+    }
+
+    #[test]
+    fn a_replaced_field_processor_is_believed_in_the_end() {
+        let mut live = LiveState::default();
+        live.on_report(at(0), &report(900, vec![device("s1", 80)]));
+        live.on_report(at(5_000), &report(1, vec![device("s1", 100)]));
+        assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(80)));
+        live.on_report(at(12_000), &report(2, vec![device("s1", 100)]));
+        assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(100)));
+    }
+
+    #[test]
+    fn what_makes_a_device_unavailable() {
+        let mut live = LiveState::default();
+        let s1 = DeviceId::new("s1");
+        assert!(!live.available(at(0), &s1));
+        live.on_report(at(0), &report(1, vec![device("s1", 80)]));
+        assert!(live.available(at(11_999), &s1));
+        assert!(!live.available(at(12_000), &s1));
+
+        let mut dark = device("s1", 80);
+        dark.faulty = true;
+        live.on_report(at(12_000), &report(2, vec![dark]));
+        assert!(!live.available(at(12_000), &s1));
+
+        let mut in_hand = device("s1", 80);
+        in_hand.slots = Some(Slots {
+            local_maintenance: Some(Value::SpeedKmh(80).into()),
+            ..Slots::default()
+        });
+        live.on_report(at(12_000), &report(3, vec![in_hand]));
+        assert!(!live.available(at(12_000), &s1));
+    }
+
+    #[test]
+    fn inv_21_active_plans_come_from_the_claims_reported() {
+        let claim = |plan: &str, kmh| PlanValue {
+            claim: Some(PlanClaim {
+                plan_id: plan.into(),
+                ..PlanClaim::default()
+            }),
+            value: Some(Value::SpeedKmh(kmh).into()),
+        };
+        let mut s1 = device("s1", 60);
+        s1.slots = Some(Slots {
+            plans: vec![claim("p1", 60), claim("p2", 80)],
+            ..Slots::default()
+        });
+        let mut s2 = device("s2", 40);
+        s2.slots = Some(Slots {
+            plans: vec![claim("p1", 40)],
+            ..Slots::default()
+        });
+        let mut live = LiveState::default();
+        live.on_report(at(0), &report(1, vec![s1, s2]));
+        let plans = live.plans();
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans["p1"].len(), 2);
+        assert_eq!(plans["p1"]["s2"], Value::SpeedKmh(40).into());
+        assert_eq!(live.devices_of(&"p2".into()), ["s1".into()].into());
+    }
+}

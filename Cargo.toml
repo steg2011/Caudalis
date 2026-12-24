@@ -10,6 +10,7 @@ license = "LicenseRef-Proprietary"
 publish = false
 
 [workspace.dependencies]
+caudalis-control = { path = "crates/control" }
 caudalis-core = { path = "crates/core" }
 caudalis-fp-agent = { path = "crates/fp-agent" }
 caudalis-gateway = { path = "crates/gateway" }
