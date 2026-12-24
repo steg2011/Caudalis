@@ -8,7 +8,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use caudalis_fp_agent::{
-    Agent, AgentConfig, ControllerRejection, DeviceKind, SignDriver, StateStore, StoreError,
+    Agent, AgentConfig, ControllerRejection, DeviceConfig, DeviceKind, SignDriver, StateStore,
+    StoreError,
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, Command, LaneState, OutputValue, SourceClass};
@@ -40,6 +41,10 @@ impl SignDriver for Signs {
         }
         self.0.borrow_mut().insert(device.clone(), value.clone());
         Ok(())
+    }
+
+    fn healthy(&self, _: &DeviceId) -> bool {
+        true
     }
 }
 
@@ -77,6 +82,20 @@ impl StateStore for Disk {
     }
 }
 
+/// A device whose kind follows from its default display.
+fn device(default: Value) -> DeviceConfig {
+    let kind = match default {
+        Value::SpeedKmh(_) => DeviceKind::Speed,
+        Value::Lane(_) => DeviceKind::Lane,
+        Value::Text(_) => DeviceKind::Message,
+    };
+    DeviceConfig {
+        kind,
+        default: default.into(),
+        fallback: None,
+    }
+}
+
 #[derive(Default)]
 struct Bench {
     signs: Signs,
@@ -91,18 +110,24 @@ impl Bench {
     fn start_with(&self, change: impl FnOnce(&mut AgentConfig)) -> Agent<Signs, Disk> {
         let mut config = AgentConfig {
             devices: BTreeMap::from([
-                ("s1".into(), DeviceKind::Speed),
-                ("s2".into(), DeviceKind::Speed),
-                ("l1".into(), DeviceKind::Lane),
-                ("m1".into(), DeviceKind::Message),
+                ("s1".into(), device(DEFAULT)),
+                ("s2".into(), device(DEFAULT)),
+                ("l1".into(), device(Value::Lane(LaneState::Open.into()))),
+                ("m1".into(), device(Value::Text(String::new()))),
             ]),
+            id: "fp1".into(),
             expiry_tolerance: Duration::ZERO,
+            algorithm_timeout: Duration::from_secs(20),
+            claim_hold: Duration::from_secs(60),
+            snapshot_every: Duration::from_secs(5),
         };
         change(&mut config);
-        Agent::start(config, self.signs.clone(), self.disk.clone()).unwrap()
+        Agent::start(config, self.signs.clone(), self.disk.clone(), at(0)).unwrap()
     }
 }
 
+/// What a speed sign shows when nobody wants anything.
+const DEFAULT: Value = Value::SpeedKmh(100);
 const LATER: u64 = 1_000_000;
 
 fn command(device: &str, epoch: u64, sequence: u64, expires_at: u64, value: Value) -> Command {
@@ -113,6 +138,7 @@ fn command(device: &str, epoch: u64, sequence: u64, expires_at: u64, value: Valu
         expires_at_ms: Some(expires_at),
         source_class: Some(SourceClass::Operator.into()),
         value: Some(value.into()),
+        ..Command::default()
     }
 }
 
@@ -152,7 +178,7 @@ fn inv_03_incomplete_command_is_refused() {
     );
     assert_eq!(ack.result(), AckResult::Malformed);
     assert!(ack.detail.contains("epoch"));
-    assert_eq!(bench.signs.showing("s1"), None);
+    assert_eq!(bench.signs.showing("s1"), Some(DEFAULT));
 }
 
 #[test]
@@ -179,7 +205,7 @@ fn inv_05_lower_epoch_is_refused_for_every_device() {
     // A different device, which has applied nothing yet.
     let ack = agent.on_command(at(0), &command("s2", 4, 99, LATER, Value::SpeedKmh(60)));
     assert_eq!(ack.result(), AckResult::StaleEpoch);
-    assert_eq!(bench.signs.showing("s2"), None);
+    assert_eq!(bench.signs.showing("s2"), Some(DEFAULT));
 }
 
 #[test]
@@ -348,7 +374,7 @@ fn inv_05_an_epoch_that_could_not_be_saved_is_not_answered_as_seen() {
 }
 
 #[test]
-fn start_leaves_alone_a_device_that_was_removed_or_replaced() {
+fn start_never_shows_a_saved_value_on_a_removed_or_replaced_device() {
     let bench = Bench::default();
     bench.start().on_command(at(0), &speed(1, 1, 80));
     bench.signs.0.borrow_mut().clear();
@@ -357,9 +383,14 @@ fn start_leaves_alone_a_device_that_was_removed_or_replaced() {
     }));
     assert_eq!(bench.signs.showing("s1"), None);
     drop(bench.start_with(|config| {
-        config.devices.insert("s1".into(), DeviceKind::Lane);
+        config
+            .devices
+            .insert("s1".into(), device(Value::Lane(LaneState::Open.into())));
     }));
-    assert_eq!(bench.signs.showing("s1"), None);
+    assert_eq!(
+        bench.signs.showing("s1"),
+        Some(Value::Lane(LaneState::Open.into()))
+    );
 }
 
 #[test]
@@ -437,7 +468,8 @@ proptest! {
             }
             for device in ["s1", "s2"] {
                 let shown = history.iter().rev().find(|a| a.0 == device);
-                prop_assert_eq!(bench.signs.showing(device), shown.map(|a| Value::SpeedKmh(a.3)));
+                let shown = shown.map_or(DEFAULT, |a| Value::SpeedKmh(a.3));
+                prop_assert_eq!(bench.signs.showing(device), Some(shown));
             }
         }
         // INV-09: epochs applied never go down.
