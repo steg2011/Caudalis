@@ -180,6 +180,7 @@ fn named(alarm: &Alarm) -> Vec<(&PlanId, &DeviceId)> {
         Alarm::EventSetAside { .. }
         | Alarm::Drift { .. }
         | Alarm::ShadowMismatch { .. }
+        | Alarm::BusLost
         | Alarm::LogDiskFailed
         | Alarm::OverrideDiffers { .. }
         | Alarm::HandoverFailed { .. } => Vec::new(),

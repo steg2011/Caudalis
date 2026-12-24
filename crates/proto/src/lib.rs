@@ -10,12 +10,14 @@
 
 mod check;
 mod event;
+mod hash;
 mod ids;
 mod time;
 
 pub use bytes::Bytes;
 pub use check::{CommandHeader, Instruction, MissingField};
 pub use event::{BadEvent, EventId};
+pub use hash::{FNV_OFFSET, checksum, fnv};
 pub use ids::{CorridorId, DeviceId, FieldProcessorId, IncidentId, NodeId, PlanId, SiteId};
 pub use prost::{DecodeError, Message};
 pub use time::{Now, ROUND_MS, Timestamp, Uptime, round_of};

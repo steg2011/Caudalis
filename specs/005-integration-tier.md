@@ -68,9 +68,22 @@ Bus:
 - A11. Identifiers become part of a subject, so an identifier may only hold letters, digits,
   `-` and `_`. A host refuses to start with any other.
 
+- A18. A node whose own bus server fails can still renew its lease, but hears no reply, no
+  report and no other node. No document says what it does then. Here every node sends itself
+  a message five times a second through its own server. After 2.5 s without one it raises an
+  alarm, is no longer ready to take control, and hands back the lease if it holds it. Its
+  neighbour takes over. If every node is in that state nobody is in control, which is what
+  the road would see in any case, because no command could be delivered.
+- A19. A node or agent that cannot read its uptime clock stops, and systemd starts it again.
+  Nothing it works out from then on could be trusted.
+- A20. NATS refuses messages above 1 MB. Events are sent in batches of at most 512 KB, a
+  corridor in as many messages as it needs, and an event above 256 KB is refused when it is
+  written.
+
 Files:
 
-- A12. The event log is one file of records, each with its length and a checksum. A record
+- A12. The event log is one file of records, each with its length, a checksum of the length
+  and a checksum of the record. A record
   that was cut short by a crash is dropped at the start. If a checksum is wrong the damaged
   file is kept beside the new one, the records before the damage are used, and the rest is
   fetched from the other nodes. Events are synced to the disk. The count of tries is only
@@ -128,6 +141,17 @@ Harness:
   Test: `node keeps_events_and_tries_over_a_restart`, `node half_an_entry_*`, `node damage_*`.
 - [x] AC10 (INV-02): a command that waited in a frozen node beyond the fence is not sent.
   Test: `host inv_02_a_message_past_its_time_is_not_sent`.
+  With real links: `integration inv_02_a_command_that_was_held_up_is_not_sent`.
+- [x] AC12 (INV-26): if only the bus server of the active node fails, its neighbour takes
+  over within the limit, and the returned node does not count as ready while it hears
+  nothing.
+  Test: `integration inv_26_active_node_bus_loss`, simulator scenario
+  `active-node-bus-loss`, `core a_node_that_hears_nothing_is_not_ready`.
+- [x] AC13 (INV-02): an uptime clock that failed once never gives a time again.
+  Test: `host inv_02_a_clock_that_failed_once_never_goes_back`.
+- [x] AC14 (INV-24): a backlog of several megabytes is made up for in messages that NATS
+  accepts.
+  Test: `core inv_24_a_large_backlog_comes_in_small_messages`.
 - [x] AC11: `just integration` runs all of this and leaves no container behind. CI runs it.
   Test: the `integration` job in CI.
 
@@ -150,6 +174,7 @@ On four cores, with everything on one machine, and etcd's leader at the node in 
 | Active node freezes for 6 s | 2.3 s | 5 s |
 | Active site loses power | 3.9 s | 5 s |
 | Active site cut off | 2.2 s | 5 s |
+| Bus server of the active node stops | 0.2 s | 5 s |
 | Standby site loses power | 0.06 s | 5 s |
 | Partition, witness loss, active site cannot reach the cabinets | 0.06 s | 1 s |
 | Planned handover | 0.38 s | 1 s |
@@ -159,7 +184,10 @@ Commands are sent every 50 ms, so nothing below 0.06 s can be seen.
 
 ## Handoff
 
-- **Done:** all plan steps. `just check` and `just integration` pass.
-- **Next:** review by a fresh agent, then milestone M6, spec 006.
+- **Done:** all plan steps, and the findings of the review: a clock that fails once, a bus
+  server that fails alone (A18), links that went on connecting after they were dropped,
+  messages too large for NATS (A20), and a damaged length in the log file. `just check` and
+  `just integration` pass.
+- **Next:** milestone M6, spec 006.
 - **Failing:** nothing.
 - **Blocked:** nothing.

@@ -12,7 +12,7 @@ mod clock;
 mod files;
 mod random;
 
-pub use bus::{Incoming, Link, LinkConfig, NotAToken, subject, token};
-pub use clock::{Clock, SystemClock};
+pub use bus::{BadServer, Incoming, Link, LinkConfig, NotAToken, check_server, subject, token};
+pub use clock::{Clock, END_OF_TIME, SystemClock};
 pub use files::write_atomically;
 pub use random::random;

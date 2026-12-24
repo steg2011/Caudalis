@@ -8,7 +8,7 @@ use caudalis_proto::log::{
 use caudalis_proto::{BadEvent, EventId, Message, NodeId, SiteId, Uptime};
 use tracing::{error, info, warn};
 
-use crate::log::EventLog;
+use crate::log::{EVENT_BYTES, EventLog, MESSAGE_BYTES};
 use crate::{Alarm, Extent, LogStore, LogStoreError, Projection};
 
 /// Settings of one node's copy of the event log.
@@ -53,6 +53,12 @@ const RECENT: Duration = Duration::from_secs(1);
 /// away (INV-24).
 const MAX_LAG: Duration = Duration::from_secs(2);
 
+/// How long nothing may come in, not even what a node sends to itself.
+const MAX_SILENCE: Duration = Duration::from_millis(2_500);
+
+/// More time than this between two ticks means that the program did not run.
+const TICK: Duration = Duration::from_millis(100);
+
 /// The most events to process at one tick, so that a long log does not hold up the rest.
 const PER_TICK: usize = 200;
 
@@ -88,8 +94,15 @@ pub struct Replica<S> {
     heard_at: BTreeMap<SiteId, Uptime>,
     /// Since when this node has lacked something, and how far it must get.
     behind: Option<(Uptime, Extent)>,
+    /// Parts of one corridor that have come.
+    parts: Vec<Corridor>,
     /// The operator knows that the disk fails.
     disk_failed: bool,
+    ticked_at: Uptime,
+    /// How long nothing has come in, not even from itself.
+    silence: Duration,
+    /// It has been longer than [`MAX_SILENCE`].
+    deaf: bool,
     ready: bool,
     next_status: Uptime,
     next_compare: Uptime,
@@ -114,6 +127,10 @@ impl<S: LogStore> Replica<S> {
             peers: peers.map(|p| (p.clone(), Peer::default())).collect(),
             heard_at: sites.map(|site| (site.clone(), now)).collect(),
             behind: None,
+            parts: Vec::new(),
+            ticked_at: now,
+            silence: Duration::ZERO,
+            deaf: false,
             disk_failed: false,
             log,
             projection: Projection::default(),
@@ -174,6 +191,10 @@ impl<S: LogStore> Replica<S> {
     /// Writes an event. Only the holder of the lease may, under its epoch.
     pub(crate) fn write(&mut self, epoch: u64, event: &Event) -> Result<EventId, BadEvent> {
         event.check()?;
+        let size = event.encoded_len();
+        if size > EVENT_BYTES {
+            return Err(BadEvent::TooLarge(size));
+        }
         let id = self.log.next(epoch);
         let record = LogRecord {
             id: Some(id.into()),
@@ -229,6 +250,14 @@ impl<S: LogStore> Replica<S> {
     /// Takes a message from another node. `active` says whether this node holds the lease.
     pub fn on_message(&mut self, now: Uptime, message: &PeerMessage, active: bool) {
         let from = NodeId::new(&message.node_id);
+        if from == self.config.node {
+            self.silence = Duration::ZERO;
+            if std::mem::take(&mut self.deaf) {
+                info!(node = %from, "the bus is back");
+                self.returning(now);
+            }
+            return;
+        }
         let Some(site) = self.config.peers.get(&from) else {
             warn!(node = %from, "message from an unknown node");
             return;
@@ -244,14 +273,9 @@ impl<S: LogStore> Replica<S> {
         match &message.body {
             Some(Body::Status(status)) => self.on_status(&from, status),
             Some(Body::Records(records)) => {
-                let mut news = false;
-                for record in &records.records {
-                    if self.log.accept(record) {
-                        self.queue.insert(record.event_id(), 0);
-                        news = true;
-                    }
-                }
-                if news {
+                let news = self.log.accept(&records.records);
+                self.queue.extend(news.iter().map(|id| (*id, 0)));
+                if !news.is_empty() {
                     // It may have more, and may be waiting to hear.
                     self.send_status(&from, 0);
                 }
@@ -260,15 +284,24 @@ impl<S: LogStore> Replica<S> {
             // While an event waits, the picture does not go as far as the log.
             Some(Body::CorridorRequest(request)) if active && self.queue.is_empty() => {
                 self.rebuild(&request.corridor);
-                let corridor = Corridor {
-                    corridor: request.corridor.clone(),
-                    last: self.log.extent().to_proto(),
-                    records: self.projection.corridor(&request.corridor),
-                };
-                self.send(&from, Body::Corridor(corridor));
+                let records = self.projection.corridor(&request.corridor);
+                let parts = split(records);
+                for (part, records) in (0..).zip(&parts) {
+                    let corridor = Corridor {
+                        corridor: request.corridor.clone(),
+                        last: self.log.extent().to_proto(),
+                        records: records.clone(),
+                        part,
+                        parts: parts.len() as u32,
+                    };
+                    self.send(&from, Body::Corridor(corridor));
+                }
             }
             Some(Body::Corridor(corridor)) if !active && self.level_with(&corridor.last) => {
-                let (name, records) = (&corridor.corridor, &corridor.records);
+                let Some(records) = self.collect(corridor) else {
+                    return;
+                };
+                let (name, records) = (&corridor.corridor, &records);
                 // INV-25: what was set aside is never tried again.
                 if records.iter().any(|r| self.dead.contains(&r.event_id())) {
                     return;
@@ -279,6 +312,26 @@ impl<S: LogStore> Replica<S> {
             // From a later release, or for the other role.
             _ => {}
         }
+    }
+
+    /// Puts the parts of a corridor together. Returns its records once all have come.
+    fn collect(&mut self, corridor: &Corridor) -> Option<Vec<LogRecord>> {
+        if corridor.parts <= 1 {
+            return Some(corridor.records.clone());
+        }
+        let whole = |c: &Corridor| (c.corridor.clone(), c.last.clone(), c.parts);
+        if self.parts.first().map(whole) != Some(whole(corridor)) {
+            self.parts.clear();
+        }
+        if self.parts.iter().all(|part| part.part != corridor.part) {
+            self.parts.push(corridor.clone());
+        }
+        if self.parts.len() < corridor.parts as usize {
+            return None;
+        }
+        let mut parts = std::mem::take(&mut self.parts);
+        parts.sort_by_key(|part| part.part);
+        Some(parts.into_iter().flat_map(|part| part.records).collect())
     }
 
     fn on_status(&mut self, from: &NodeId, status: &Status) {
@@ -361,8 +414,9 @@ impl<S: LogStore> Replica<S> {
     pub fn on_tick(&mut self, now: Uptime, active: bool) {
         self.log.save();
         self.process();
+        self.listen(now);
         self.watch_health(now);
-        if !self.ready && self.caught_up(now) {
+        if !self.ready && !self.deaf && self.caught_up(now) {
             info!(node = %self.config.node, extent = %self.log.extent(), "caught up");
             self.ready = true;
         }
@@ -372,6 +426,7 @@ impl<S: LogStore> Replica<S> {
             for peer in &peers {
                 self.send_status(peer, 0);
             }
+            self.outbox.push((self.config.node.clone(), self.to_self()));
         }
         if active && now >= self.next_compare && self.queue.is_empty() {
             self.next_compare = now + self.config.compare_every;
@@ -387,6 +442,34 @@ impl<S: LogStore> Replica<S> {
                 self.send(peer, Body::Hashes(hashes.clone()));
             }
         }
+    }
+
+    /// What this node sends itself to learn whether anything comes in.
+    fn to_self(&self) -> PeerMessage {
+        PeerMessage {
+            node_id: self.config.node.as_str().to_owned(),
+            body: None,
+        }
+    }
+
+    /// Notices that nothing comes in (spec 005, A18). Such a node hears no reply and no
+    /// report, and does not know what the others do.
+    fn listen(&mut self, now: Uptime) {
+        // A program that was frozen has not listened either.
+        let since = now.since(self.ticked_at).min(TICK);
+        self.ticked_at = now;
+        self.silence += since;
+        if self.silence >= MAX_SILENCE && !self.deaf {
+            error!(node = %self.config.node, "nothing comes in over the bus");
+            self.deaf = true;
+            self.returning(now);
+            self.alarms.push(Alarm::BusLost);
+        }
+    }
+
+    /// Whether nothing comes in. Such a node must not be in control.
+    pub fn deaf(&self) -> bool {
+        self.deaf
     }
 
     /// Notices that this node cannot keep up, or cannot save.
@@ -489,4 +572,22 @@ impl<S: LogStore> Replica<S> {
     pub fn take_alarms(&mut self) -> Vec<Alarm> {
         std::mem::take(&mut self.alarms)
     }
+}
+
+/// Splits records into as many parts as it takes messages. At least one.
+fn split(records: Vec<LogRecord>) -> Vec<Vec<LogRecord>> {
+    let mut parts = vec![Vec::new()];
+    let mut room = MESSAGE_BYTES;
+    for record in records {
+        let size = record.encoded_len();
+        if size > room {
+            parts.push(Vec::new());
+            room = MESSAGE_BYTES;
+        }
+        room = room.saturating_sub(size);
+        if let Some(part) = parts.last_mut() {
+            part.push(record);
+        }
+    }
+    parts
 }

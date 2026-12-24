@@ -41,7 +41,7 @@ const PLANNED: Duration = Duration::from_secs(1);
 const SINGLE_FAILURE: Duration = Duration::from_secs(5);
 
 /// Every scenario of the suite.
-pub const SCENARIOS: [Scenario; 11] = [
+pub const SCENARIOS: [Scenario; 12] = [
     Scenario {
         name: "active-node-loss",
         fault: |world, active| world.crash_node(active),
@@ -92,6 +92,13 @@ pub const SCENARIOS: [Scenario; 11] = [
     Scenario {
         name: "active-node-freeze",
         fault: |world, active| world.pause_node(active, Duration::from_secs(6)),
+        holder: Holder::PeerTakesOver,
+        limit: SINGLE_FAILURE,
+    },
+    // Only the bus server stops. The node could renew its lease for ever, but hears nothing.
+    Scenario {
+        name: "active-node-bus-loss",
+        fault: |world, active| world.stop_bus(active, true),
         holder: Holder::PeerTakesOver,
         limit: SINGLE_FAILURE,
     },

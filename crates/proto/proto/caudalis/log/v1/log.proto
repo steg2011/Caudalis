@@ -149,6 +149,10 @@ message Corridor {
   repeated EventId last = 2;
   // The event that decides each entity.
   repeated LogRecord records = 3;
+  // A large corridor comes in several messages: this is part `part`, from 0, of `parts`.
+  // Both are zero if it is in one.
+  uint32 part = 4;
+  uint32 parts = 5;
 }
 
 // One entry of a node's log file. A file is read from start to end.

@@ -11,14 +11,17 @@ use caudalis_core::{
 };
 use caudalis_etcd::{EtcdError, EtcdStore};
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
-use caudalis_host::{Clock, Incoming, Link, LinkConfig, NotAToken, random, subject, token};
+use caudalis_host::{
+    BadServer, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, check_server, random,
+    subject, token,
+};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest};
 use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, Welcome};
 use caudalis_proto::log::PeerMessage;
 use caudalis_proto::{FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::LogFile;
 
@@ -73,6 +76,9 @@ pub enum StartError {
     /// An identifier that cannot be used on the bus.
     #[error("identifier {0}")]
     Identifier(#[from] NotAToken),
+    /// The address of a bus server is wrong.
+    #[error(transparent)]
+    Server(#[from] BadServer),
     /// The event log could not be opened.
     #[error("event log: {0}")]
     Log(#[from] io::Error),
@@ -168,8 +174,9 @@ pub async fn start(
     let own = config.nodes.get(&config.id);
     let site = own.ok_or_else(|| StartError::NotListed(config.id.clone()))?;
     let site = site.site.clone();
-    for node in config.nodes.keys() {
-        token(node.as_str())?;
+    for (id, node) in &config.nodes {
+        token(id.as_str())?;
+        check_server(&node.bus)?;
     }
     for field in config.routes.values() {
         token(field.as_str())?;
@@ -277,6 +284,10 @@ impl Runner {
                 },
             }
             self.node.pass_on();
+            if self.node.clock.now().uptime == END_OF_TIME {
+                error!(node = %self.node.id, "no clock, so the node stops");
+                break;
+            }
         }
         info!(node = %self.node.id, "node stopped");
     }

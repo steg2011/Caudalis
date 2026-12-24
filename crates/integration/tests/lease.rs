@@ -1,6 +1,7 @@
 //! Spec 005: the lease on a real etcd cluster.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -123,6 +124,48 @@ async fn a_lease_runs_out(store: &EtcdStore) {
     assert_eq!(ask(store, 4, &scope, acquire(902)).await, granted(2, 2));
 }
 
+/// AC1: requests that arrive together, some of them twice. One of them gets the lease.
+async fn one_of_many_wins(store: &EtcdStore) {
+    for round in 0..20 {
+        let scope = Scope(format!("race-{round}"));
+        let acquire = |n: u64| StoreOp::Acquire {
+            lease: LeaseId(5_000 + 10 * round + n / 2),
+            node: NODES[(n / 2) as usize].into(),
+            site: "a".into(),
+            ttl: seconds(60),
+        };
+        let asks = (0..8).map(|n| {
+            let request = StoreRequest {
+                id: 1,
+                endpoint: n as usize % 5,
+                scope: scope.clone(),
+                op: acquire(n),
+            };
+            let store = store.clone();
+            tokio::spawn(async move { store.ask(&request).await })
+        });
+        let mut outcomes = Vec::new();
+        for ask in asks.collect::<Vec<_>>() {
+            // None is an error: etcd refuses the second of two copies now and then.
+            outcomes.push(ask.await.unwrap().map(|reply| reply.outcome));
+        }
+        let won = |n: &usize| matches!(outcomes[*n], Some(StoreOutcome::Granted { .. }));
+        let winners: BTreeSet<_> = (0..8).filter(won).map(|n| n / 2).collect();
+        assert_eq!(winners.len(), 1, "{outcomes:?}");
+        let winner = winners.into_iter().next().unwrap();
+        // Nothing that the others left behind ends it.
+        let renew = StoreOp::Renew {
+            lease: LeaseId(5_000 + 10 * round + winner as u64),
+            epoch: 1,
+        };
+        let renewed = ask(store, 0, &scope, renew).await;
+        assert!(
+            matches!(renewed, StoreOutcome::Renewed { .. }),
+            "{renewed:?}"
+        );
+    }
+}
+
 #[test]
 fn inv_01_04_etcd_answers_as_the_model_does() {
     let lab = Lab::new();
@@ -133,6 +176,7 @@ fn inv_01_04_etcd_answers_as_the_model_does() {
             .map(|seed| tokio::spawn(same_answers(store.clone(), seed)))
             .collect();
         a_lease_runs_out(&store).await;
+        one_of_many_wins(&store).await;
         for run in runs {
             run.await.unwrap();
         }

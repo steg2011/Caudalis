@@ -258,6 +258,7 @@ fn random_runs_keep_every_invariant() {
                     Alarm::EventSetAside { .. } => "event set aside",
                     Alarm::Drift { .. } => "drift",
                     Alarm::ShadowMismatch { .. } => "shadow mismatch",
+                    Alarm::BusLost => "bus lost",
                     Alarm::LogDiskFailed => "disk failed",
                     Alarm::OverrideDiffers { .. } => "override differs",
                     Alarm::HandoverFailed { .. } => "handover failed",
@@ -285,5 +286,5 @@ fn random_runs_keep_every_invariant() {
     assert!(unconfirmed > 0 && crashes > 0);
     // One run in a hundred. The scenario `handover-called-off` sees to it.
     seen.remove("handover failed");
-    assert_eq!(seen.len(), 20, "{seen:?}");
+    assert_eq!(seen.len(), 21, "{seen:?}");
 }

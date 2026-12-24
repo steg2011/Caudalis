@@ -5,14 +5,15 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use caudalis_core::{LogStore, LogStoreError, StoredLog, checksum};
+use caudalis_core::{LogStore, LogStoreError, StoredLog};
 use caudalis_proto::log::journal_entry::Entry;
 use caudalis_proto::log::{self, JournalEntry, LogRecord, Try};
-use caudalis_proto::{Bytes, EventId, Message};
+use caudalis_proto::{Bytes, EventId, Message, checksum};
 use tracing::{error, warn};
 
-/// Before each entry: its length and its checksum, both little-endian.
-const HEADER: usize = 4 + 8;
+/// Before each entry: its length, a checksum of the length, and a checksum of the entry. All
+/// are little-endian.
+const HEADER: usize = 4 + 4 + 8;
 
 /// A node's copy of the event log, as one file that only grows (spec 005, A12).
 #[derive(Debug)]
@@ -26,6 +27,41 @@ struct OpenFile {
     path: PathBuf,
     /// Where the next entry goes. Anything after it is left of an entry that failed.
     end: u64,
+    /// Up to here everything is on the disk.
+    synced: u64,
+    /// What comes after that.
+    unsynced: Vec<u8>,
+    /// The last attempt to write or sync failed. The kernel then forgets what it could not
+    /// write and reports no further error, so everything unsynced has to be written again.
+    failed: bool,
+}
+
+impl OpenFile {
+    fn write(&mut self, bytes: &[u8], sync: bool) -> io::Result<()> {
+        let sync = sync || self.failed;
+        let written = if self.failed {
+            let again = [&self.unsynced, bytes].concat();
+            self.file.write_all_at(&again, self.synced)
+        } else {
+            self.file.write_all_at(bytes, self.end)
+        };
+        let result = written.and_then(|()| if sync { self.file.sync_data() } else { Ok(()) });
+        self.failed = result.is_err();
+        if self.failed {
+            // The next entry goes to the same place. Should the process stop before that,
+            // half an entry does no harm.
+            let _ = self.file.set_len(self.end);
+            return result;
+        }
+        self.end += bytes.len() as u64;
+        if sync {
+            self.synced = self.end;
+            self.unsynced.clear();
+        } else {
+            self.unsynced.extend(bytes);
+        }
+        Ok(())
+    }
 }
 
 impl LogFile {
@@ -34,10 +70,8 @@ impl LogFile {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         let file = options.open(path)?;
-        if let Some(parent) = path.parent().filter(|p| *p != Path::new("")) {
-            // If it is new, its name has to be on disk too.
-            File::open(parent)?.sync_all()?;
-        }
+        // If it is new, its name has to be on disk too.
+        sync_name(path)?;
         let bytes = fs::read(path)?;
         let (entries, rest) = split(&bytes);
         let end: usize = entries.iter().map(|entry| HEADER + entry.len()).sum();
@@ -47,6 +81,9 @@ impl LogFile {
             Rest::Damaged => {
                 let kept = path.with_extension(format!("damaged-at-{end}"));
                 fs::write(&kept, &bytes)?;
+                // Both the copy and its name, before the original is cut.
+                File::open(&kept)?.sync_all()?;
+                sync_name(path)?;
                 error!(path = %path.display(), kept = %kept.display(), "event log damaged");
             }
         }
@@ -57,34 +94,44 @@ impl LogFile {
                 file,
                 path: path.to_owned(),
                 end: end as u64,
+                synced: end as u64,
+                unsynced: Vec::new(),
+                failed: false,
             }),
         })
     }
 
-    /// Without `sync` the entry outlives this process, but not a power failure.
-    fn write(&self, entry: Entry, sync: bool) -> Result<(), LogStoreError> {
-        let entry = JournalEntry { entry: Some(entry) }.encode_to_vec();
-        let mut bytes = Vec::with_capacity(HEADER + entry.len());
-        bytes.extend((entry.len() as u32).to_le_bytes());
-        bytes.extend(checksum(&entry).to_le_bytes());
-        bytes.extend(entry);
-        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        let end = open.end;
-        let written = open.file.write_all_at(&bytes, end);
-        let sync = |()| if sync { open.file.sync_data() } else { Ok(()) };
-        match written.and_then(sync) {
-            Ok(()) => {
-                open.end += bytes.len() as u64;
-                Ok(())
-            }
-            Err(error) => {
-                // The next entry goes to the same place. Should the process stop before
-                // that, half an entry does no harm.
-                let _ = open.file.set_len(end);
-                Err(failed(error))
-            }
+    /// Without `sync` the entries outlive this process, but not a power failure.
+    fn write(
+        &self,
+        entries: impl IntoIterator<Item = Entry>,
+        sync: bool,
+    ) -> Result<(), LogStoreError> {
+        let mut bytes = Vec::new();
+        for entry in entries {
+            let entry = JournalEntry { entry: Some(entry) }.encode_to_vec();
+            let length = (entry.len() as u32).to_le_bytes();
+            bytes.extend(length);
+            bytes.extend(short_sum(length).to_le_bytes());
+            bytes.extend(checksum(&entry).to_le_bytes());
+            bytes.extend(entry);
         }
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        open.write(&bytes, sync).map_err(failed)
     }
+}
+
+/// Syncs the directory that a file is in.
+fn sync_name(path: &Path) -> io::Result<()> {
+    match path.parent().filter(|parent| *parent != Path::new("")) {
+        Some(parent) => File::open(parent)?.sync_all(),
+        None => File::open(".")?.sync_all(),
+    }
+}
+
+/// The checksum of a length.
+fn short_sum(length: [u8; 4]) -> u32 {
+    checksum(&length) as u32
 }
 
 fn failed(error: impl ToString) -> LogStoreError {
@@ -117,18 +164,18 @@ impl LogStore for LogFile {
         Ok(StoredLog { records, tries })
     }
 
-    fn append(&self, record: &LogRecord) -> Result<(), LogStoreError> {
-        self.write(Entry::Record(record.clone()), true)
+    fn append(&self, records: &[LogRecord]) -> Result<(), LogStoreError> {
+        self.write(records.iter().cloned().map(Entry::Record), true)
     }
 
     fn trying(&self, event: EventId, attempt: u32) -> Result<(), LogStoreError> {
         let event = Some(event.into());
         // The count is there to survive an event that kills the process, and no more.
-        self.write(Entry::Trying(Try { event, attempt }), false)
+        self.write([Entry::Trying(Try { event, attempt })], false)
     }
 
     fn processed(&self, event: EventId) -> Result<(), LogStoreError> {
-        self.write(Entry::Processed(event.into()), false)
+        self.write([Entry::Processed(event.into())], false)
     }
 }
 
@@ -152,6 +199,13 @@ fn split(mut bytes: &[u8]) -> (Vec<&[u8]>, Rest) {
         let Some((length, rest)) = bytes.split_first_chunk::<4>() else {
             return (entries, Rest::CutShort);
         };
+        let Some((length_sum, rest)) = rest.split_first_chunk::<4>() else {
+            return (entries, Rest::CutShort);
+        };
+        // A wrong length could pass for an entry that was cut short.
+        if short_sum(*length) != u32::from_le_bytes(*length_sum) {
+            return (entries, Rest::Damaged);
+        }
         let Some((sum, rest)) = rest.split_first_chunk::<8>() else {
             return (entries, Rest::CutShort);
         };
@@ -211,7 +265,7 @@ mod tests {
     fn write_three(path: &Path) {
         let file = LogFile::open(path).unwrap();
         for index in 1..=3 {
-            file.append(&record(index)).unwrap();
+            file.append(&[record(index)]).unwrap();
         }
     }
 
@@ -250,7 +304,7 @@ mod tests {
             let left = length / each;
             assert_eq!(stored(&dir.file()).records.len(), left);
             let file = LogFile::open(&dir.file()).unwrap();
-            file.append(&record(9)).unwrap();
+            file.append(&[record(9)]).unwrap();
             let records = stored(&dir.file()).records;
             assert_eq!(records.len(), left + 1);
             assert_eq!(records.last(), Some(&record(9)));
@@ -259,18 +313,47 @@ mod tests {
         assert_eq!(dir.count(), 1);
     }
 
-    /// AC9.
+    /// AC9, whichever byte of the second entry is damaged.
     #[test]
     fn damage_is_kept_aside_and_everything_before_it_used() {
         let dir = Dir::new();
         write_three(&dir.file());
-        let mut bytes = fs::read(dir.file()).unwrap();
-        let second = bytes.len() / 3 + HEADER + 5;
-        bytes[second] ^= 0x10;
-        fs::write(dir.file(), &bytes).unwrap();
-        assert_eq!(stored(&dir.file()).records, [record(1)]);
-        let kept = dir.0.join(format!("events.damaged-at-{}", bytes.len() / 3));
-        assert_eq!(fs::read(kept).unwrap(), bytes);
-        assert_eq!(dir.count(), 2);
+        let whole = fs::read(dir.file()).unwrap();
+        let each = whole.len() / 3;
+        let kept = dir.0.join(format!("events.damaged-at-{each}"));
+        for index in each..2 * each {
+            let mut bytes = whole.clone();
+            bytes[index] ^= 0x80;
+            fs::write(dir.file(), &bytes).unwrap();
+            assert_eq!(stored(&dir.file()).records, [record(1)], "byte {index}");
+            assert_eq!(fs::read(&kept).unwrap(), bytes);
+            fs::remove_file(&kept).unwrap();
+        }
+    }
+
+    /// After a failed sync, what was not on the disk yet is written once more.
+    #[test]
+    fn a_failure_loses_nothing() {
+        let dir = Dir::new();
+        write_three(&dir.file());
+        let file = LogFile::open(&dir.file()).unwrap();
+        file.trying(event(1), 1).unwrap();
+        file.trying(event(2), 1).unwrap();
+        // The file cannot be written through this descriptor.
+        let good = {
+            let mut open = file.open.lock().unwrap();
+            std::mem::replace(&mut open.file, File::open(dir.file()).unwrap())
+        };
+        assert!(file.append(&[record(4)]).is_err());
+        assert!(file.processed(event(1)).is_err());
+        // What the kernel had not written is gone.
+        good.set_len(file.open.lock().unwrap().synced).unwrap();
+        file.open.lock().unwrap().file = good;
+        file.append(&[record(4), record(5)]).unwrap();
+        let expected = StoredLog {
+            records: (1..=5).map(record).collect(),
+            tries: [(event(1), 1), (event(2), 1)].into(),
+        };
+        assert_eq!(stored(&dir.file()), expected);
     }
 }

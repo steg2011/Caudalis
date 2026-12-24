@@ -1,9 +1,15 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use caudalis_proto::EventId;
 use caudalis_proto::log::{self, LogRecord};
+use caudalis_proto::{EventId, Message};
 use tracing::error;
+
+/// How much log goes into one message. NATS refuses messages above 1 MB.
+pub(crate) const MESSAGE_BYTES: usize = 512 * 1024;
+
+/// The largest event. There is room for one in every message.
+pub(crate) const EVENT_BYTES: usize = MESSAGE_BYTES / 2;
 
 /// The log could not be saved or read.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -24,8 +30,8 @@ pub struct StoredLog {
 pub trait LogStore {
     /// Reads all of it.
     fn load(&self) -> Result<StoredLog, LogStoreError>;
-    /// Adds an event.
-    fn append(&self, record: &LogRecord) -> Result<(), LogStoreError>;
+    /// Adds events, all or none.
+    fn append(&self, records: &[LogRecord]) -> Result<(), LogStoreError>;
     /// Notes that an event is about to be tried for the given time (INV-25).
     fn trying(&self, event: EventId, attempt: u32) -> Result<(), LogStoreError>;
     /// Notes that an event was processed to the end.
@@ -173,33 +179,44 @@ impl<S: LogStore> EventLog<S> {
 
     /// Saves what is not on disk yet, in order.
     pub(crate) fn save(&mut self) {
-        while let Some(&id) = self.unsaved.first() {
-            let saved = match self.records.get(&id) {
-                Some(record) => self.store.append(record),
-                None => Ok(()),
-            };
-            if !self.wrote(id, saved) {
-                return;
-            }
-            self.unsaved.remove(0);
+        let Some(&id) = self.unsaved.first() else {
+            return;
+        };
+        let records = self.unsaved.iter().filter_map(|id| self.records.get(id));
+        let saved = self.store.append(&records.cloned().collect::<Vec<_>>());
+        if self.wrote(id, saved) {
+            self.unsaved.clear();
         }
     }
 
-    /// Adds an event from another node. Returns false if it does not follow on, or cannot
-    /// be saved. It will be offered again.
-    pub(crate) fn accept(&mut self, record: &LogRecord) -> bool {
-        if !self.is_next(record.event_id()) {
-            return false;
+    /// Adds events from another node, and returns those that are new. Any that do not follow
+    /// on, or cannot be saved, will be offered again.
+    pub(crate) fn accept(&mut self, records: &[LogRecord]) -> Vec<EventId> {
+        let mut last: BTreeMap<u64, u64> = BTreeMap::new();
+        let follows = |record: &&LogRecord| {
+            let id = record.event_id();
+            let last = last
+                .entry(id.epoch)
+                .or_insert_with(|| self.extent.last(id.epoch));
+            let next = id.index == *last + 1;
+            *last += u64::from(next);
+            next
+        };
+        let news: Vec<_> = records.iter().filter(follows).cloned().collect();
+        let Some(first) = news.first().map(LogRecord::event_id) else {
+            return Vec::new();
+        };
+        let saved = self.store.append(&news);
+        if !self.wrote(first, saved) {
+            return Vec::new();
         }
-        let saved = self.store.append(record);
-        if !self.wrote(record.event_id(), saved) {
-            return false;
-        }
-        self.insert(record.clone());
-        true
+        let ids = news.iter().map(LogRecord::event_id).collect();
+        news.into_iter().for_each(|record| self.insert(record));
+        ids
     }
 
-    /// The first events that a log lacks.
+    /// The first events that a log lacks: at most `limit`, and as many as go into one
+    /// message.
     pub(crate) fn missing_from(&self, other: &Extent, limit: usize) -> Vec<LogRecord> {
         let missing = self.extent.0.iter().flat_map(|(&epoch, &last)| {
             let index = other.last(epoch).min(last) + 1;
@@ -207,6 +224,13 @@ impl<S: LogStore> EventLog<S> {
             self.records
                 .range(EventId { epoch, index }..EventId { epoch, index: end })
         });
-        missing.take(limit).map(|(_, r)| r.clone()).collect()
+        let mut room = MESSAGE_BYTES;
+        let fits = |(_, record): &(_, &LogRecord)| {
+            let left = room.checked_sub(record.encoded_len());
+            room = left.unwrap_or_default();
+            left.is_some()
+        };
+        let missing = missing.take(limit).take_while(fits);
+        missing.map(|(_, r)| r.clone()).collect()
     }
 }

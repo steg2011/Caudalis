@@ -2,10 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_nats::connection::State;
-use async_nats::{Client, ConnectOptions};
+use async_nats::{Client, ConnectOptions, Event, ServerAddr};
 use caudalis_proto::{Bytes, Uptime};
 use futures_util::StreamExt;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, warn};
 
@@ -103,6 +103,26 @@ pub fn token(id: &str) -> Result<&str, NotAToken> {
         Ok(id)
     } else {
         Err(NotAToken(id.to_owned()))
+    }
+}
+
+/// The address of a bus server that cannot be one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadServer(pub String);
+
+impl std::error::Error for BadServer {}
+
+impl std::fmt::Display for BadServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} is not the address of a server", self.0)
+    }
+}
+
+/// Checks the address of a bus server. A link to a bad one would never connect.
+pub fn check_server(server: &str) -> Result<(), BadServer> {
+    match server.parse::<ServerAddr>() {
+        Ok(address) if !address.host().is_empty() => Ok(()),
+        _ => Err(BadServer(server.to_owned())),
     }
 }
 
@@ -206,33 +226,74 @@ async fn run(
     mut outgoing: mpsc::Receiver<Outgoing>,
     inbox: mpsc::Sender<Incoming>,
 ) {
+    loop {
+        // While there is no connection, nothing waits for one.
+        let connection = tokio::select! {
+            connection = connect(&config, &inbox) => connection,
+            () = discard(&mut outgoing) => return,
+        };
+        match connection {
+            Ok((client, mut readers, mut lost)) => loop {
+                tokio::select! {
+                    _ = lost.changed() => break,
+                    // A reader ends with its subscription.
+                    Some(_) = readers.join_next() => break,
+                    message = outgoing.recv() => match message {
+                        Some(message) => publish(&client, clock.as_ref(), message).await,
+                        None => return,
+                    },
+                }
+            },
+            Err(error) => debug!(server = config.server, %error, "cannot connect"),
+        }
+        let wait = Duration::from_millis(100 + random() % 200);
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = discard(&mut outgoing) => return,
+        }
+    }
+}
+
+/// Drops messages until the link is closed.
+async fn discard(outgoing: &mut mpsc::Receiver<Outgoing>) {
+    while let Some(message) = outgoing.recv().await {
+        debug!(subject = message.subject, "message dropped");
+    }
+}
+
+type Connection = (Client, JoinSet<()>, watch::Receiver<()>);
+
+/// Connects once, and listens. The receiver changes when the connection is lost.
+///
+/// The client could connect again by itself. But it would go on trying after everybody who
+/// wanted it has gone, and a field processor drops a link every few seconds while a site is
+/// down.
+async fn connect(
+    config: &LinkConfig,
+    inbox: &mpsc::Sender<Incoming>,
+) -> Result<Connection, async_nats::Error> {
+    let (loses, lost) = watch::channel(());
     let options = ConnectOptions::new()
         .name(&config.name)
-        .retry_on_initial_connect()
+        .max_reconnects(1)
         .ignore_discovered_servers()
         .ping_interval(PING_EVERY)
         .connection_timeout(CONNECT_TIMEOUT)
         .subscription_capacity(CAPACITY)
-        .reconnect_delay_callback(|_| Duration::from_millis(100 + random() % 200));
-    let client = match options.connect(&config.server).await {
-        Ok(client) => client,
-        Err(error) => {
-            // Only a mistake in the configuration gets here.
-            warn!(server = config.server, %error, "cannot connect");
-            return;
-        }
-    };
-    // Dropped, and so stopped, with this task.
+        .event_callback(move |event| {
+            if matches!(event, Event::Disconnected | Event::Closed) {
+                loses.send_replace(());
+            }
+            std::future::ready(())
+        });
+    let client = options.connect(&config.server).await?;
+    // Stopped when dropped.
     let mut readers = JoinSet::new();
-    for subject in config.subjects {
-        match client.subscribe(subject.clone()).await {
-            Ok(messages) => drop(readers.spawn(read(config.id, messages, inbox.clone()))),
-            Err(error) => warn!(subject, %error, "cannot subscribe"),
-        }
+    for subject in &config.subjects {
+        let messages = client.subscribe(subject.clone()).await?;
+        readers.spawn(read(config.id, messages, inbox.clone()));
     }
-    while let Some(message) = outgoing.recv().await {
-        publish(&client, clock.as_ref(), message).await;
-    }
+    Ok((client, readers, lost))
 }
 
 async fn publish(client: &Client, clock: &dyn Clock, message: Outgoing) {
@@ -292,6 +353,16 @@ mod tests {
 
     /// Reads what a client says, as a server that only greets and answers pings.
     async fn next_message(listener: &TcpListener, wanted: usize) -> Vec<String> {
+        loop {
+            if let Some(published) = serve_one(listener, wanted).await {
+                return published;
+            }
+        }
+    }
+
+    /// Returns nothing if the client hangs up. The NATS client connects once more by itself
+    /// after a loss, just as it is dropped.
+    async fn serve_one(listener: &TcpListener, wanted: usize) -> Option<Vec<String>> {
         let (stream, _) = listener.accept().await.unwrap();
         let mut stream = BufReader::new(stream);
         let info = r#"{"server_id":"x","server_name":"x","version":"2.12.0","go":"x","host":"x","port":1,"headers":true,"max_payload":1048576,"proto":1,"client_id":1}"#;
@@ -300,15 +371,35 @@ mod tests {
         let mut published = Vec::new();
         while published.len() < wanted {
             let mut line = String::new();
-            stream.read_line(&mut line).await.unwrap();
+            if !stream
+                .read_line(&mut line)
+                .await
+                .is_ok_and(|length| length > 0)
+            {
+                return None;
+            }
             if line.starts_with("PING") {
-                stream.write_all(b"PONG\r\n").await.unwrap();
+                stream.write_all(b"PONG\r\n").await.ok()?;
             }
             if let Some(rest) = line.strip_prefix("PUB ") {
                 published.push(rest.split(' ').next().unwrap().to_owned());
             }
         }
-        published
+        Some(published)
+    }
+
+    /// Serves until a message comes. Until it is connected everything is dropped.
+    async fn first_message(listener: &TcpListener, link: &Link) -> Vec<String> {
+        let sends = async {
+            loop {
+                link.send("start".into(), &b""[..]);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            messages = next_message(listener, 1) => messages,
+            () = sends => Vec::new(),
+        }
     }
 
     /// AC10. The queue stands in for a process that froze between deciding and sending.
@@ -324,18 +415,11 @@ mod tests {
         };
         let (inbox, _received) = mpsc::channel(1);
         let link = Link::open(config, clock.clone(), inbox);
-        let first = tokio::join!(next_message(&listener, 1), async {
-            // Until it is connected everything is dropped.
-            for _ in 0..200 {
-                link.send("start".into(), &b""[..]);
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        });
-        assert_eq!(first.0, ["start"]);
+        assert_eq!(first_message(&listener, &link).await, ["start"]);
 
         // The connection above is closed, and a new one is made.
         let sent = tokio::join!(next_message(&listener, 2), async {
-            tokio::time::sleep(Duration::from_millis(600)).await;
+            tokio::time::sleep(Duration::from_millis(800)).await;
             let at = |ms| Uptime::from_millis(ms);
             link.send_before("fenced".into(), &b""[..], at(5_300));
             link.send_before("current".into(), &b""[..], at(5_301));
@@ -349,5 +433,54 @@ mod tests {
             link.send("last".into(), &b""[..]);
         });
         assert_eq!(sent.0, ["current", "waited"]);
+    }
+
+    /// A field processor drops a link every few seconds while a site is down.
+    #[tokio::test]
+    async fn a_dropped_link_leaves_nothing_behind() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = LinkConfig {
+            id: 0,
+            server: listener.local_addr().unwrap().to_string(),
+            name: "test".into(),
+            subjects: vec!["a".into()],
+        };
+        let clock = Arc::new(TestClock(Mutex::new(0)));
+        let idle = tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks();
+        for connected in [true, false] {
+            let (inbox, _received) = mpsc::channel(1);
+            let link = Link::open(config.clone(), clock.clone(), inbox);
+            if connected {
+                // Then the server goes away.
+                first_message(&listener, &link).await;
+            }
+            // It tries again, and the server hangs up each time.
+            for _ in 0..3 {
+                drop(listener.accept().await.unwrap());
+            }
+            drop(link);
+        }
+        // Whatever was under way has a second to end.
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        while tokio::time::timeout(Duration::from_millis(1), listener.accept())
+            .await
+            .is_ok()
+        {}
+        let again = tokio::time::timeout(Duration::from_millis(1_000), listener.accept()).await;
+        assert!(again.is_err(), "it still connects");
+        let left = tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks();
+        assert_eq!(left, idle);
+    }
+
+    #[test]
+    fn a_bad_address_is_found_at_once() {
+        assert_eq!(check_server("bus-a1:4222"), Ok(()));
+        for bad in ["", "bus a1:4222", "http://bus:80"] {
+            assert_eq!(check_server(bad), Err(BadServer(bad.into())));
+        }
     }
 }

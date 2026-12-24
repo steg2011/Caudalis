@@ -42,6 +42,9 @@ pub enum BadEvent {
     /// Something it needs is absent.
     #[error("event has no {0}")]
     Missing(&'static str),
+    /// It would not fit into a message with room to spare.
+    #[error("event of {0} bytes is too large")]
+    TooLarge(usize),
 }
 
 impl Event {

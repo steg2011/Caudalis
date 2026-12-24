@@ -6,12 +6,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use caudalis_host::{Clock, Incoming, Link, LinkConfig, NotAToken, random, subject, token};
+use caudalis_host::{
+    BadServer, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, check_server, random,
+    subject, token,
+};
 use caudalis_proto::field::{AckResult, Command, Hello, Welcome};
 use caudalis_proto::{DeviceId, FieldProcessorId, Message, SiteId, Uptime};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::session::{SessionStep, SiteSession};
 use crate::{
@@ -42,6 +45,9 @@ pub enum HostError {
     /// An identifier that cannot be used on the bus.
     #[error("identifier {0}")]
     Identifier(#[from] NotAToken),
+    /// The address of a bus server is wrong.
+    #[error(transparent)]
+    Server(#[from] BadServer),
     /// The agent did not start.
     #[error(transparent)]
     Agent(#[from] StartError),
@@ -125,6 +131,9 @@ pub fn start<D: SignDriver>(
 ) -> Result<(FieldHandle<D>, FieldRunner<D>), HostError> {
     let id = config.agent.id.clone();
     token(id.as_str())?;
+    for server in config.sites.values().flatten() {
+        check_server(server)?;
+    }
     let now = clock.now().uptime;
     let agent = Agent::start(
         config.agent,
@@ -178,6 +187,10 @@ impl<D: SignDriver> FieldRunner<D> {
                 },
             }
             self.report();
+            if self.clock.now().uptime == END_OF_TIME {
+                error!(field_processor = %self.id, "no clock, so the agent stops");
+                break;
+            }
         }
         info!(field_processor = %self.id, "agent stopped");
     }

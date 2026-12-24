@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use caudalis_proto::{Now, Timestamp, Uptime};
@@ -8,14 +9,20 @@ use tracing::error;
 
 /// Where a program reads the time. Nothing else may.
 pub trait Clock: Send + Sync {
-    /// Both clocks of this machine.
+    /// Both clocks of this machine. Once the uptime clock has failed it stands at
+    /// [`END_OF_TIME`] for good.
     fn now(&self) -> Now;
 }
+
+/// What a clock shows that cannot be read. Every deadline has passed by then. A program that
+/// sees it must stop: what it has worked out from such a time is worthless.
+pub const END_OF_TIME: Uptime = Uptime::from_millis(u64::MAX);
 
 /// The clocks of the machine.
 #[derive(Debug)]
 pub struct SystemClock {
     uptime: File,
+    failed: AtomicBool,
 }
 
 impl SystemClock {
@@ -23,6 +30,7 @@ impl SystemClock {
     pub fn new() -> io::Result<Self> {
         let clock = Self {
             uptime: File::open("/proc/uptime")?,
+            failed: AtomicBool::new(false),
         };
         clock.uptime()?;
         Ok(clock)
@@ -42,12 +50,17 @@ impl Clock for SystemClock {
     fn now(&self) -> Now {
         let wall = SystemTime::now().duration_since(UNIX_EPOCH);
         let wall = wall.map_or(0, |since| since.as_millis() as u64);
-        let uptime = self.uptime().unwrap_or_else(|error| {
-            // A clock that stood still would keep the lease for ever. At the end of time
-            // every deadline has passed.
-            error!(%error, "cannot read the uptime clock");
-            Uptime::from_millis(u64::MAX)
-        });
+        // If it worked again after a failure, every time taken in between would lie in the
+        // future, and a lease renewed then would never end.
+        let uptime = if self.failed.load(Ordering::Relaxed) {
+            END_OF_TIME
+        } else {
+            self.uptime().unwrap_or_else(|error| {
+                error!(%error, "cannot read the uptime clock");
+                self.failed.store(true, Ordering::Relaxed);
+                END_OF_TIME
+            })
+        };
         Now {
             wall: Timestamp::from_millis(wall),
             uptime,
@@ -76,6 +89,23 @@ mod tests {
         for bad in [&b""[..], b"12", b"12.3 4", b"x.00", b"1.xx"] {
             assert_eq!(parse(bad), None);
         }
+    }
+
+    #[test]
+    fn inv_02_a_clock_that_failed_once_never_goes_back() {
+        let name = format!("caudalis-clock-{}", crate::random());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, "12.00 1.00").unwrap();
+        let clock = SystemClock {
+            uptime: File::open(&path).unwrap(),
+            failed: AtomicBool::new(false),
+        };
+        assert_eq!(clock.now().uptime, Uptime::from_millis(12_000));
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(clock.now().uptime, END_OF_TIME);
+        std::fs::write(&path, "13.00 1.00").unwrap();
+        assert_eq!(clock.now().uptime, END_OF_TIME);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

@@ -233,13 +233,8 @@ impl Member {
                         remaining,
                     });
                 }
-                Some(_) => {
-                    if remaining.is_some() {
-                        // Started below, for nothing. If this fails it runs out by itself.
-                        let _ = self.client.lease_revoke(id).await;
-                    }
-                    return Ok(state.outcome());
-                }
+                // An etcd lease that was started below for nothing runs out by itself.
+                Some(_) => return Ok(state.outcome()),
                 None => {}
             }
             let left = match remaining {

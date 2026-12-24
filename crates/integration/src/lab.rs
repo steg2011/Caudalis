@@ -95,7 +95,10 @@ impl Drop for Process {
             let _ = kill.send(());
         }
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            let ended = thread.join();
+            if !std::thread::panicking() {
+                ended.expect("the program ran to its end");
+            }
         }
     }
 }
@@ -144,6 +147,8 @@ pub struct Lab {
     stations: Stations,
     /// Machines without power.
     off: Mutex<BTreeSet<&'static str>>,
+    /// Containers of bus servers that were stopped.
+    busless: Mutex<Vec<String>>,
 }
 
 impl Lab {
@@ -164,6 +169,7 @@ impl Lab {
             fields: Mutex::default(),
             stations: Stations::default(),
             off: Mutex::default(),
+            busless: Mutex::default(),
         };
         // Short enough for a test. Longer than any interruption.
         lab.world.algorithm_timeout = Duration::from_secs(6);
@@ -380,8 +386,20 @@ impl Lab {
         }
     }
 
+    /// Stops the bus server on a node. The rest of the machine runs on.
+    pub fn stop_bus(&self, node: &str) {
+        let container = format!("nats-{node}");
+        self.docker.kill(&container);
+        self.record.note(format!("{container} killed"));
+        self.busless.lock().unwrap().push(container);
+    }
+
     /// Mends every link, and starts every machine and program that does not run.
     pub fn mend(&self) {
+        for container in std::mem::take(&mut *self.busless.lock().unwrap()) {
+            self.docker.start(&container);
+            self.find(&container);
+        }
         let off = std::mem::take(&mut *self.off.lock().unwrap());
         for machine in off {
             for service in ["etcd", "nats"] {

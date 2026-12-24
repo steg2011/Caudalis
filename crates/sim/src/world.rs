@@ -260,6 +260,8 @@ pub struct World {
     down: BTreeSet<Endpoint>,
     /// Machines that are frozen, and until when.
     paused: BTreeMap<Endpoint, Timestamp>,
+    /// Site nodes whose bus server has stopped.
+    busless: BTreeSet<Endpoint>,
     /// Counts starts of each machine.
     boots: BTreeMap<Endpoint, u64>,
     /// How wrong the site nodes' clocks are, also while they are off.
@@ -344,6 +346,7 @@ impl World {
             routes,
             down: BTreeSet::new(),
             paused: BTreeMap::new(),
+            busless: BTreeSet::new(),
             boots: BTreeMap::new(),
             clocks: BTreeMap::from(NODES.map(|(node, _)| (node.into(), NodeClock::default()))),
             logs: BTreeMap::from(NODES.map(|(node, _)| (node.into(), SimLogDisk::default()))),
@@ -955,6 +958,17 @@ impl World {
         });
     }
 
+    /// Stops the bus server on a site node, or starts it again. The rest of the machine runs
+    /// on.
+    pub fn stop_bus(&mut self, node: &Endpoint, stopped: bool) {
+        if stopped {
+            self.busless.insert(node.clone());
+        } else {
+            self.busless.remove(node);
+        }
+        self.note(format!("{node} bus stopped: {stopped}"));
+    }
+
     /// Cuts or repairs every link between two groups of machines.
     pub fn set_cut(&mut self, left: &[Endpoint], right: &[Endpoint], cut: bool) {
         for a in left {
@@ -1120,6 +1134,10 @@ impl World {
         }
         let Packet { from, to, payload } = packet;
         let (channel, bytes) = match payload {
+            // Everything for a node comes through its own server, and a gateway sends to a
+            // field processor through it too.
+            Payload::Bus(..) if self.busless.contains(&to) => return,
+            Payload::Bus(Channel::GatewayToField, _) if self.busless.contains(&from) => return,
             Payload::Bus(channel, bytes) => (channel, bytes),
             Payload::StoreRequest(request) => return self.store_request(&to, &from, &request),
             Payload::StoreReply(reply) => return self.store_reply(&to, &reply),
@@ -1254,7 +1272,8 @@ impl World {
             }
             for session in &mut node.sessions {
                 let boot_of = |server: &Endpoint| {
-                    let up = Self::linked(&self.net, &self.down, &self.paused, field, server);
+                    let up = Self::linked(&self.net, &self.down, &self.paused, field, server)
+                        && !self.busless.contains(server);
                     if up {
                         self.boots.get(server).copied()
                     } else {

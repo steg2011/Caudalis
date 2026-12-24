@@ -103,6 +103,10 @@ struct Net {
     nodes: BTreeMap<NodeId, Replica<Disk>>,
     active: NodeId,
     cut: BTreeSet<NodeId>,
+    /// Nodes that receive nothing, not even from themselves.
+    deaf: BTreeSet<NodeId>,
+    /// The size of the largest message.
+    largest: usize,
 }
 
 const NAMES: [&str; 3] = ["a1", "a2", "b1"];
@@ -126,6 +130,8 @@ impl Net {
             nodes: nodes.into(),
             active: "a1".into(),
             cut: BTreeSet::new(),
+            deaf: BTreeSet::new(),
+            largest: 0,
         }
     }
 
@@ -139,7 +145,9 @@ impl Net {
             }
             while let Some((to, message)) = sent.pop() {
                 let from = NodeId::new(&message.node_id);
-                let lost = self.cut.contains(&from) || self.cut.contains(&to);
+                self.largest = self.largest.max(message.encoded_len());
+                let cut = from != to && (self.cut.contains(&from) || self.cut.contains(&to));
+                let lost = cut || self.deaf.contains(&to);
                 if let Some(node) = self.nodes.get_mut(&to).filter(|_| !lost) {
                     node.on_message(up(self.now), &message, to == self.active);
                     sent.extend(node.take_messages());
@@ -180,7 +188,7 @@ fn inv_24_a_returning_node_is_ready_only_when_it_has_everything() {
     for name in ["a1", "a2"] {
         for index in 1..=250 {
             let record = record(1, index, &format!("e{index}"), Some(60));
-            disks[name].append(&record).unwrap();
+            disks[name].append(std::slice::from_ref(&record)).unwrap();
         }
     }
     let mut net = Net::new(&disks);
@@ -212,7 +220,7 @@ fn inv_24_a_returning_node_is_ready_only_when_it_has_everything() {
 #[test]
 fn inv_24_a_node_waits_for_events_it_was_told_of() {
     let disks = disks();
-    disks["a1"].append(&record(1, 1, "e", Some(60))).unwrap();
+    disks["a1"].append(&[record(1, 1, "e", Some(60))]).unwrap();
     let mut net = Net::new(&disks);
     // The disk takes nothing, so b1 cannot catch up, however long it takes.
     *disks["b1"].full.borrow_mut() = true;
@@ -254,8 +262,8 @@ fn inv_25_a_malformed_event_is_set_aside_everywhere() {
 fn inv_25_an_event_that_kills_the_process_is_given_up_on() {
     let bad = EventId { epoch: 1, index: 1 };
     let disk = Disk::default();
-    disk.append(&record(1, 1, "bad", Some(60))).unwrap();
-    disk.append(&record(1, 2, "good", Some(60))).unwrap();
+    disk.append(&[record(1, 1, "bad", Some(60))]).unwrap();
+    disk.append(&[record(1, 2, "good", Some(60))]).unwrap();
     for tries in 1..=3 {
         // It starts, begins, and is gone.
         start("a1", &disk, 0);
@@ -278,7 +286,7 @@ fn inv_25_an_event_that_kills_the_process_is_given_up_on() {
 #[test]
 fn inv_25_nothing_is_tried_that_cannot_be_counted() {
     let disk = Disk::default();
-    disk.append(&record(1, 1, "e", Some(60))).unwrap();
+    disk.append(&[record(1, 1, "e", Some(60))]).unwrap();
     let mut node = start("a1", &disk, 0);
     *disk.full.borrow_mut() = true;
     node.on_tick(up(0), false);
@@ -296,7 +304,7 @@ fn inv_23_a_damaged_projection_is_repaired_with_an_alarm() {
         let disks = disks();
         for index in 1..=3 {
             let record = record(1, index, &format!("e{index}"), Some(60));
-            disks["a1"].append(&record).unwrap();
+            disks["a1"].append(std::slice::from_ref(&record)).unwrap();
         }
         let mut net = Net::new(&disks);
         net.run(20_000);
@@ -326,12 +334,12 @@ fn inv_22_a_deletion_survives_a_later_edit_from_the_other_side() {
     let disks = disks();
     let created = record(1, 1, "i", Some(60));
     for name in NAMES {
-        disks[name].append(&created).unwrap();
+        disks[name].append(std::slice::from_ref(&created)).unwrap();
     }
     // The old holder deleted it and died before it told anybody.
-    disks["a1"].append(&record(1, 2, "i", None)).unwrap();
+    disks["a1"].append(&[record(1, 2, "i", None)]).unwrap();
     // The next one knew nothing of that.
-    disks["b1"].append(&record(2, 1, "i", Some(80))).unwrap();
+    disks["b1"].append(&[record(2, 1, "i", Some(80))]).unwrap();
     let mut net = Net::new(&disks);
     net.run(1_000);
     for name in NAMES {
@@ -434,8 +442,12 @@ fn inv_25_the_repair_does_not_bring_back_what_was_set_aside() {
         let disks = disks();
         let bad = EventId { epoch: 1, index: 1 };
         for name in NAMES {
-            disks[name].append(&record(1, 1, "bad", Some(60))).unwrap();
-            disks[name].append(&record(1, 2, "good", Some(60))).unwrap();
+            disks[name]
+                .append(&[record(1, 1, "bad", Some(60))])
+                .unwrap();
+            disks[name]
+                .append(&[record(1, 2, "good", Some(60))])
+                .unwrap();
         }
         disks[harmed].trying(bad, 3).unwrap();
         let mut net = Net::new(&disks);
@@ -460,8 +472,8 @@ fn inv_23_nothing_is_compared_while_an_event_waits() {
     let mut net = Net::new(&disks);
     net.run(4_900);
     let e = record(1, 1, "e", Some(60));
-    disks["a2"].append(&e).unwrap();
-    disks["b1"].append(&e).unwrap();
+    disks["a2"].append(std::slice::from_ref(&e)).unwrap();
+    disks["b1"].append(std::slice::from_ref(&e)).unwrap();
     for name in ["a2", "b1"] {
         let node = start(name, &disks[name], net.now);
         net.nodes.insert(name.into(), node);
@@ -503,4 +515,56 @@ fn adr_0008_a_recovered_plan_gives_way_to_the_real_one() {
         projection.apply(&record(1, 2, "plan/p", None)).unwrap();
         assert!(projection.plans().is_empty());
     }
+}
+
+/// Spec 005, A20: whatever a node has missed, no message is larger than the bus can carry.
+#[test]
+fn inv_24_a_large_backlog_comes_in_small_messages() {
+    let disks: BTreeMap<_, _> = NAMES.iter().map(|n| (*n, Disk::default())).collect();
+    let large = |index: u64| {
+        let mut event = Event::decode(record(1, index, &index.to_string(), None).event).unwrap();
+        event.change = Some(Change::Override(Override {
+            device_id: format!("m{index}"),
+            value: Some(Value::Text("x".repeat(40_000)).into()),
+        }));
+        raw(1, index, &event.encode_to_vec())
+    };
+    let records: Vec<_> = (1..=60).map(large).collect();
+    for name in ["a1", "a2"] {
+        disks[name].stored.borrow_mut().records.clone_from(&records);
+    }
+    let mut net = Net::new(&disks);
+    net.run(3_000);
+    let behind = &net.nodes[&NodeId::new("b1")];
+    assert!(behind.ready());
+    assert_eq!(behind.extent(), net.nodes[&NodeId::new("a1")].extent());
+    // A lost entity is fetched, with the rest of its corridor.
+    let behind = net.nodes.get_mut(&NodeId::new("b1")).unwrap();
+    assert!(behind.projection_mut().damage("7"));
+    net.run(6_000);
+    let hashes = |name: &str| net.nodes[&NodeId::new(name)].projection().hashes();
+    assert_eq!(hashes("b1"), hashes("a1"));
+    assert!(net.largest <= 1_000_000, "{} bytes", net.largest);
+}
+
+/// Spec 005, A18.
+#[test]
+fn a_node_that_hears_nothing_is_not_ready() {
+    let disks: BTreeMap<_, _> = NAMES.iter().map(|n| (*n, Disk::default())).collect();
+    let mut net = Net::new(&disks);
+    net.run(1_000);
+    let b1 = NodeId::new("b1");
+    assert!(net.nodes[&b1].ready());
+    net.deaf.insert(b1.clone());
+    net.run(3_000);
+    assert!(net.nodes[&b1].deaf() && !net.nodes[&b1].ready());
+    let alarms = net.nodes.get_mut(&b1).unwrap().take_alarms();
+    assert_eq!(alarms, [Alarm::BusLost]);
+    // Not after any time. A node that is cut off from the others, but hears itself, is not
+    // held back in this way.
+    net.run(20_000);
+    assert!(!net.nodes[&b1].ready());
+    net.deaf.clear();
+    net.run(1_000);
+    assert!(net.nodes[&b1].ready());
 }
