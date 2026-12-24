@@ -19,6 +19,14 @@ use crate::slots::{Claim, Slots};
 /// How often to ask a controller again to show what it has refused.
 const RETRY_EVERY: Duration = Duration::from_secs(1);
 
+/// How long an agent that has restarted looks for a site, whatever is due (spec 015, A1).
+const GRACE: Duration = Duration::from_secs(10);
+/// How long a restart takes at least. A program that stops within a second must count on too.
+const RESTART: Duration = Duration::from_secs(1);
+/// The time without a site is saved after 1 s, 2 s, 4 s and so on, up to this or a twentieth of the
+/// hold time.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
+
 /// What a device can display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceKind {
@@ -172,6 +180,13 @@ pub struct Agent<D, S> {
     connected: BTreeSet<SiteId>,
     /// When the last site was lost. `None` while one is connected.
     cut_off_since: Option<Uptime>,
+    /// How long no site had been reachable before that, in earlier runs of the program.
+    cut_off_before: Duration,
+    /// What the disk is to say of both together, and what it says.
+    cut_off: Duration,
+    cut_off_on_disk: Duration,
+    /// How long after `cut_off_since` to save it next.
+    cut_off_save: Duration,
     algorithm_timed_out: bool,
     hold_expired: bool,
     retry_at: Uptime,
@@ -213,6 +228,10 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             unfinished: BTreeMap::new(),
             connected: BTreeSet::new(),
             cut_off_since: Some(now),
+            cut_off_before: Duration::from_millis(saved.cut_off_ms),
+            cut_off: Duration::from_millis(saved.cut_off_ms).saturating_add(RESTART),
+            cut_off_on_disk: Duration::ZERO,
+            cut_off_save: RESTART,
             algorithm_timed_out: false,
             hold_expired: false,
             retry_at: now,
@@ -496,6 +515,8 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     pub fn on_connect(&mut self, now: Uptime, site: SiteId) {
         self.connected.insert(site);
         self.cut_off_since = None;
+        // The next tick saves that.
+        (self.cut_off_before, self.cut_off) = (Duration::ZERO, Duration::ZERO);
         self.algorithm_timed_out = false;
         self.hold_expired = false;
         self.snapshot_at = now;
@@ -506,6 +527,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         self.connected.remove(site);
         if self.connected.is_empty() && self.cut_off_since.is_none() {
             self.cut_off_since = Some(now);
+            self.cut_off_save = RESTART;
         }
     }
 
@@ -531,16 +553,49 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         if !self.unfinished.is_empty() && !self.unsaved {
             self.save_or_mark();
         }
+        self.count_outage(now);
         events
+    }
+
+    /// Keeps the time without a site on the disk, so that a restart does not begin it anew.
+    fn count_outage(&mut self, now: Uptime) {
+        let due = match self.cut_off_since {
+            // There is nothing left to give up.
+            Some(_) if self.hold_expired => false,
+            Some(since) => {
+                let passed = now.since(since);
+                let due = passed >= self.cut_off_save;
+                if due {
+                    let longest = SAVE_EVERY.max(self.config.claim_hold / 20);
+                    self.cut_off_save = passed + passed.clamp(RESTART, longest);
+                    self.cut_off = self.cut_off.max(self.cut_off_before + passed);
+                }
+                due
+            }
+            None => self.cut_off_on_disk > Duration::ZERO,
+        };
+        if due && !self.unsaved {
+            self.save_or_mark();
+        }
+    }
+
+    /// Whether no site could be reached for so long, in this run of the program and before it.
+    fn cut_off_for(&self, now: Uptime, limit: Duration) -> bool {
+        let Some(since) = self.cut_off_since else {
+            return false;
+        };
+        let before = self.cut_off_before;
+        // One that restarts again and again has had time enough.
+        if before > limit.saturating_add(GRACE) {
+            return true;
+        }
+        now.since(since) >= limit.saturating_sub(before).max(GRACE.min(limit))
     }
 
     /// INV-16: what to give up when nobody has been in touch for too long.
     fn check_outage(&mut self, now: Uptime) -> Vec<AgentEvent> {
-        let Some(since) = self.cut_off_since else {
-            return Vec::new();
-        };
         let mut events = Vec::new();
-        if !self.algorithm_timed_out && now.since(since) >= self.config.algorithm_timeout {
+        if !self.algorithm_timed_out && self.cut_off_for(now, self.config.algorithm_timeout) {
             self.algorithm_timed_out = true;
             events.push(AgentEvent::AlgorithmTimedOut);
             for (id, device) in &mut self.devices {
@@ -555,7 +610,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 });
             }
         }
-        if !self.hold_expired && now.since(since) >= self.config.claim_hold {
+        if !self.hold_expired && self.cut_off_for(now, self.config.claim_hold) {
             self.hold_expired = true;
             events.push(AgentEvent::HoldExpired);
             for (id, device) in &mut self.devices {
@@ -841,9 +896,11 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             highest_epoch: self.highest_epoch,
             devices: devices.chain(self.strangers.iter().cloned()).collect(),
             revision: self.revision + 1,
+            cut_off_ms: u64::try_from(self.cut_off.as_millis()).unwrap_or(u64::MAX),
         };
         self.store.save(state.encode_to_vec().into())?;
         self.revision += 1;
+        self.cut_off_on_disk = self.cut_off;
         self.unsaved = false;
         self.unfinished.clear();
         Ok(())

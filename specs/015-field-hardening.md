@@ -31,8 +31,8 @@ local maintenance came with specs 001 and 003. This spec closes the gaps that ar
 - A2. Time without power does not count. The clock of a cabinet cannot be trusted after that, and
   a site that is there takes over within seconds.
 - A3. A technician uses `caudalis-fp-agent signs FILE` and `caudalis-fp-agent maintain FILE SIGN
-  VALUE` or `release`, as root on the field processor. They talk to the agent over a Unix socket that
-  only its user and root can open. What somebody sets there outranks the centre until somebody
+  VALUE` or `release`, as root on the field processor. They talk to the agent over a Unix socket
+  that only its user and root can open. What somebody sets there outranks the centre until somebody
   releases it there, over restarts too (ADR 0006). There is no time limit.
 - A4. The agent logs who it was, as far as `sudo` tells. The centre sees the slot in the state of
   the sign and in the history, but not the name.
