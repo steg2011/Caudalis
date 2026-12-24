@@ -18,9 +18,10 @@ impl Entity {
     }
 
     /// Of two events for one entity, the greater decides. A deletion beats all others
-    /// (INV-22).
-    fn rank(&self) -> (bool, EventId) {
-        (self.deleted(), self.record.event_id())
+    /// (INV-22). What a new holder made up from the road gives way to all others.
+    fn rank(&self) -> (bool, bool, EventId) {
+        let recovered = matches!(&self.event.change, Some(Change::Plan(plan)) if plan.recovered);
+        (self.deleted(), !recovered, self.record.event_id())
     }
 }
 

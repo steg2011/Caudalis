@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use caudalis_core::Alarm;
+use caudalis_proto::field::SourceClass;
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::{Event as Logged, LogRecord};
 use caudalis_proto::{EventId, Message, Timestamp};
@@ -158,21 +159,23 @@ pub fn replication(history: &History, found: &mut Vec<Violation>) -> Option<Log>
     // The rest is about the end, when every node must agree with every other.
     let (at, first, expected) = *hashes.first()?;
     let mut report = |rule, detail| found.push(Violation { rule, at, detail });
+    for missing in unwritten(history, &written) {
+        report("event-log", missing);
+    }
     let log = &nodes.get(first)?.log;
     let mut reference = Log::default();
-    let mut deciding: BTreeMap<String, (bool, EventId)> = BTreeMap::new();
+    let mut deciding: BTreeMap<String, (bool, bool, EventId)> = BTreeMap::new();
     for (id, record) in log.iter().filter(|(id, _)| !set_aside.contains(id)) {
         let Ok(event) = Logged::decode(record.event.clone()) else {
             report("INV-25", format!("{first} did not set aside {id}"));
             continue;
         };
         let deleted = matches!(event.change, Some(Change::Deletion(_)));
+        let made_up = matches!(&event.change, Some(Change::Plan(plan)) if plan.recovered);
         let entity = event.entity_id.clone();
-        if deciding
-            .get(&entity)
-            .is_none_or(|old| *old < (deleted, *id))
-        {
-            deciding.insert(entity.clone(), (deleted, *id));
+        let rank = (deleted, !made_up, *id);
+        if deciding.get(&entity).is_none_or(|old| *old < rank) {
+            deciding.insert(entity.clone(), rank);
             let event = (!deleted).then_some(event);
             reference.entities.insert(entity, event);
         }
@@ -209,6 +212,54 @@ pub fn replication(history: &History, found: &mut Vec<Violation>) -> Option<Log>
         }
     }
     Some(reference)
+}
+
+/// What operators did that is not in any node's log.
+fn unwritten(history: &History, written: &Records) -> Vec<String> {
+    let mut plans = BTreeSet::new();
+    let mut incidents = BTreeSet::new();
+    let mut overrides = Vec::new();
+    let mut needed = Vec::new();
+    for (id, record) in written {
+        let Ok(event) = Logged::decode(record.event.clone()) else {
+            continue;
+        };
+        match event.change {
+            Some(Change::Plan(plan)) if !plan.recovered => {
+                needed.push((
+                    format!("incident of plan {}", plan.plan_id),
+                    plan.incident_id,
+                ));
+                plans.insert(plan.plan_id);
+            }
+            Some(Change::Incident(incident)) => drop(incidents.insert(incident.incident_id)),
+            Some(Change::Override(set)) => overrides.push((id.epoch, set.device_id, set.value)),
+            _ => {}
+        }
+    }
+    let mut missing = Vec::new();
+    for Entry { event, .. } in &history.entries {
+        match event {
+            Event::Confirmed { plan, .. } if !plans.contains(plan.as_str()) => {
+                missing.push(format!("plan {plan} was confirmed, but not logged"));
+            }
+            Event::Issued { command, .. } if command.source_class() == SourceClass::Operator => {
+                let (epoch, device) = (command.epoch(), command.device_id.clone());
+                let set = (epoch, device, command.value.clone());
+                if set.2.is_some() && !overrides.contains(&set) {
+                    missing.push(format!("override {set:?} was not logged"));
+                }
+            }
+            _ => {}
+        }
+    }
+    needed.retain(|(_, incident)| !incidents.contains(incident));
+    missing.extend(
+        needed
+            .into_iter()
+            .map(|(what, id)| format!("{what}, {id}, was not logged")),
+    );
+    missing
 }
 
 /// What every other node has now.

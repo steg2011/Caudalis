@@ -87,6 +87,9 @@ pub enum ConfirmError {
     /// The road, the plans in force or the signs it uses or avoids have changed since.
     #[error("the proposal is out of date")]
     Outdated,
+    /// The incident has been closed, perhaps at another node.
+    #[error("the incident is closed")]
+    Closed,
     /// It contradicts itself or another plan, and the operator has not accepted that.
     #[error("the proposal has conflicts that were not accepted")]
     Conflicts(Vec<Conflict>),
@@ -164,7 +167,15 @@ pub enum Alarm {
         /// Where they differed.
         corridor: CorridorId,
     },
-    /// Control could not be handed over and has stayed here.
+    /// This node cannot save events. If it stops, those that no other node has are lost.
+    LogDiskFailed,
+    /// A device did not hold what the event log said an operator had set. The log now says
+    /// what the device holds.
+    OverrideDiffers {
+        /// The device.
+        device: DeviceId,
+    },
+    /// Control could not be handed over. It has stayed here, unless the lease was lost.
     HandoverFailed {
         /// The site it should have gone to.
         to: SiteId,
@@ -185,12 +196,18 @@ struct SentPlan {
     timed_out: bool,
 }
 
+/// How long a report may take to arrive. One that comes this long after a command has expired
+/// shows whether the command was carried out.
+const REPORT_DELAY: Duration = Duration::from_secs(1);
+
 /// How often to compare what the signs report with the plans.
 const WATCH_EVERY: Duration = Duration::from_millis(200);
 
 /// What a node has done since it took control.
 #[derive(Clone, Debug)]
 struct Tenure {
+    /// From then on, reports show everything that earlier holders sent.
+    settled_at: Uptime,
     /// When to compare the event log with the road next.
     reconcile_at: Uptime,
     /// Signs that were missing from a plan the first time have been reported.
@@ -403,17 +420,11 @@ impl<S: LogStore> SiteCore<S> {
         if authority.is_err() && !self.replica.ready() {
             return Err(ProposeError::NotReady);
         }
-        let entity = incident_entity(&incident.id);
-        if self.projection().is_deleted(&entity) {
+        if self.is_closed(&incident.id) {
             return Err(ProposeError::Closed);
         }
-        let event = incident_event(&incident);
-        if let Ok(epoch) = authority
-            && self.projection().incident(&incident.id) != Some(&event)
-        {
-            let corridor = incident.corridor.clone();
-            let change = Change::Incident(event);
-            self.write(now, epoch, corridor.as_str(), entity, change);
+        if let Ok(epoch) = authority {
+            self.write_incident(now, epoch, &incident);
         }
         self.proposals
             .retain(|_, old| old.incident.id != incident.id);
@@ -425,6 +436,20 @@ impl<S: LogStore> SiteCore<S> {
         self.last_proposal += 1;
         let id = ProposalId(self.last_proposal);
         Ok((id, self.proposals.entry(id).or_insert(proposal)))
+    }
+
+    fn is_closed(&self, incident: &IncidentId) -> bool {
+        self.projection().is_deleted(&incident_entity(incident))
+    }
+
+    /// Records an incident, unless the log has it just so.
+    fn write_incident(&mut self, now: Now, epoch: u64, incident: &Incident) {
+        let event = incident_event(incident);
+        if self.projection().incident(&incident.id) != Some(&event) {
+            let entity = incident_entity(&incident.id);
+            let corridor = incident.corridor.as_str();
+            self.write(now, epoch, corridor, entity, Change::Incident(event));
+        }
     }
 
     /// Closes an incident for good. Plans made for it stay until they are cleared.
@@ -451,6 +476,9 @@ impl<S: LogStore> SiteCore<S> {
     ) -> Result<(PlanId, Vec<Dispatch>), ConfirmError> {
         let epoch = self.authority(now.uptime)?;
         let proposal = self.proposals.get(&id).ok_or(ConfirmError::Unknown)?;
+        if self.is_closed(&proposal.incident.id) {
+            return Err(ConfirmError::Closed);
+        }
         let usable = |device| self.live.available(now.uptime, device);
         if proposal.active != self.active_plans(now.uptime)
             || proposal.road_version != self.planner.road.version
@@ -486,6 +514,8 @@ impl<S: LogStore> SiteCore<S> {
             orders.push((device.clone(), Order::plan(claim, Some(value))));
         }
         let dispatches = self.send_plan(now, &plan, false, values, orders)?;
+        // A standby may have made the proposal, and could not record the incident then.
+        self.write_incident(now, epoch, &proposal.incident);
         let change = Change::Plan(plan_event(&plan, &proposal, signs));
         let corridor = proposal.incident.corridor.as_str();
         self.write(now, epoch, corridor, plan_entity(&plan), change);
@@ -675,6 +705,9 @@ impl<S: LogStore> SiteCore<S> {
         if self.replica.can_take_over(now, &to, true) {
             let unconfirmed = self.all_unconfirmed();
             if let Some(desk) = self.commander.release(now, to) {
+                if let Some(tenure) = &mut self.tenure {
+                    tenure.handover = None;
+                }
                 self.end_tenure(desk, unconfirmed);
             }
         } else if now.since(since) >= self.config.handover_timeout {
@@ -771,6 +804,7 @@ impl<S: LogStore> SiteCore<S> {
                 }
             }
         }
+        let settled_at = self.settled_at();
         let known = self.projection().plans();
         let mut gone = Vec::new();
         let mut incomplete = Vec::new();
@@ -778,8 +812,14 @@ impl<S: LogStore> SiteCore<S> {
             let signs = plan.signs.iter().map(|s| DeviceId::new(&s.device_id));
             let signs: BTreeSet<_> = signs.collect();
             let holders = claims.get(id);
-            if holders.is_none() && signs.iter().all(|d| self.live.heard(now.uptime, d)) {
-                gone.push(id.clone());
+            let sent_at = self
+                .plans
+                .get(id)
+                .map(|sent| self.carried_out(sent.sent_at));
+            let since = sent_at.unwrap_or(settled_at);
+            let heard = |d| self.live.heard_since(now.uptime, d, since);
+            if holders.is_none() && signs.iter().all(heard) {
+                gone.push((id.clone(), signs));
             } else {
                 let holds = |device: &DeviceId| holders.is_some_and(|h| h.contains_key(device));
                 let lacking = signs.into_iter().filter(|device| !holds(device));
@@ -803,13 +843,21 @@ impl<S: LogStore> SiteCore<S> {
                 let plan = Plan {
                     plan_id: id.as_str().to_owned(),
                     signs: signs.iter().map(sign).collect(),
+                    recovered: true,
                     ..Plan::default()
                 };
                 lost.push((id.clone(), plan));
             }
         }
-        for plan in gone {
+        for (plan, mut signs) in gone {
             info!(%plan, epoch, "no sign holds this plan any more");
+            // The operator knows of some, and of all that were told in this tenure.
+            if let Some(tenure) = &self.tenure {
+                signs.retain(|d| !tenure.astray.contains(&(plan.clone(), d.clone())));
+            }
+            if !self.plans.contains_key(&plan) {
+                self.not_acknowledged(plan.clone(), signs);
+            }
             let entity = plan_entity(&plan);
             let corridor = self.projection().corridor_of(&entity).unwrap_or_default();
             let corridor = corridor.to_owned();
@@ -849,7 +897,8 @@ impl<S: LogStore> SiteCore<S> {
             let tenure = self.tenure.as_ref();
             let sent_at = tenure.and_then(|t| t.overridden.get(device));
             let recent = sent_at.is_some_and(|at| now.uptime.since(*at) < STALE_AFTER);
-            if recent || !self.live.heard(now.uptime, device) {
+            let since = sent_at.map_or(self.settled_at(), |at| self.carried_out(*at));
+            if recent || !self.live.heard_since(now.uptime, device, since) {
                 continue;
             }
             let shown = report.slots.as_ref().and_then(|s| s.operator.clone());
@@ -864,9 +913,21 @@ impl<S: LogStore> SiteCore<S> {
             }
         }
         for (device, value) in wrong {
-            info!(%device, epoch, "override in the event log set to what the device holds");
+            warn!(%device, epoch, "override in the event log set to what the device holds");
             self.write_override(now, epoch, &device, value);
+            self.alarms.push(Alarm::OverrideDiffers { device });
         }
+    }
+
+    /// When reports show whether a command sent at this moment was carried out.
+    fn carried_out(&self, sent_at: Uptime) -> Uptime {
+        sent_at + self.commander.validity() + REPORT_DELAY
+    }
+
+    /// The same for everything that earlier holders sent.
+    fn settled_at(&self) -> Uptime {
+        let tenure = self.tenure.as_ref();
+        tenure.map(|tenure| tenure.settled_at).unwrap_or_default()
     }
 
     /// INV-14: tells of every claim that a sign accepted and its controller then refused.
@@ -1003,6 +1064,7 @@ impl<S: LogStore> SiteCore<S> {
         if self.commander.desk().map(CommandDesk::epoch) != epoch && self.commander.desk().is_some()
         {
             self.tenure = Some(Tenure {
+                settled_at: now + self.commander.validity() + REPORT_DELAY,
                 // By then the commands of the last holder have run out and every field
                 // processor has reported.
                 reconcile_at: now + STALE_AFTER,
@@ -1024,7 +1086,10 @@ impl<S: LogStore> SiteCore<S> {
     /// An operator is told at once about a plan that was still unconfirmed, because no later
     /// reply can be matched to it.
     fn end_tenure(&mut self, desk: CommandDesk, unconfirmed: Vec<(PlanId, BTreeSet<DeviceId>)>) {
-        self.tenure = None;
+        if let Some((to, _)) = self.tenure.take().and_then(|tenure| tenure.handover) {
+            warn!(%to, "lease lost before it was handed over");
+            self.alarms.push(Alarm::HandoverFailed { to });
+        }
         self.plans.clear();
         for (plan, devices) in unconfirmed {
             self.not_acknowledged(plan, devices);

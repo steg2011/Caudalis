@@ -9,7 +9,7 @@ use caudalis_core::{Alarm, LogStore, Projection, Replica, ReplicaConfig};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::peer_message::Body;
-use caudalis_proto::log::{Deletion, Event, LogRecord, Override, PeerMessage, Records};
+use caudalis_proto::log::{Deletion, Event, LogRecord, Override, PeerMessage, Plan, Records};
 use caudalis_proto::{EventId, Message, NodeId, SiteId};
 use common::{Disk, up};
 use proptest::prelude::*;
@@ -365,4 +365,142 @@ fn inv_29_an_unknown_kind_of_event_is_kept_whole() {
         );
     }
     assert!(net.nodes.values_mut().all(|n| n.take_alarms().is_empty()));
+}
+
+/// AC5: the other site was away, and may have had control since.
+#[test]
+fn inv_24_a_site_heard_again_after_a_long_silence_is_asked_first() {
+    let disks = disks();
+    let mut net = Net::new(&disks);
+    net.run(1_000);
+    net.cut.insert("b1".into());
+    net.run(11_000);
+    assert!(net.node("a2").ready());
+    // b1 had control meanwhile.
+    net.nodes.get_mut("b1").unwrap().on_message(
+        up(net.now),
+        &PeerMessage {
+            node_id: "a1".into(),
+            body: Some(Body::Records(Records {
+                records: vec![record(2, 1, "e", Some(60))],
+            })),
+        },
+        false,
+    );
+    net.cut.clear();
+    let mut was_unready = false;
+    for _ in 0..100 {
+        net.run(10);
+        let a2 = net.node("a2");
+        was_unready |= !a2.ready();
+        assert!(!a2.ready() || a2.extent().last(2) == 1 || !was_unready);
+    }
+    assert!(was_unready && net.node("a2").ready());
+    assert_eq!(net.live("a2"), ["e"]);
+}
+
+/// AC5: it hears everything and can keep nothing.
+#[test]
+fn inv_24_a_node_that_falls_behind_is_not_ready() {
+    let disks = disks();
+    let mut net = Net::new(&disks);
+    net.run(1_000);
+    *disks["b1"].full.borrow_mut() = true;
+    net.inject("a1", record(1, 1, "e", Some(60)));
+    net.run(1_000);
+    assert!(net.node("b1").ready());
+    let failed = |net: &mut Net| {
+        let alarms = net.nodes.get_mut("b1").unwrap().take_alarms();
+        alarms == [Alarm::LogDiskFailed]
+    };
+    assert!(failed(&mut net));
+    net.run(1_500);
+    assert!(!net.node("b1").ready());
+    assert!(net.node("a2").ready());
+    net.run(20_000);
+    assert!(!net.node("b1").ready());
+    assert!(net.nodes.get_mut("b1").unwrap().take_alarms().is_empty());
+    *disks["b1"].full.borrow_mut() = false;
+    net.run(500);
+    assert!(net.node("b1").ready());
+    assert_eq!(net.live("b1"), ["e"]);
+}
+
+/// AC7: an event does no harm on the active node, and is set aside at one other. Repairing
+/// that as if it were damage would try it again.
+#[test]
+fn inv_25_the_repair_does_not_bring_back_what_was_set_aside() {
+    for harmed in ["b1", "a1"] {
+        let disks = disks();
+        let bad = EventId { epoch: 1, index: 1 };
+        for name in NAMES {
+            disks[name].append(&record(1, 1, "bad", Some(60))).unwrap();
+            disks[name].append(&record(1, 2, "good", Some(60))).unwrap();
+        }
+        disks[harmed].trying(bad, 3).unwrap();
+        let mut net = Net::new(&disks);
+        net.run(30_000);
+        for name in NAMES {
+            let expected = if name == harmed {
+                vec!["good"]
+            } else {
+                vec!["bad", "good"]
+            };
+            assert_eq!(net.live(name), expected, "{name}, with harm at {harmed}");
+            let alarms = net.nodes.get_mut(name).unwrap().take_alarms();
+            assert_eq!(alarms.len(), usize::from(name == harmed), "{alarms:?}");
+        }
+    }
+}
+
+/// AC4: the active node's picture does not go as far as its log.
+#[test]
+fn inv_23_nothing_is_compared_while_an_event_waits() {
+    let disks = disks();
+    let mut net = Net::new(&disks);
+    net.run(4_900);
+    let e = record(1, 1, "e", Some(60));
+    disks["a2"].append(&e).unwrap();
+    disks["b1"].append(&e).unwrap();
+    for name in ["a2", "b1"] {
+        let node = start(name, &disks[name], net.now);
+        net.nodes.insert(name.into(), node);
+    }
+    net.inject("a1", e);
+    *disks["a1"].full.borrow_mut() = true;
+    net.run(10_000);
+    assert_eq!(net.live("a1").len(), 0);
+    for name in ["a2", "b1"] {
+        assert_eq!(net.live(name), ["e"]);
+        assert_eq!(net.nodes.get_mut(name).unwrap().take_alarms(), []);
+    }
+}
+
+/// AC10: what a new holder made up gives way to what the operator did, whenever that comes.
+#[test]
+fn adr_0008_a_recovered_plan_gives_way_to_the_real_one() {
+    let plan = |epoch, recovered| {
+        let plan = Plan {
+            plan_id: "p".into(),
+            recovered,
+            ..Plan::default()
+        };
+        let event = Event {
+            entity_id: "plan/p".into(),
+            corridor: "north".into(),
+            change: Some(Change::Plan(plan)),
+            ..Event::default()
+        };
+        raw(epoch, 1, &event.encode_to_vec())
+    };
+    for order in [
+        [plan(1, false), plan(2, true)],
+        [plan(2, true), plan(1, false)],
+    ] {
+        let mut projection = Projection::default();
+        order.iter().for_each(|r| projection.apply(r).unwrap());
+        assert!(!projection.plans()["p"].recovered);
+        projection.apply(&record(1, 2, "plan/p", None)).unwrap();
+        assert!(projection.plans().is_empty());
+    }
 }

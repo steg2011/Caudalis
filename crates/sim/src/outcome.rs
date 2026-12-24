@@ -9,7 +9,7 @@ use caudalis_proto::{DeviceId, PlanId, Timestamp};
 
 use crate::displays::Sign;
 use crate::replication::Log;
-use crate::{Entry, Event, History, Release, Violation};
+use crate::{Endpoint, Entry, Event, History, Release, Violation};
 
 /// How long the road must have been left alone before a run is judged. By then the core has
 /// had every report, and has stopped waiting for more.
@@ -22,7 +22,8 @@ const RECONCILED: Duration = Duration::from_secs(20);
 /// INV-19).
 ///
 /// It looks at the end of the run only: at the plans that the last holder of the lease
-/// confirmed or cleared, and at those that the event log tells it of.
+/// confirmed or cleared, and at those that the event log tells it of. The plans of earlier
+/// holders must be in force too, or some holder must have said that they are not.
 pub fn outcome(
     history: &History,
     signs: &BTreeMap<&DeviceId, Sign>,
@@ -31,6 +32,10 @@ pub fn outcome(
 ) {
     let mut plans: BTreeMap<&PlanId, (bool, BTreeSet<DeviceId>)> = BTreeMap::new();
     let mut told: BTreeSet<(&PlanId, &DeviceId)> = BTreeSet::new();
+    // The same for all holders so far.
+    let mut ever: BTreeMap<&PlanId, Decision> = BTreeMap::new();
+    let mut ever_told: BTreeSet<(&PlanId, &DeviceId)> = BTreeSet::new();
+    let mut forgetful = BTreeSet::new();
     let mut holder = None;
     let mut road = None;
     let mut last_change = history.start;
@@ -47,6 +52,28 @@ pub fn outcome(
             | Event::Confirmed { .. }
             | Event::Cleared { .. }
             | Event::Granted { .. } => last_change = *at,
+            _ => {}
+        }
+        match event {
+            Event::Confirmed { node, plan } => {
+                let devices = BTreeSet::new();
+                ever.insert(plan, Decision { node, devices });
+            }
+            // What is still on a sign after this is looked at below.
+            Event::Cleared { plan, .. } => drop(ever.remove(plan)),
+            Event::Issued { command, .. } => {
+                let plan = command.plan.as_ref().map(|p| PlanId::new(&p.plan_id));
+                if let Some(decision) = plan.and_then(|plan| ever.get_mut(&plan)) {
+                    let device = DeviceId::new(&command.device_id);
+                    decision.devices.insert(device);
+                }
+            }
+            Event::Alarm { node, alarm } => {
+                ever_told.extend(named(alarm));
+                if *alarm == Alarm::LogDiskFailed {
+                    forgetful.insert(node);
+                }
+            }
             _ => {}
         }
         match event {
@@ -76,19 +103,7 @@ pub fn outcome(
                     devices.insert(DeviceId::new(&command.device_id));
                 }
             }
-            Event::Alarm { node, alarm } if holder == Some(node) => match alarm {
-                Alarm::NotAcknowledged { plan, devices } => {
-                    told.extend(devices.iter().map(|device| (plan, device)));
-                }
-                Alarm::Rejected { plan, device, .. }
-                | Alarm::SignLost { plan, device }
-                | Alarm::SkippedSignReturned { plan, device } => {
-                    told.insert((plan, device));
-                }
-                Alarm::EventSetAside { .. }
-                | Alarm::Drift { .. }
-                | Alarm::HandoverFailed { .. } => {}
-            },
+            Event::Alarm { node, alarm } if holder == Some(node) => told.extend(named(alarm)),
             _ => {}
         }
     }
@@ -104,6 +119,9 @@ pub fn outcome(
     silence(&plans, &told, &unreported, signs, end, found);
     if let Some(log) = from_log {
         agrees_with_road(log, &logged, signs, end, found);
+        // The operator knew that this node could lose what they did.
+        ever.retain(|plan, d| logged.contains_key(*plan) || !forgetful.contains(d.node));
+        forgotten(&ever, &ever_told, log, signs, end, found);
     }
 
     let told_of: BTreeSet<_> = told.iter().map(|(_, device)| *device).collect();
@@ -141,6 +159,67 @@ pub fn outcome(
                     at: end,
                     detail: format!("{from} km/h at {first}, then {to} at {second}, and no alarm"),
                 });
+            }
+        }
+    }
+}
+
+/// A plan that an operator confirmed and nobody cleared.
+struct Decision<'a> {
+    node: &'a Endpoint,
+    devices: BTreeSet<DeviceId>,
+}
+
+/// The parts of plans that an alarm says something about.
+fn named(alarm: &Alarm) -> Vec<(&PlanId, &DeviceId)> {
+    match alarm {
+        Alarm::NotAcknowledged { plan, devices } => devices.iter().map(|d| (plan, d)).collect(),
+        Alarm::Rejected { plan, device, .. }
+        | Alarm::SignLost { plan, device }
+        | Alarm::SkippedSignReturned { plan, device } => vec![(plan, device)],
+        Alarm::EventSetAside { .. }
+        | Alarm::Drift { .. }
+        | Alarm::LogDiskFailed
+        | Alarm::OverrideDiffers { .. }
+        | Alarm::HandoverFailed { .. } => Vec::new(),
+    }
+}
+
+/// INV-19: a plan does not shrink or disappear without a word, whoever holds the lease.
+fn forgotten(
+    plans: &BTreeMap<&PlanId, Decision>,
+    told: &BTreeSet<(&PlanId, &DeviceId)>,
+    log: &Log,
+    signs: &BTreeMap<&DeviceId, Sign>,
+    end: Timestamp,
+    found: &mut Vec<Violation>,
+) {
+    let mut report = |detail| {
+        found.push(Violation {
+            rule: "INV-19",
+            at: end,
+            detail,
+        })
+    };
+    for (plan, Decision { devices, .. }) in plans {
+        let event = log.entities.get(&format!("plan/{plan}"));
+        let change = event.and_then(|event| event.as_ref()?.change.as_ref());
+        for device in devices {
+            let holds = signs.get(device);
+            let holds = holds.is_some_and(|sign| sign.plans.contains(plan.as_str()));
+            if !holds && !told.contains(&(*plan, device)) {
+                report(format!("{device} dropped plan {plan}, and nobody was told"));
+            }
+            if holds && matches!(event, Some(None)) {
+                report(format!(
+                    "the log dropped plan {plan}, which {device} follows"
+                ));
+            }
+            if let Some(Change::Plan(logged)) = change
+                && !logged.recovered
+                && !logged.signs.iter().any(|s| s.device_id == device.as_str())
+            {
+                report(format!("the log lost the part of {device} in plan {plan}"));
             }
         }
     }

@@ -39,6 +39,7 @@ pub(crate) fn plan_event(plan: &PlanId, proposal: &Proposal, signs: Vec<PlanSign
         road_version: proposal.road_version,
         signs,
         skipped: skipped.map(|d| d.as_str().to_owned()).collect(),
+        recovered: false,
     }
 }
 
