@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use caudalis_control::{RoadModel, SpeedRules, behaviour, speed_step};
 use caudalis_proto::control::{SpeedLimit, SpeedState, SpeedStep};
@@ -13,9 +13,10 @@ const GRACE_MS: u64 = 3_000;
 const NEAR: u64 = 4;
 
 /// How a node's answers compare with those of an active node of one release (ADR 0011).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShadowCounts {
-    /// Steps repeated and compared, in the corridor that has the fewest.
+    /// Steps repeated and compared, in the corridor that has the fewest. Of a corridor that is
+    /// not the same at both, the steps taken beside the other node.
     pub compared: u64,
     /// Steps for which this node measured the same and set the same limits by itself.
     pub agreed: u64,
@@ -25,6 +26,9 @@ pub struct ShadowCounts {
     pub mismatched: u64,
     /// Steps that could not be compared, as the two nodes know different roads.
     pub skipped: u64,
+    /// The corridors that are not the same at both, so that nobody could compare them (spec
+    /// 011, A10). Whoever hands over must know of them.
+    pub changed: BTreeSet<CorridorId>,
     /// Measurements that came too late, or from the future, whichever node was active.
     pub untimely: u64,
     /// In some corridor this node's own limits differ now, or it is the only one of the two
@@ -54,6 +58,17 @@ struct Evidence {
     apart: bool,
     /// The last comparison failed.
     differs: bool,
+    /// The corridor is another one at the other node.
+    changed: bool,
+    /// Rounds in a row in which the other node said nothing of this corridor, but of others.
+    alone: u64,
+}
+
+impl Evidence {
+    /// The other node does not have this corridor.
+    fn new_here(&self) -> bool {
+        self.alone > NEAR
+    }
 }
 
 /// What comparing with one release has shown.
@@ -63,6 +78,8 @@ struct Evidences {
     mismatched: u64,
     skipped: u64,
     with_limits: u64,
+    /// The last round of which that release said something.
+    heard: u64,
 }
 
 /// The control algorithms as this node runs them, and the comparison with other nodes.
@@ -112,8 +129,12 @@ impl Shadow {
         let of = |id| known.and_then(|k| k.corridors.get(id)).copied();
         let corridors = road.corridors.keys().map(|id| of(id).unwrap_or_default());
         let corridors: Vec<_> = corridors.collect();
+        let beside = |c: &Evidence| if c.new_here() { c.alone } else { c.compared };
+        let changed = road.corridors.keys().zip(&corridors);
+        let changed = changed.filter(|(_, c)| c.changed || c.new_here());
         ShadowCounts {
-            compared: corridors.iter().map(|c| c.compared).min().unwrap_or(0),
+            compared: corridors.iter().map(beside).min().unwrap_or(0),
+            changed: changed.map(|(id, _)| id.clone()).collect(),
             agreed: corridors.iter().map(|c| c.agreed).sum(),
             with_limits: known.map_or(0, |k| k.with_limits),
             mismatched: known.map_or(0, |k| k.mismatched),
@@ -124,14 +145,15 @@ impl Shadow {
         }
     }
 
-    /// Another road: what was compared on the old one shows nothing any more. A mismatch
-    /// still does.
-    pub fn on_road(&mut self) {
+    /// Another road: what was compared on corridors that have changed shows nothing any more. A
+    /// mismatch still does.
+    pub fn on_road(&mut self, old: &RoadModel, new: &RoadModel) {
+        let same = |id: &CorridorId| old.corridors.get(id) == new.corridors.get(id);
         for evidence in self.evidence.values_mut() {
-            evidence.corridors.clear();
+            evidence.corridors.retain(|id, _| same(id));
         }
-        self.ours.clear();
-        self.theirs.clear();
+        self.ours.retain(|(_, id), _| same(id));
+        self.theirs.retain(|(_, id), _| same(id));
     }
 
     pub fn limits(&self, corridor: &CorridorId) -> &[SpeedLimit] {
@@ -218,13 +240,14 @@ impl Shadow {
                     limits,
                     behaviour: self.behaviour,
                     release: self.release.clone(),
+                    corridor_digest: corridor.digest(),
                 };
                 if self.steps.get(id).is_none_or(|s| s.limits != step.limits) {
                     info!(corridor = %id, round, limits = ?step.limits, "speed limits in shadow");
                 }
                 self.steps.insert(id.clone(), step.clone());
                 self.ours.insert((round, id.clone()), step.clone());
-                self.settle(round, id);
+                self.settle(round, id, !corridor.stations.is_empty());
                 taken.push(step);
             }
         }
@@ -239,32 +262,50 @@ impl Shadow {
     /// comparison before did not.
     pub fn compare(&mut self, road: &RoadModel, step: &SpeedStep) -> bool {
         let evidence = self.evidence.entry(step.release.clone()).or_default();
+        if evidence.heard != step.round {
+            evidence.heard = step.round;
+            for id in road.corridors.keys() {
+                evidence.corridors.entry(id.clone()).or_default().alone += 1;
+            }
+        }
         let id = CorridorId::new(&step.corridor);
-        let corridor = road.corridors.get(&id);
-        let Some(corridor) = corridor.filter(|_| road.version == step.road_version) else {
+        let Some(corridor) = road.corridors.get(&id) else {
             evidence.skipped += 1;
             return false;
         };
         let here = evidence.corridors.entry(id.clone()).or_default();
+        here.alone = 0;
         // Once each, unless the clocks were set far back.
         if here.compared > 0 && step.round <= here.round && here.round - step.round <= NEAR {
             return false;
         }
         here.round = step.round;
+        here.changed = match step.corridor_digest {
+            0 => road.version != step.road_version,
+            theirs => corridor.digest() != theirs,
+        };
+        if here.changed {
+            evidence.skipped += 1;
+        }
         let unknown = SpeedState::default();
         let before = step.before.as_ref().unwrap_or(&unknown);
-        let (after, limits) = speed_step(
-            &self.rules,
-            corridor,
-            before,
-            step.round,
-            &step.measurements,
-        );
+        // On another corridor it may give another result, so there is only the behaviour.
+        let (after, limits) = if here.changed {
+            (step.after.clone(), step.limits.clone())
+        } else {
+            let (after, limits) = speed_step(
+                &self.rules,
+                corridor,
+                before,
+                step.round,
+                &step.measurements,
+            );
+            evidence.with_limits += u64::from(!limits.is_empty());
+            (Some(after), limits)
+        };
         here.compared += 1;
-        evidence.with_limits += u64::from(!limits.is_empty());
-        let differs = step.after.as_ref() != Some(&after)
-            || step.limits != limits
-            || step.behaviour != self.behaviour;
+        let differs =
+            step.after != after || step.limits != limits || step.behaviour != self.behaviour;
         let news = differs && !here.differs;
         here.differs = differs;
         if differs {
@@ -280,7 +321,7 @@ impl Shadow {
         }
         if self.closed.is_some_and(|c| c.abs_diff(step.round) <= NEAR) {
             self.theirs.insert((step.round, id.clone()), step.clone());
-            self.settle(step.round, &id);
+            self.settle(step.round, &id, !corridor.stations.is_empty());
         }
         news
     }
@@ -288,7 +329,8 @@ impl Shadow {
     /// Compares what this node worked out by itself, from what it was sent, once both steps
     /// are known. The measurements may differ for good reasons, so this is never a
     /// mismatch. But a node that measures nothing or has another state must not take over.
-    fn settle(&mut self, round: u64, corridor: &CorridorId) {
+    /// `detectors` says whether this node's version of the corridor has any.
+    fn settle(&mut self, round: u64, corridor: &CorridorId, detectors: bool) {
         let key = (round, corridor.clone());
         let Some((ours, theirs)) = self.ours.get(&key).zip(self.theirs.get(&key)) else {
             return;
@@ -297,6 +339,12 @@ impl Shadow {
         let here = evidence.corridors.entry(corridor.clone()).or_default();
         let measured = !theirs.measurements.is_empty();
         let blind = measured && ours.measurements.is_empty();
+        if here.changed {
+            // Different limits are to be expected, and it may have no detectors any more.
+            here.apart = blind && detectors;
+            here.agreed += u64::from(!ours.measurements.is_empty());
+            return;
+        }
         here.apart = blind || ours.limits != theirs.limits;
         if measured && !here.apart && ours.measurements == theirs.measurements {
             here.agreed += 1;
@@ -462,7 +510,9 @@ mod tests {
             counts.compared >= 300 && !counts.may_take_over(1),
             "{counts:?}"
         );
-        standby.on_road();
+        let mut newer = road.clone();
+        newer.version += 1;
+        standby.on_road(&road, &newer);
         side_by_side(&mut active, &mut standby, ROUND + 304, &[(98, 98); 3]);
         assert!(!standby.counts(&road, "r1").may_take_over(1));
     }
@@ -548,24 +598,89 @@ mod tests {
         assert_eq!(standby.counts(&road, "r1").compared, 3);
     }
 
-    #[test]
-    fn a_new_road_asks_for_new_evidence() {
+    /// The active node goes on with the road of the fixture, and the standby has another one.
+    /// Returns what the standby knows after these speeds.
+    fn on_another_road(newer: &RoadModel, active: SpeedRules, speeds: &[u32]) -> ShadowCounts {
         let road = fixture::road();
-        let (mut active, mut standby) = (started(), started());
-        side_by_side(&mut active, &mut standby, ROUND, &[(98, 98); 5]);
-        assert!(standby.counts(&road, "r1").may_take_over(5));
-        let mut newer = road.clone();
+        let (mut active, mut standby) = (new(active), started());
+        for round in ROUND..ROUND + 5 {
+            for step in feed(&mut started(), &road, round, &[98]) {
+                standby.compare(&road, &step);
+            }
+            feed(&mut standby, &road, round, &[98]);
+        }
+        standby.on_road(&road, newer);
+        for (round, speed) in (ROUND + 5..).zip(speeds) {
+            for step in feed(&mut active, &road, round, &[*speed]) {
+                standby.compare(newer, &step);
+            }
+            feed(&mut standby, newer, round, &[*speed]);
+        }
+        standby.counts(newer, "r1")
+    }
+
+    /// Spec 011, A10: another number alone changes nothing.
+    #[test]
+    fn inv_30_a_corridor_that_is_the_same_is_compared_across_versions() {
+        let mut newer = fixture::road();
         newer.version += 1;
-        standby.on_road();
-        // Another road is no mismatch.
-        let step = &feed(&mut active, &road, ROUND + 5, &[98])[0];
-        assert!(!standby.compare(&newer, step));
-        let counts = standby.counts(&newer, "r1");
-        assert_eq!((counts.skipped, counts.mismatched), (1, 0));
+        let counts = on_another_road(&newer, SpeedRules::default(), &[98, 98]);
+        assert_eq!((counts.compared, counts.skipped), (7, 0), "{counts:?}");
+        assert_eq!(counts.changed, BTreeSet::new());
+        let counts = on_another_road(&newer, other_rules(), &[98, 98]);
         assert!(!counts.may_take_over(1));
+        // A release that does not send the digest has only its version.
+        let mut step = feed(&mut started(), &fixture::road(), ROUND, &[98]).remove(0);
+        step.corridor_digest = 0;
+        for (road, changed) in [(fixture::road(), 0), (newer, 1)] {
+            let mut standby = started();
+            standby.compare(&road, &step);
+            assert_eq!(standby.counts(&road, "r1").changed.len(), changed);
+        }
+    }
+
+    #[test]
+    fn inv_30_a_corridor_that_has_changed_asks_for_new_evidence() {
+        let mut newer = fixture::road();
+        newer.version += 1;
+        newer.corridors.get_mut(&north()).unwrap().normal_kmh = 80;
+        // Another limit is no mismatch there.
+        let counts = on_another_road(&newer, SpeedRules::default(), &[30, 30, 30]);
+        assert_eq!((counts.skipped, counts.mismatched), (3, 0));
+        assert_eq!(counts.changed, BTreeSet::from([north()]));
+        assert!(
+            counts.may_take_over(3) && !counts.may_take_over(4),
+            "{counts:?}"
+        );
+        // Another algorithm is, even if nobody can tell from its answers.
+        let counts = on_another_road(&newer, other_rules(), &[98, 98, 98]);
+        assert!(counts.mismatched > 0 && !counts.may_take_over(3));
         // Nothing to measure, so nothing to agree on.
         newer.corridors.get_mut(&north()).unwrap().stations.clear();
-        assert!(standby.counts(&newer, "r1").no_detectors);
+        let counts = on_another_road(&newer, SpeedRules::default(), &[98, 98, 98]);
+        assert!(counts.no_detectors && counts.may_take_over(3), "{counts:?}");
+    }
+
+    /// The other node cannot say anything of a corridor that it does not have.
+    #[test]
+    fn inv_30_a_new_corridor_opens_the_gate_as_well() {
+        let mut newer = fixture::road();
+        newer.version += 1;
+        let mut south = newer.corridors[&north()].clone();
+        south.stations.clear();
+        newer.corridors.insert("south".into(), south.clone());
+        let counts = on_another_road(&newer, SpeedRules::default(), &[98; 3]);
+        assert!(!counts.may_take_over(1), "{counts:?}");
+        let counts = on_another_road(&newer, SpeedRules::default(), &[98; 8]);
+        assert_eq!(counts.changed, BTreeSet::from(["south".into()]));
+        assert!(
+            counts.may_take_over(8) && !counts.may_take_over(9),
+            "{counts:?}"
+        );
+        // It is all new.
+        newer.corridors.remove(&north());
+        let counts = on_another_road(&newer, SpeedRules::default(), &[98; 8]);
+        assert!(counts.may_take_over(8), "{counts:?}");
     }
 
     #[test]

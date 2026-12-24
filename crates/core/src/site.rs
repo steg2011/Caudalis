@@ -529,9 +529,29 @@ impl<S: LogStore> SiteCore<S> {
     }
 
     /// Replaces the road model. Plans already confirmed are not touched (INV-18).
+    ///
+    /// The gateway must agree first: see [`signs_in_use`](Self::signs_in_use).
     pub fn load_road(&mut self, road: RoadModel) {
+        self.shadow.on_road(&self.planner.road, &road);
         self.plan_event(PlanEvent::Road(road));
-        self.shadow.on_road();
+    }
+
+    /// The signs that a plan or an operator has set, as far as this node knows. Somebody must
+    /// be able to release them, whatever the road model says (spec 011, A8).
+    pub fn signs_in_use(&self, now: Uptime) -> BTreeSet<DeviceId> {
+        let active = self.active_plans(now);
+        let mut used: BTreeSet<_> = active.into_values().flat_map(|p| p.into_keys()).collect();
+        let logged = self.projection();
+        for plan in logged.plans().into_values() {
+            used.extend(plan.signs.iter().map(|s| DeviceId::new(&s.device_id)));
+        }
+        used.extend(logged.overrides().into_keys());
+        let set = self.live.devices().filter(|(_, report)| {
+            let slots = report.slots.as_ref();
+            slots.is_some_and(|slots| slots.operator.is_some())
+        });
+        used.extend(set.map(|(sign, _)| sign.clone()));
+        used
     }
 
     /// Works out a response to an incident, whether a person or a detector reported it.
@@ -773,10 +793,8 @@ impl<S: LogStore> SiteCore<S> {
     }
 
     fn unavailable(&self, now: Uptime) -> BTreeSet<DeviceId> {
-        let corridors = self.planner.road.corridors.values();
-        let gantries = corridors.flat_map(|c| &c.gantries);
-        gantries
-            .flat_map(|g| g.speed.iter().chain(g.lanes.values()).chain(&g.message))
+        let signs = self.planner.road.signs();
+        signs
             .filter(|device| !self.live.available(now, device))
             .cloned()
             .collect()

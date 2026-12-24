@@ -6,7 +6,7 @@
 //! What does not: control authority. A gateway delivers for whichever site holds the lease
 //! and never decides whether a command is current. The field processor does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use caudalis_proto::field::{AckResult, Command, CommandAck, StateReport, Telemetry};
 use caudalis_proto::{DeviceId, FieldProcessorId};
@@ -47,6 +47,29 @@ impl Gateway {
             routes,
             sessions: BTreeMap::new(),
         }
+    }
+
+    /// Takes other routes. They must have those of the other site's road model too, because this
+    /// node has to release what the other site has set, after a takeover (spec 011, A8).
+    ///
+    /// Refuses if one of the signs in use would have no route any more, and names them all.
+    pub fn load(
+        &mut self,
+        routes: Routes,
+        in_use: &BTreeSet<DeviceId>,
+    ) -> Result<(), BTreeSet<DeviceId>> {
+        let lost = |id: &&DeviceId| self.routes.contains_key(*id) && !routes.contains_key(*id);
+        let lost: BTreeSet<_> = in_use.iter().filter(lost).cloned().collect();
+        if !lost.is_empty() {
+            return Err(lost);
+        }
+        self.routes = routes;
+        Ok(())
+    }
+
+    /// Which field processor each device is wired to.
+    pub fn routes(&self) -> &Routes {
+        &self.routes
     }
 
     /// A field processor has opened a session with this node.
@@ -170,6 +193,26 @@ mod tests {
         assert_eq!(gateway().on_command(&command("s2")), to_fp2);
         let ack = refusal(gateway().on_command(&command("s3")));
         assert_eq!(ack.result(), AckResult::UnknownDevice);
+    }
+
+    #[test]
+    fn inv_18_a_sign_in_use_keeps_its_route() {
+        let mut gateway = gateway();
+        let without = Routes::from([("s1".into(), "fp1".into()), ("s4".into(), "fp4".into())]);
+        // Nobody ever had a route to s9, so none is lost.
+        let used = BTreeSet::from(["s1".into(), "s2".into(), "s9".into()]);
+        let refused = gateway.load(without.clone(), &used);
+        assert_eq!(refused, Err(BTreeSet::from(["s2".into()])));
+        let to_fp2 = Delivery::Forward("fp2".into());
+        assert_eq!(gateway.on_command(&command("s2")), to_fp2);
+        assert!(gateway.load(without.clone(), &["s1".into()].into()).is_ok());
+        assert_eq!(gateway.routes(), &without);
+        let ack = refusal(gateway.on_command(&command("s2")));
+        assert_eq!(ack.result(), AckResult::UnknownDevice);
+        assert!(!gateway.authorises(&"fp2".into(), "s2"));
+        // The sessions go on.
+        let to_fp1 = Delivery::Forward("fp1".into());
+        assert_eq!(gateway.on_command(&command("s1")), to_fp1);
     }
 
     #[test]

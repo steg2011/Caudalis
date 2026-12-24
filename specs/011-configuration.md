@@ -41,9 +41,10 @@ once. A node never needs the database to run.
   trying a new one, or refused it. It does not try that version again until somebody assigns it
   anew. A version is good once the node has run with it for 60 s *(config)*. Only the node's own
   running counts: whether the traffic is better is for people to judge.
-- A8. A node refuses a version, for as long as that is so, in which a sign is missing that a plan in
-  force or an override uses. It alarms, and takes the version once the sign is free. Nothing
-  would command or release that sign otherwise.
+- A8. A sign that an operator has set must stay reachable until it is released, even if a new
+  version does not have it. So a node knows the routes of the version it runs and those of the
+  other site's version, whose plans it may inherit. It refuses, for as long as that is so, an
+  assignment after which a sign in use would be in neither, and alarms.
 - A9. A node in control takes a new version at once, like any other node: confirmed plans keep
   their values (INV-18), and open proposals are made anew. With A5 that only happens on
   `revert`, or on `finish` after an unplanned takeover.
@@ -53,7 +54,9 @@ once. A node never needs the database to run.
   instead that the node has run the algorithm on it beside the active node for as many steps, and
   the status names it, so that whoever hands over knows what nobody compared.
 - A11. The field processors on the road model decide who may use a bus (spec 010, A4). A systemd
-  unit writes the users again and reloads the bus whenever the node has taken a version.
+  unit writes the users again and reloads the bus whenever the node has taken a version. By A8 a
+  cabinet that a version leaves out keeps its rights until both sites run that version. To lock
+  one out at once, delete it from the file by hand.
 - A12. The database client is `tokio-postgres`. It and the SQL are in a crate of their own,
   `crates/db`, as etcd is. Changes of the schema are numbered files, applied by the tool and
   never by a node. A node has a user that can only read.

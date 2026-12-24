@@ -247,8 +247,12 @@ pub struct World {
     /// The network, for a script to break.
     pub net: Network,
     history: History,
-    /// What a node starts with.
+    /// What a node starts with if it has never run another version.
     road: RoadModel,
+    /// The version of the road that each site is to run.
+    assigned: BTreeMap<String, RoadModel>,
+    /// On each node's disk: the version it runs, and that of the other site.
+    versions: BTreeMap<Endpoint, (RoadModel, RoadModel)>,
     mix: Option<Mix>,
     plan_timeout: Duration,
     /// Nodes whose queue protection has other settings.
@@ -335,6 +339,8 @@ impl World {
                 entries: Vec::new(),
             },
             road: config.road,
+            assigned: BTreeMap::new(),
+            versions: BTreeMap::new(),
             mix: config.mix,
             plan_timeout: config.plan_timeout,
             speed_rules: BTreeMap::new(),
@@ -638,13 +644,76 @@ impl World {
         self.nodes.get(node).map(|n| &n.core)
     }
 
-    /// Gives every node a new road model.
+    /// Gives both sites a new road model.
     pub fn load_road(&mut self, road: RoadModel) {
-        for node in self.nodes.values_mut() {
-            node.core.load_road(road.clone());
-        }
         self.record(Event::Road(road.clone()));
-        self.road = road;
+        for site in ["a", "b"] {
+            self.assign_road(site, road.clone());
+        }
+    }
+
+    /// Gives one site a version of the road model. Its nodes take it with their next tick, if
+    /// nothing stands in the way (spec 011, A8).
+    pub fn assign_road(&mut self, site: &str, road: RoadModel) {
+        self.note(format!("site {site} is to run road {}", road.version));
+        self.assigned.insert(site.to_owned(), road);
+    }
+
+    /// The road that every node started with.
+    pub fn first_road(&self) -> &RoadModel {
+        &self.road
+    }
+
+    /// The routes to the devices of two versions of the road. A device that never was on any
+    /// road keeps its own.
+    fn routes_of(&self, (one, other): &(RoadModel, RoadModel)) -> Routes {
+        fn has(road: &RoadModel, device: &DeviceId) -> bool {
+            let mut corridors = road.corridors.values();
+            road.signs().any(|sign| sign == device)
+                || corridors.any(|c| c.stations.contains_key(device))
+        }
+        let mut routes = self.routes.clone();
+        routes.retain(|id, _| has(one, id) || has(other, id) || !has(&self.road, id));
+        routes
+    }
+
+    /// The version of the road that a node runs, and that of the other site.
+    fn versions_at(&self, node: &Endpoint) -> (RoadModel, RoadModel) {
+        let versions = self.versions.get(node).cloned();
+        versions.unwrap_or_else(|| (self.road.clone(), self.road.clone()))
+    }
+
+    /// Has a node take the version that its site is to run.
+    fn take_road(&mut self, name: &Endpoint, site: &str) {
+        let of = |site| self.assigned.get(site).unwrap_or(&self.road).clone();
+        let wanted = (of(site), of(if site == "a" { "b" } else { "a" }));
+        if self.versions_at(name) == wanted {
+            return;
+        }
+        let (version, now) = (wanted.0.version, self.now);
+        let Some(used) = self.ask(name, |core, now| core.signs_in_use(now.uptime)) else {
+            return;
+        };
+        let routes = self.routes_of(&wanted);
+        let Some(node) = self.nodes.get_mut(name) else {
+            return;
+        };
+        if let Err(signs) = node.gateway.load(routes, &used) {
+            // It tries again with every tick, so once a second is enough to read.
+            if now.as_millis().is_multiple_of(1_000) {
+                self.note(format!("{name} waits with road {version} for {signs:?}"));
+            }
+            return;
+        }
+        let road = wanted.0.clone();
+        self.versions.insert(name.clone(), wanted);
+        let took = self.ask(name, move |core, _| {
+            let another = core.road().version != version;
+            another.then(|| core.load_road(road)).is_some()
+        });
+        if took == Some(true) {
+            self.note(format!("{name} runs road {version}"));
+        }
     }
 
     /// Somebody at the cabinet sets a device, or gives it back.
@@ -728,7 +797,12 @@ impl World {
                 node: node.clone(),
                 hashes: projection.hashes(),
             });
-            for (device, _) in self.devices() {
+            let routes = site_node.gateway.routes();
+            let mut devices = self.devices();
+            // A sign that is on neither site's road any more is nobody's business, and the
+            // gateway drops what is said about it.
+            devices.retain(|(device, _)| routes.contains_key(device));
+            for (device, _) in devices {
                 let report = site_node.core.live().device(&device);
                 known.push(Event::Known {
                     node: node.clone(),
@@ -797,11 +871,12 @@ impl World {
         let Some(core) = self.new_core(node, site, clock, endpoints.len()) else {
             return;
         };
+        let gateway = Gateway::new(self.routes_of(&self.versions_at(node)));
         let site_node = SiteNode {
             clock,
             endpoints,
             core,
-            gateway: Gateway::new(self.routes.clone()),
+            gateway,
             logged: BTreeMap::new(),
             ready: false,
             entities: BTreeSet::new(),
@@ -842,7 +917,7 @@ impl World {
             Commander::new(lease, gateways, DEFAULT_VALIDITY),
             replica,
             PlanState {
-                road: self.road.clone(),
+                road: self.versions_at(node).0,
                 ..PlanState::default()
             },
         ))
@@ -1250,8 +1325,9 @@ impl World {
     }
 
     fn tick_nodes(&mut self) {
-        for (name, _) in NODES {
+        for (name, site) in NODES {
             let name = Endpoint::new(name);
+            self.take_road(&name, site);
             let request = self.ask(&name, SiteCore::on_tick).flatten();
             self.look_at_entities(&name);
             if let Some(request) = request
