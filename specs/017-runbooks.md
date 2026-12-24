@@ -1,7 +1,7 @@
 # Spec 017: Runbooks
 
 - Branch: `m17/runbooks`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0002, 0003, 0006, 0007, 0008, 0011
 
 ## Goal
@@ -38,12 +38,12 @@ the design hopes for, and tests keep the two together.
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-14, INV-19): Every kind of alarm has a section, and no section is about one that does not
+- [x] AC1 (INV-14, INV-19): Every kind of alarm has a section, and no section is about one that does not
   exist.
-- [ ] AC2: Every command, metric, link and test that a runbook names exists.
-- [ ] AC3 (INV-26, INV-28): There is a runbook for the loss of each part: a node, a site, both sites, the
+- [x] AC2: Every command, metric, link and test that a runbook names exists.
+- [x] AC3 (INV-26, INV-28): There is a runbook for the loss of each part: a node, a site, both sites, the
   lease store, a bus, a field processor, a sign, a database, a certificate.
-- [ ] AC4 (INV-04): After a total loss of the lease store the epoch goes on above the last one, by the
+- [x] AC4 (INV-04): After a total loss of the lease store the epoch goes on above the last one, by the
   commands in the runbook, on a real etcd.
 
 ## Plan
@@ -53,7 +53,15 @@ the design hopes for, and tests keep the two together.
 
 ## Handoff
 
-- **Done:** both steps. The runbook for a lease store that has lost everything is played against a real one.
-- **Next:** the review by a fresh agent.
+- **Done:** both steps, and what the review by a fresh agent found in the procedures: adding members back
+  after `ETCD_FORCE_NEW_CLUSTER`, a diagnosis that works without a quorum, the loss of both sites, a change
+  of authority that would have stopped the lease store, and "Tried by" lines that claimed too much.
+- **Next:** play the procedures that say "nobody has tried this" on a test installation, first "Three
+  members are lost for good" and "Change an authority".
 - **Failing:** nothing.
-- **Blocked:** nothing.
+- **Blocked:** the merge, until GitHub Actions runs.
+- **Known limits of the test** (`crates/cli/tests/runbooks.rs`): it compares names, not arguments, times or
+  quoted messages, and does not look at the options of `etcdctl`, `podman` and `systemctl`. AC3 was checked by
+  reading. AC4 covers setting the key, not the restarts around it.
+- **Left from the review:** nothing of ours tells that a member of the lease store is missing while there is
+  still a quorum; `kept` is only in the JSON of `/v1/status`.

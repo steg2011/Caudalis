@@ -1,10 +1,10 @@
 # Runbooks
 
 What to do when something is wrong. They say what the programs do, and a test compares them with the
-code (spec 017). How to install, change the road or upgrade is in
+code: names of alarms, metrics, commands, files and tests. It does not check what they advise. How to install, change the road or upgrade is in
 [deploy/README.md](../../deploy/README.md).
 
-Each procedure ends with the test that plays it. "Nobody has tried this" means that it follows from
+Each procedure ends with the test that plays it, or a part of it. "Nobody has tried this" means that it follows from
 the code or from the documentation of the product, and should be tried on a quiet day before it is
 needed. **Nothing has been tried on real machines with systemd yet**, only in Docker and in the
 simulator.
@@ -27,6 +27,7 @@ simulator.
 | An alarm in the operators' console | [Alarms](alarms.md), by its kind |
 | A node gives no answer, or is not ready | [A node](nodes.md#a-node-is-gone) |
 | A whole site gives no answer | [A site](nodes.md#a-site-is-gone) |
+| Both sites give no answer | [Both sites](nobody-in-control.md#both-sites-are-gone) |
 | "no node says that it is in control" | [Nobody is in control](nobody-in-control.md) |
 | Commands take long, or are often not confirmed | [Slow or lost commands](signs.md#commands-are-slow-or-not-confirmed) |
 | One sign is dark, wrong or does not obey | [A sign](signs.md#a-sign-does-not-obey) |
@@ -44,7 +45,7 @@ simulator.
 - Stopping `caudalis-node` on the node in control moves control within 5 seconds, to the other node
   of the same site if that is ready. `caudalis handover` moves it to the other site within 1 second.
   Take the second if you have the choice.
-- Never stop the nodes of both sites at once. When a cabinet hears no node, its signs begin to fall back
-  to their defaults after 20 seconds.
+- Never stop the nodes of both sites at once. When a cabinet hears no node, its signs drop what algorithms
+  have set after 20 seconds, and plans and overrides after 60.
 - Before you repair something, save what it says: `journalctl --unit caudalis-node --since -1h`.
   [How to follow one command through all logs](../../deploy/README.md#logs).

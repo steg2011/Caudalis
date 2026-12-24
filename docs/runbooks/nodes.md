@@ -31,8 +31,10 @@ nobody is in control any more.**
 
 1. `caudalis status` at the site that is left. Is it in control?
 2. Do nothing at the three machines that are left. No upgrade, no restart, no new road.
-3. If only the network between the sites is cut, the site that still reaches the witness is in control,
-   and the other one gives up by itself. Both still reach their cabinets.
+3. Is it only cut off? If the two sites cannot reach each other but both reach the witness, control stays
+   where it was, and `caudalis status` may find nobody in control only because it cannot ask there. If a
+   site is cut off from the other **and** from the witness, it gives up by itself, and the other one takes
+   over. Mend the network. Nothing else has to be done.
 4. When the site comes back, its nodes catch up and stay in the background. Control does not go back by
    itself. Events that only the lost site knew come back with it. Look for alarms of the kinds
    [not_acknowledged](alarms.md#not_acknowledged) and [override_differs](alarms.md#override_differs).
@@ -40,6 +42,18 @@ nobody is in control any more.**
 **It worked if** both nodes there are "ready to take over".
 
 Tried by: `inv_26_active_site_loss`, `inv_26_active_site_isolated`, `inv_22_the_log_follows_the_road_after_a_site_is_lost`
+
+## One member of the lease store is gone
+
+The witness, or `caudalis-etcd` on a machine whose node goes on.
+
+**By itself.** Nothing is seen. Four members are enough, and **neither an alarm nor a metric of ours tells
+that the spare is used up**. So check all five each day, with `endpoint status` as in
+[Nobody is in control](nobody-in-control.md#find-the-reason) or by watching the metrics of etcd.
+
+**Do.** Bring it back with its disk, or [replace it](#replace-a-node). Until then, stop no other machine.
+
+Tried by: `inv_27_losses_that_change_nothing`
 
 ## The bus of a node has failed
 
@@ -65,7 +79,8 @@ etcd on a slow or broken disk lose their part in the quorum.
    b`. That succeeds only if the nodes there have every event.
 3. Then take the machine out and go on with [Replace a node](#replace-a-node).
 
-Tried by: `a_full_disk_does_not_stop_the_operator`, `inv_24_a_node_that_cannot_save_does_not_take_over`
+Tried by: `a_full_disk_does_not_stop_the_operator`, `inv_24_a_node_that_cannot_save_does_not_take_over`, in
+the simulator. Nobody has tried it with a broken disk.
 
 ## The event log is damaged
 
@@ -98,8 +113,11 @@ never be turned on again in the same network.
    `podman exec caudalis-etcd etcdctl` needs `--cacert`, `--cert` and `--key` with the files in `/tls`.
    Do this for one member at a time, and only while all the others are well.
 3. On the new machine set `ETCD_INITIAL_CLUSTER_STATE=existing` in `etcd.env`, with an empty
-   `/var/lib/caudalis-etcd`, and start `caudalis-etcd`.
-4. Start `caudalis-nats` and `caudalis-node`. It gets the event log from the others and the road from the
+   `/var/lib/caudalis-etcd`, and start `caudalis-etcd`. This works while the other four run. If fewer do, take
+   the list that `member add` prints. **The witness is done here**, as it has no bus and no node.
+4. Write `users.conf` for the bus, which does not start without it, and enable `caudalis-bus-users.path`:
+   [deploy/README.md](../../deploy/README.md#certificates).
+5. Start `caudalis-nats` and `caudalis-node`. It gets the event log from the others and the road from the
    database, or from its `road.conf`.
 
 **It worked if** `etcdctl endpoint status --cluster` lists five members, and `caudalis status` has the node

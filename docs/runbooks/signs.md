@@ -78,17 +78,22 @@ room, and the agent saves within seconds. If it is broken, note what `signs` say
 
 Tried by: `refuses_to_act_when_it_cannot_save`, `inv_16_expiry_is_saved_as_soon_as_the_disk_works`
 
-## The agent does not start: "saved state is corrupt"
+## The agent does not start: its state is damaged
+
+The journal says "`/var/lib/caudalis-fp-agent/state` is damaged" or, more rarely, "saved state is corrupt".
 
 **By itself.** systemd tries it again every second. The signs keep what their controllers hold. Nothing
 from the centre reaches them.
 
 **Do.** It does not go on by itself because it cannot know what it has forgotten.
 
-1. Keep the file: `sudo mv /var/lib/caudalis-fp-agent/state /var/lib/caudalis-fp-agent/state.corrupt`.
-2. The agent starts within a second, with nothing. **Every sign now shows its default.** So do it when
-   the defaults are safe, or take the signs that matter over right after it.
-3. Operators get `sign_lost` for plans and `override_differs` for overrides of these signs. They ask for
+1. **Tell everybody who works at this cabinet.** What they have set there with `maintain` is in the file too,
+   and is lost with it.
+2. Keep the file: `sudo mv /var/lib/caudalis-fp-agent/state /var/lib/caudalis-fp-agent/state.corrupt`.
+3. The agent starts within a second, with nothing. **Every sign now shows its default**, lanes that a crew
+   had closed as well. So do it when the defaults are safe, or take the signs that matter over with
+   `maintain` right after it.
+4. Operators get `sign_lost` for plans and `override_differs` for overrides of these signs. They ask for
    new proposals and set the overrides again. Algorithms set their signs by themselves.
 
 What is lost with the file besides: the highest epoch that this cabinet has seen. A command from an
@@ -100,10 +105,14 @@ damaged file itself.
 ## Replace a field processor
 
 1. If the old one still runs, note what `signs` says, and copy `/var/lib/caudalis-fp-agent/state` after
-   stopping the agent. With that file on the new machine, nothing on the road changes.
+   stopping the agent. With that file on the new machine, nothing on the road changes. There it must belong
+   to the user `caudalis`.
 2. The new one gets the same `fp-agent.conf`, driver settings and certificates. **The old one must never
    be connected again:** two agents with one name would both be right.
-3. Start `caudalis-cabinet-nats`, the drivers, and then `caudalis-fp-agent`. Without the old file, go on as in
-   [the section above](#the-agent-does-not-start-saved-state-is-corrupt) from step 2.
+3. Write `users.conf` for the bus of the cabinet, which does not start without it:
+   [deploy/README.md](../../deploy/README.md#certificates).
+4. Start `caudalis-cabinet-nats`, the drivers, and then `caudalis-fp-agent`. Without the old file, go on as in
+   [the section above](#the-agent-does-not-start-its-state-is-damaged) from step 3.
 
-Tried by: `inv_15_restart_changes_no_display_and_keeps_the_fence`
+Tried by: nobody has tried this. That an agent goes on from its file is tried by
+`inv_15_restart_changes_no_display_and_keeps_the_fence`.
