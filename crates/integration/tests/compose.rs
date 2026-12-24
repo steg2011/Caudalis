@@ -9,6 +9,7 @@ use caudalis_api::{Client, ClientError};
 use caudalis_host::{Clock, SystemClock, random, utc};
 use caudalis_integration::NODES;
 use caudalis_proto::api::{CommandSent, Done, HandOver, NodeStatus, RoadStatus, SetOverride, View};
+use caudalis_proto::field::LaneState;
 use caudalis_proto::field::output_value::Value;
 
 struct Lab {
@@ -176,6 +177,20 @@ fn inv_15_26_the_lab_plays_outages() {
         lab.sign("fp1", "message1").0.contains("BACK")
     });
     assert_eq!(lab.sign("fp1", "speed1"), before);
+
+    // INV-10: somebody at the cabinet takes a sign over, and gives it back (spec 015).
+    lab.play(&["cabinet", "fp1", "maintain", "lane1a", "closed"]);
+    assert_eq!(lab.sign("fp1", "lane1a").0, "lane closed");
+    lab.wait_until("the centre says something else", 5, || {
+        let lane = LaneState::MergeLeft.into();
+        set(&clients, "lane1a", Value::Lane(lane))
+    });
+    let look = || lab.run("./play", &["cabinet", "fp1", "signs"]).unwrap();
+    lab.wait_until("the cabinet has heard it", 5, || {
+        look().contains("lane1a: closed, local maintenance closed, operator merge-left\n")
+    });
+    lab.play(&["cabinet", "fp1", "maintain", "lane1a", "release"]);
+    assert_eq!(lab.sign("fp1", "lane1a").0, "lane merge-left");
 
     // A node that was off comes back, and one that is cut off is not in control.
     lab.play(&["start", first]);

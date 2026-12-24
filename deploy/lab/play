@@ -11,6 +11,8 @@ usage: play kill MACHINE...    turns machines off: a1 a2 b1 b2 w fp1 fp2
        play cut NODE...        takes away the network between the sites
        play mend NODE...       gives it back
        play signs              what every sign shows
+       play cabinet CABINET signs                      what somebody at the cabinet sees
+       play cabinet CABINET maintain SIGN VALUE|release   and does
        play availability       what the probes at both sites have measured
        play upgrade NODE RELEASE   starts the program of a node again under the name of another release
        play admin ARGS...      the administrator's program, for example: play admin config list
@@ -29,6 +31,10 @@ what=$1
 shift
 case $what in
   admin) exec docker compose run --rm --no-TTY admin "$@" ;;
+  cabinet)
+    [ $# -ge 2 ] || usage
+    exec docker compose exec -T "agent-$1" caudalis-fp-agent "$2" /lab/fp-agent.conf "${@:3}"
+    ;;
   # On a real node the unit caudalis-bus-users does this by itself.
   users)
     for node in a1 a2 b1 b2; do

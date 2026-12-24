@@ -171,11 +171,11 @@ fn inv_10_the_centre_does_not_take_it_back() {
         let all = ask(&program, String::new(), release).await.unwrap();
         assert!(all.contains("s: 80, operator 80\n"), "{all}");
     };
-    let cabinet = async { Cabinet::open(&program.cabinet).unwrap().run(&handle).await };
     runtime.block_on(async {
+        let cabinet = Cabinet::open(&program.cabinet).unwrap();
         tokio::select! {
             () = runner.run() => panic!("the agent stopped"),
-            () = cabinet => panic!("nobody listens any more"),
+            () = cabinet.run(&handle) => panic!("nobody listens any more"),
             () = act => {}
         }
     });

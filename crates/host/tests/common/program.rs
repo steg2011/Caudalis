@@ -29,6 +29,19 @@ fn prepare(test: &str, config: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+/// The program, in the emulator that cargo uses for the tests of another machine (`just arm`).
+fn command(exe: &str) -> Command {
+    let emulator = std::env::var("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER");
+    match emulator {
+        Ok(emulator) if cfg!(target_arch = "aarch64") => {
+            let mut command = Command::new(emulator);
+            command.arg(exe);
+            command
+        }
+        _ => Command::new(exe),
+    }
+}
+
 impl Program {
     /// `HEALTH` stands for a free port in the configuration.
     pub fn start(exe: &'static str, test: &str, config: &str, files: &[(&str, &str)]) -> Self {
@@ -43,7 +56,7 @@ impl Program {
         let systemd = UnixDatagram::bind(&socket).unwrap();
         let patience = Some(Duration::from_secs(20));
         systemd.set_read_timeout(patience).unwrap();
-        let process = Command::new(exe)
+        let process = command(exe)
             .arg(dir.join("conf"))
             .env("NOTIFY_SOCKET", &socket)
             .env("WATCHDOG_USEC", "300000")
@@ -63,7 +76,7 @@ impl Program {
     /// What it says when it does not start.
     pub fn refused(exe: &'static str, test: &str, config: &str, files: &[(&str, &str)]) -> String {
         let dir = prepare(test, &config.replace("HEALTH", "0"), files);
-        let mut command = Command::new(exe);
+        let mut command = command(exe);
         let command = command.arg(dir.join("conf")).stdout(Stdio::null());
         let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
         let mut said = String::new();
@@ -85,9 +98,7 @@ impl Program {
     /// Asks as a person or a script would.
     fn says_yes(&self, what: &str) -> bool {
         let health = self.health.to_string();
-        let status = Command::new(self.exe)
-            .args(["health", &health, what])
-            .status();
+        let status = command(self.exe).args(["health", &health, what]).status();
         status.unwrap().success()
     }
 

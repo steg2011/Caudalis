@@ -25,6 +25,18 @@ _check-arm:
 _test:
     cargo nextest run --workspace --locked
 
+# Builds the programs of a cabinet for its machine, and runs their tests there or in an emulator
+# (`apt-get install qemu-user-static`). They are in target/aarch64-unknown-linux-musl/release.
+arm:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target=(--locked --target aarch64-unknown-linux-musl -p caudalis-fp-agent -p caudalis-sample-sign)
+    cargo build --release "${target[@]}"
+    if [ "$(uname -m)" != aarch64 ]; then
+      export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64-static
+    fi
+    cargo nextest run --no-fail-fast "${target[@]}" -p caudalis-host
+
 # Full simulation and scenario suite.
 sim seeds="5000":
     cargo run --release --locked -p caudalis-sim -- run {{seeds}}
