@@ -3,7 +3,7 @@
 export PATH := env("CARGO_HOME", env("HOME") / ".cargo") / "bin" + ":" + env("PATH")
 
 # Turns on the tests that need Docker.
-docker := "caudalis-integration/docker,caudalis-sample-sign/docker"
+docker := "caudalis-integration/docker,caudalis-integration/lab,caudalis-sample-sign/docker"
 
 _default:
     @just --list
@@ -35,13 +35,39 @@ sim-replay seed scenario="random":
 
 # Slow tier against real etcd and NATS. Needs Docker.
 integration:
-    cargo nextest run --locked --no-fail-fast -p caudalis-integration -p caudalis-sample-sign --features {{docker}}
+    cargo nextest run --locked --no-fail-fast -p caudalis-integration -p caudalis-sample-sign --features {{docker}} -E 'not binary(compose)'
 
 # Removes what a run of `just integration` left behind that was killed.
 integration-clean:
     docker ps --all --quiet --filter label=caudalis-lab | xargs --no-run-if-empty docker rm --force --volumes
     docker network prune --force --filter label=caudalis-lab
 
+# Two sites, a witness and two cabinets in Docker. deploy/README.md says what to do with them.
+lab: _lab-image
+    docker compose -f deploy/lab/compose.yaml up --detach --wait
+    @echo "a1 http://127.0.0.1:8101, a2 :8102, b1 :8103, b2 :8104, token lab"
+
+# Plays outages in the lab, for example `just lab-play kill a1`.
+lab-play *args:
+    deploy/lab/play {{args}}
+
+lab-down:
+    docker compose -f deploy/lab/compose.yaml down --volumes --timeout 0
+
+# Starts a lab of its own, plays outages in it and removes it.
+lab-test: _lab-image
+    cargo nextest run --locked -p caudalis-integration --features caudalis-integration/lab --test compose --success-output final
+
+_lab-image:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --release --locked -p caudalis-noded -p caudalis-fp-agent -p caudalis-sample-sign
+    context=$(mktemp -d)
+    trap 'rm -rf "$context"' EXIT
+    cp "${CARGO_TARGET_DIR:-target}"/release/caudalis-{node,fp-agent,sample-sign} "$context"
+    docker build --quiet --tag caudalis-lab --file deploy/lab/Dockerfile "$context"
+
 _hooks:
     scripts/test-claude-hooks.sh
     scripts/test-control-lints.sh
+    scripts/test-units.sh

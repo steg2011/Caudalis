@@ -1,0 +1,204 @@
+# Two sites, a witness and two cabinets, for development and demonstrations (spec 009). Not for
+# production (ADR 0009). `just lab` starts it.
+#
+# Each machine is a container that only holds its network, and the programs on it share that.
+# The network `sites` joins the nodes and the witness, `road` joins the nodes and the cabinets.
+
+name: caudalis-lab
+
+x-machine: &machine
+  image: nats:2.12-alpine
+  entrypoint: [sleep, infinity]
+  init: true
+  stop_grace_period: 0s
+
+x-etcd: &etcd
+  image: gcr.io/etcd-development/etcd:v3.6.7
+  init: true
+
+x-nats: &nats
+  image: nats:2.12-alpine
+  init: true
+  command: [--config, /etc/nats/nats.conf]
+  volumes: [../config/nats.conf:/etc/nats/nats.conf:ro]
+
+x-node: &node
+  image: ${CAUDALIS_LAB_IMAGE:-caudalis-lab}
+  pull_policy: never
+  init: true
+  command: [/lab/start-node]
+  volumes:
+    - ./start-node:/lab/start-node:ro
+    - ./node.conf:/lab/node.conf:ro
+    - ./operators.conf:/lab/operators.conf:ro
+    - ../config/road.conf:/lab/road.conf:ro
+  healthcheck:
+    test: [CMD, caudalis-node, health, "127.0.0.1:8081", readyz]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+x-driver: &driver
+  image: ${CAUDALIS_LAB_IMAGE:-caudalis-lab}
+  pull_policy: never
+  init: true
+  command: [caudalis-sample-sign]
+
+x-agent: &agent
+  image: ${CAUDALIS_LAB_IMAGE:-caudalis-lab}
+  pull_policy: never
+  init: true
+  command: [caudalis-fp-agent, /lab/fp-agent.conf]
+  healthcheck:
+    test: [CMD, caudalis-fp-agent, health, "127.0.0.1:8082", readyz]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+x-etcd-environment: &etcd-environment
+  ETCD_INITIAL_CLUSTER: a1=http://a1:2380,a2=http://a2:2380,w=http://w:2380,b1=http://b1:2380,b2=http://b2:2380
+  ETCD_INITIAL_CLUSTER_STATE: new
+  ETCD_DATA_DIR: /etcd-data
+  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+  ETCD_HEARTBEAT_INTERVAL: 100
+  ETCD_ELECTION_TIMEOUT: 500
+  ETCD_AUTO_COMPACTION_MODE: periodic
+  ETCD_AUTO_COMPACTION_RETENTION: 1h
+
+networks:
+  sites:
+  road:
+
+services:
+  a1:
+    <<: *machine
+    networks: [sites, road]
+    ports: ["127.0.0.1:${A1_API:-8101}:8080"]
+  etcd-a1:
+    <<: *etcd
+    network_mode: service:a1
+    environment:
+      <<: *etcd-environment
+      ETCD_NAME: a1
+      ETCD_ADVERTISE_CLIENT_URLS: http://a1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://a1:2380
+  nats-a1:
+    <<: *nats
+    network_mode: service:a1
+  node-a1:
+    <<: *node
+    network_mode: service:a1
+    environment: { NODE: a1 }
+
+  a2:
+    <<: *machine
+    networks: [sites, road]
+    ports: ["127.0.0.1:${A2_API:-8102}:8080"]
+  etcd-a2:
+    <<: *etcd
+    network_mode: service:a2
+    environment:
+      <<: *etcd-environment
+      ETCD_NAME: a2
+      ETCD_ADVERTISE_CLIENT_URLS: http://a2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://a2:2380
+  nats-a2:
+    <<: *nats
+    network_mode: service:a2
+  node-a2:
+    <<: *node
+    network_mode: service:a2
+    environment: { NODE: a2 }
+
+  b1:
+    <<: *machine
+    networks: [sites, road]
+    ports: ["127.0.0.1:${B1_API:-8103}:8080"]
+  etcd-b1:
+    <<: *etcd
+    network_mode: service:b1
+    environment:
+      <<: *etcd-environment
+      ETCD_NAME: b1
+      ETCD_ADVERTISE_CLIENT_URLS: http://b1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://b1:2380
+  nats-b1:
+    <<: *nats
+    network_mode: service:b1
+  node-b1:
+    <<: *node
+    network_mode: service:b1
+    environment: { NODE: b1 }
+
+  b2:
+    <<: *machine
+    networks: [sites, road]
+    ports: ["127.0.0.1:${B2_API:-8104}:8080"]
+  etcd-b2:
+    <<: *etcd
+    network_mode: service:b2
+    environment:
+      <<: *etcd-environment
+      ETCD_NAME: b2
+      ETCD_ADVERTISE_CLIENT_URLS: http://b2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://b2:2380
+  nats-b2:
+    <<: *nats
+    network_mode: service:b2
+  node-b2:
+    <<: *node
+    network_mode: service:b2
+    environment: { NODE: b2 }
+
+  w:
+    <<: *machine
+    networks: [sites]
+  etcd-w:
+    <<: *etcd
+    network_mode: service:w
+    environment:
+      <<: *etcd-environment
+      ETCD_NAME: w
+      ETCD_ADVERTISE_CLIENT_URLS: http://w:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://w:2380
+
+  fp1:
+    <<: *machine
+    networks: [road]
+  nats-fp1:
+    <<: *nats
+    network_mode: service:fp1
+    volumes: [../config/cabinet-nats.conf:/etc/nats/nats.conf:ro]
+  driver-fp1:
+    <<: *driver
+    network_mode: service:fp1
+    environment:
+      CAUDALIS_DRIVER: sample
+      CAUDALIS_BUS: 127.0.0.1:4222
+      CAUDALIS_DEVICES: speed1,lane1a,lane1b,message1
+      CAUDALIS_SIGNS: /signs
+  agent-fp1:
+    <<: *agent
+    network_mode: service:fp1
+    volumes: [./fp1.conf:/lab/fp-agent.conf:ro]
+
+  fp2:
+    <<: *machine
+    networks: [road]
+  nats-fp2:
+    <<: *nats
+    network_mode: service:fp2
+    volumes: [../config/cabinet-nats.conf:/etc/nats/nats.conf:ro]
+  driver-fp2:
+    <<: *driver
+    network_mode: service:fp2
+    environment:
+      CAUDALIS_DRIVER: sample
+      CAUDALIS_BUS: 127.0.0.1:4222
+      CAUDALIS_DEVICES: speed2,lane2a,lane2b,speed3,lane3a,lane3b
+      CAUDALIS_SIGNS: /signs
+  agent-fp2:
+    <<: *agent
+    network_mode: service:fp2
+    volumes: [./fp2.conf:/lab/fp-agent.conf:ro]

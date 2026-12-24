@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use caudalis_etcd::EtcdStore;
+use caudalis_core::Alarm;
+use caudalis_etcd::{EtcdStore, Installation};
 use caudalis_integration::{Event, Lab, NODES, Record, site_of};
 use caudalis_lease::{
     LeaseConfig, LeaseId, LeaseManager, MemoryStore, Scope, StoreOp, StoreOutcome, StoreRequest,
@@ -171,7 +172,9 @@ fn inv_01_04_etcd_answers_as_the_model_does() {
     let lab = Lab::new();
     lab.lead_etcd_from("a1");
     lab.runtime.block_on(async {
-        let store = EtcdStore::new(&lab.etcd_seen_from("a1")).await.unwrap();
+        let store = EtcdStore::new(&lab.etcd_seen_from("a1"), Installation::Production)
+            .await
+            .unwrap();
         let runs: Vec<_> = (1..=30)
             .map(|seed| tokio::spawn(same_answers(store.clone(), seed)))
             .collect();
@@ -192,7 +195,9 @@ fn compete(node: &'static str, members: &[String], record: &Record, stop: &Atomi
         .unwrap();
     runtime.block_on(async {
         let mut rng = Rng::new(caudalis_host::random());
-        let store = EtcdStore::new(members).await.unwrap();
+        let store = EtcdStore::new(members, Installation::Production)
+            .await
+            .unwrap();
         let config = LeaseConfig::new(
             Scope("exclusion".into()),
             node.into(),
@@ -271,4 +276,62 @@ fn inv_01_02_04_never_two_holders() {
     let holders = lab.record.holders();
     println!("{} tenures", holders.len());
     assert!(holders.len() > 5, "{holders:?}");
+}
+
+/// Spec 009, AC4: the first node says what kind of installation it is, and a node of another
+/// kind never holds the lease.
+#[test]
+fn inv_01_a_lab_node_never_holds_the_lease_of_a_production_network() {
+    let lab = Lab::new();
+    lab.lead_etcd_from("a1");
+    let scope = Scope("network".into());
+    let members = lab.etcd_seen_from("a1");
+    let acquire = |lease| StoreOp::Acquire {
+        lease: LeaseId(lease),
+        node: "x".into(),
+        site: "a".into(),
+        ttl: Duration::from_secs(2),
+    };
+    lab.runtime.block_on(async {
+        let store = async |kind| EtcdStore::new(&members, kind).await.unwrap();
+        let try_to = async |store: &EtcdStore, endpoint, lease| {
+            let request = StoreRequest {
+                id: 1,
+                endpoint,
+                scope: scope.clone(),
+                op: acquire(lease),
+            };
+            store.ask(&request).await
+        };
+        let ours = store(Installation::Production).await;
+        assert!(try_to(&ours, 0, 1).await.is_some() && !ours.is_foreign());
+        // The lease is free again, and still a lab node does not get it.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let foreign = store(Installation::Lab).await;
+        for endpoint in 0..members.len() {
+            assert_eq!(try_to(&foreign, endpoint, 2).await, None);
+        }
+        assert!(foreign.is_foreign());
+        assert!(
+            try_to(&store(Installation::Production).await, 0, 3)
+                .await
+                .is_some()
+        );
+    });
+    // The whole node says so, and works otherwise.
+    lab.start_node_as("a1", true);
+    lab.start_node_as("b1", false);
+    let said = |node: &str| {
+        let of =
+            |(from, alarm): &(String, Alarm)| from == node && *alarm == Alarm::WrongInstallation;
+        lab.record.alarms().iter().any(of)
+    };
+    lab.wait_until("b1 is in control", seconds(30), || {
+        lab.holder() == Some("b1")
+    });
+    lab.wait_until("a1 says why it is not", seconds(5), || said("a1"));
+    assert!(!said("b1"));
+    lab.kill_program("b1");
+    std::thread::sleep(seconds(8));
+    assert_eq!(lab.holder(), None);
 }

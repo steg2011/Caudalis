@@ -1,0 +1,27 @@
+# A member of the lease store. It runs at every site node and at the witness.
+[Unit]
+Description=Caudalis lease store
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Container]
+Image=registry.example.net/caudalis/etcd:v3.6.7
+ContainerName=caudalis-etcd
+# Its members and its cluster are in there.
+EnvironmentFile=/etc/caudalis/etcd.env
+Volume=/var/lib/caudalis-etcd:/etcd-data
+Network=host
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=always
+RestartSec=1
+# The lease lives on every renewal reaching the disk in time.
+CPUWeight=1000
+IOWeight=1000
+
+[Install]
+WantedBy=multi-user.target

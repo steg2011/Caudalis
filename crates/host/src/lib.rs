@@ -10,9 +10,17 @@
 mod bus;
 mod clock;
 mod files;
+mod health;
+mod logging;
+mod program;
 mod random;
+mod settings;
 
 pub use bus::{BadServer, Incoming, Link, LinkConfig, NotAToken, check_server, subject, token};
 pub use clock::{Clock, END_OF_TIME, SystemClock};
 pub use files::write_atomically;
+pub use health::{HANGS_AFTER, Health, probe};
+pub use logging::start_logging;
+pub use program::{Wanted, run_program, wanted};
 pub use random::random;
+pub use settings::{BadSettings, Line, Once, read_settings};

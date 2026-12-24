@@ -9,6 +9,8 @@
 //! Needs etcd 3.5.10 or later (spec 005, A6). Before that, a member that is no longer leader
 //! can still confirm a keep-alive.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use caudalis_lease::{LeaseId, Scope, StoreOp, StoreOutcome, StoreReply, StoreRequest};
@@ -25,6 +27,34 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_millis(500);
 /// How often to try to take a free lease again if another node changed the epoch meanwhile.
 const MAX_TRIES: u32 = 3;
+
+/// Says what kind of installation the lease store belongs to, as text. Never changed once
+/// written.
+const KIND: &str = "caudalis/installation";
+
+/// What an installation is for. A lab node must never hold the lease of a production network
+/// (ADR 0010).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Installation {
+    /// Drives real signs.
+    #[default]
+    Production,
+    /// For development. May run unsigned plugins.
+    Lab,
+}
+
+impl Installation {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Production => "production",
+            Self::Lab => "lab",
+        }
+    }
+}
+
+const NOT_ASKED: u8 = 0;
+const OURS: u8 = 1;
+const NOT_OURS: u8 = 2;
 
 /// Why a member gave no answer.
 #[derive(Debug, thiserror::Error)]
@@ -44,6 +74,9 @@ pub enum EtcdError {
     /// Others kept changing the epoch.
     #[error("too many others are taking the lease")]
     Contended,
+    /// A lab node at the store of a production network, or the other way round.
+    #[error("the lease store is of another kind of installation")]
+    OtherInstallation,
     /// There is no such member in the configuration.
     #[error("no endpoint {0}")]
     NoEndpoint(usize),
@@ -54,12 +87,15 @@ pub enum EtcdError {
 pub struct EtcdStore {
     /// One client each, so that the lease manager decides whom to ask.
     members: Vec<Client>,
+    installation: Installation,
+    /// Whether the store is of the same kind. Shared by all clones.
+    mark: Arc<AtomicU8>,
 }
 
 impl EtcdStore {
     /// Prepares a connection to each endpoint, given as URLs with the nearest first. Does
     /// not wait for any of them.
-    pub async fn new(endpoints: &[String]) -> Result<Self, EtcdError> {
+    pub async fn new(endpoints: &[String], installation: Installation) -> Result<Self, EtcdError> {
         let options = ConnectOptions::new()
             .with_connect_timeout(CONNECT_TIMEOUT)
             .with_keep_alive(PING_EVERY, PING_EVERY)
@@ -69,7 +105,45 @@ impl EtcdStore {
         for endpoint in endpoints {
             members.push(Client::connect([endpoint], Some(options.clone())).await?);
         }
-        Ok(Self { members })
+        Ok(Self {
+            members,
+            installation,
+            mark: Arc::default(),
+        })
+    }
+
+    /// Is this the lease store of another kind of installation? Then it is asked for nothing
+    /// until the program starts again.
+    pub fn is_foreign(&self) -> bool {
+        self.mark.load(Ordering::Relaxed) == NOT_OURS
+    }
+
+    /// Whether the store is ours. The first node to come writes what kind it is.
+    async fn is_ours(&self, client: &Client) -> Result<bool, EtcdError> {
+        let known = self.mark.load(Ordering::Relaxed);
+        if known != NOT_ASKED {
+            return Ok(known == OURS);
+        }
+        let ours = self.installation.text();
+        let write = Txn::new()
+            .when([Compare::version(KIND, CompareOp::Equal, 0)])
+            .and_then([TxnOp::put(KIND, ours, None)])
+            .or_else([TxnOp::get(KIND, None)]);
+        let reply = client.clone().txn(write).await?;
+        let ours = reply.succeeded()
+            || match reply.op_responses().first() {
+                Some(TxnOpResponse::Get(get)) => {
+                    let mark = get.kvs().first().ok_or(EtcdError::Incomplete)?;
+                    mark.value() == ours.as_bytes()
+                }
+                _ => return Err(EtcdError::Incomplete),
+            };
+        let mark = if ours { OURS } else { NOT_OURS };
+        self.mark.store(mark, Ordering::Relaxed);
+        if !ours {
+            error!(installation = ?self.installation, "the lease store is of another kind");
+        }
+        Ok(ours)
     }
 
     /// How many members there are to ask.
@@ -85,6 +159,8 @@ impl EtcdStore {
                 id: request.id,
                 outcome,
             }),
+            // Said once, when it was found.
+            Err(EtcdError::OtherInstallation) => None,
             Err(error @ EtcdError::Etcd(_)) => {
                 debug!(endpoint = request.endpoint, %error, "etcd did not answer");
                 None
@@ -98,8 +174,12 @@ impl EtcdStore {
 
     async fn perform(&self, request: &StoreRequest) -> Result<StoreOutcome, EtcdError> {
         let member = self.members.get(request.endpoint).cloned();
+        let client = member.ok_or(EtcdError::NoEndpoint(request.endpoint))?;
+        if !self.is_ours(&client).await? {
+            return Err(EtcdError::OtherInstallation);
+        }
         let mut member = Member {
-            client: member.ok_or(EtcdError::NoEndpoint(request.endpoint))?,
+            client,
             keys: Keys::new(&request.scope),
         };
         match &request.op {

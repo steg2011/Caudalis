@@ -277,6 +277,8 @@ dependencies = [
  "async-nats",
  "caudalis-proto",
  "futures-util",
+ "proptest",
+ "thiserror",
  "tokio",
  "tracing",
 ]
@@ -322,6 +324,22 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "caudalis-noded"
+version = "0.1.0"
+dependencies = [
+ "caudalis-api",
+ "caudalis-control",
+ "caudalis-core",
+ "caudalis-gateway",
+ "caudalis-host",
+ "caudalis-lease",
+ "caudalis-node",
+ "caudalis-proto",
+ "proptest",
+ "tokio",
 ]
 
 [[package]]

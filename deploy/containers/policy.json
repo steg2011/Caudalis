@@ -1,0 +1,14 @@
+{
+  "default": [{ "type": "reject" }],
+  "transports": {
+    "docker": {
+      "registry.example.net/caudalis": [
+        {
+          "type": "sigstoreSigned",
+          "keyPath": "/etc/pki/containers/caudalis.pub",
+          "signedIdentity": { "type": "matchRepository" }
+        }
+      ]
+    }
+  }
+}

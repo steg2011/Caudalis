@@ -1,0 +1,24 @@
+# The sample driver. Copy this for each driver of a cabinet.
+[Unit]
+Description=Caudalis driver: sample
+Wants=caudalis-cabinet-nats.service
+After=caudalis-cabinet-nats.service
+StartLimitIntervalSec=0
+
+[Container]
+Image=registry.example.net/caudalis/sample-sign:0.1.0
+ContainerName=caudalis-driver-sample
+EnvironmentFile=/etc/caudalis/driver-sample.env
+# Its signs are files. A real driver has a device or an address here.
+Volume=caudalis-sample-signs:/signs
+Network=host
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

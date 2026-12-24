@@ -43,6 +43,8 @@ pub struct SiteConfig {
     /// What this build is called. Nodes count for each release apart how they compare with it
     /// (ADR 0011).
     pub release: String,
+    /// This installation is for development (ADR 0010).
+    pub lab: bool,
 }
 
 impl Default for SiteConfig {
@@ -53,6 +55,7 @@ impl Default for SiteConfig {
             handover_timeout: Duration::from_millis(500),
             speed_rules: PROVISIONAL_SPEED_RULES,
             release: env!("CARGO_PKG_VERSION").to_owned(),
+            lab: false,
         }
     }
 }
@@ -190,6 +193,9 @@ pub enum Alarm {
     /// Nothing reaches this node, not even its own messages: its bus server has failed. If
     /// it was in control it has given that up.
     BusLost,
+    /// The lease store is of a lab and this node is not, or the other way round. It never
+    /// takes control (ADR 0010).
+    WrongInstallation,
     /// This node cannot save events. If it stops, those that no other node has are lost.
     LogDiskFailed,
     /// A device did not hold what the event log said an operator had set. The log now says
@@ -390,6 +396,16 @@ impl<S: LogStore> SiteCore<S> {
     /// What this build is called.
     pub fn release(&self) -> &str {
         &self.config.release
+    }
+
+    /// Whether this node serves operators: it is in control, or it has caught up (INV-24).
+    pub fn serves(&self, now: Uptime) -> bool {
+        self.in_control(now).is_some() || self.replica().ready()
+    }
+
+    /// Whether this installation is for development.
+    pub fn lab(&self) -> bool {
+        self.config.lab
     }
 
     /// Runs the algorithms on what has been measured. The active node has the others repeat

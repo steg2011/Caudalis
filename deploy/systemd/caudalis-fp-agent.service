@@ -1,0 +1,41 @@
+[Unit]
+Description=Caudalis field processor agent
+Documentation=https://github.com/steg2011/Caudalis/blob/main/docs/architecture.md
+# Signs hold their display while it is not running (INV-15). It waits for the drivers by itself.
+Wants=network-online.target caudalis-cabinet-nats.service
+After=network-online.target caudalis-cabinet-nats.service
+# Never give up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/caudalis-fp-agent /etc/caudalis/fp-agent.conf
+Restart=always
+RestartSec=1
+# The program says nothing once its loop has stood still for 5 s, so this makes 10 s.
+WatchdogSec=5
+User=caudalis
+Group=caudalis
+StateDirectory=caudalis-fp-agent
+StateDirectoryMode=0700
+CPUWeight=1000
+OOMScoreAdjust=-900
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
