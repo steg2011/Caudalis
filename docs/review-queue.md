@@ -58,7 +58,7 @@ value it takes one from the configuration.
   table), A5 to A9 (fallback behaviour), A25 (reading state saved by M2).
 - **Read first:** `crates/control/src/plan.rs`, then `crates/fp-agent/src/slots.rs`.
 
-## M4 Replication and handover: pull request 5
+## M4 Replication and handover: pull request 5, merged 2026-12-24 as 71d18b4
 
 - **Added:** the operator event log at all four nodes, projections with final deletion, drift
   detection and repair, the readiness gate, setting aside bad events, planned handover, and
@@ -78,3 +78,19 @@ value it takes one from the configuration.
 - **Read first:** `crates/core/src/replica.rs`, `crates/core/src/projection.rs`, then
   `crates/sim/tests/replication.rs`.
 - **Known limit:** a node keeps the state of every command of its tenure in memory.
+
+## M5 Integration tier
+
+- **Added:** real hosts for the node and the field processor, the etcd adapter in
+  `crates/etcd`, the event log as a file, NATS sessions, and `just integration`: eleven tests
+  against five etcd members and four NATS servers in Docker, with links that can be cut. CI
+  runs them.
+- **Measured:** control returns 3.9 s after a site loses power and 3.6 s after a node does.
+  The limit is 5 s. A planned handover takes 0.4 s. The table is in spec 005.
+- **Confirm:** 005 A3 (uptime from `/proc/uptime`), A7 (four separate NATS servers, not a
+  cluster), A8 (a session needs a working gateway behind the server), A12 (what is synced to
+  disk), A13 (a disk that hangs costs the node the lease).
+- **New dependencies:** `etcd-client` in `etcd`, `async-nats` in `host`, `node` and `fp-agent`,
+  `futures-util` in `host`. None in `lease` or `control`.
+- **Read first:** `crates/node/src/host.rs`, `crates/etcd/src/lib.rs`, then
+  `crates/integration/tests/scenarios.rs`.

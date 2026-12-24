@@ -102,23 +102,34 @@ Harness:
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-01, INV-04): the etcd adapter gives the same answers as `MemoryStore` to random
+- [x] AC1 (INV-01, INV-04): the etcd adapter gives the same answers as `MemoryStore` to random
   sequences of operations.
-- [ ] AC2 (INV-01, INV-02, INV-04): with four lease managers on real etcd, frozen and cut off
+  Test: `integration inv_01_04_etcd_answers_as_the_model_does`.
+- [x] AC2 (INV-01, INV-02, INV-04): with four lease managers on real etcd, frozen and cut off
   at random, there are never two holders at one moment and every tenure has a higher epoch.
-- [ ] AC3 (INV-26, INV-27): the outage scenarios of specs 002 and 004 end with the right
+  Test: `integration inv_01_02_04_never_two_holders`.
+- [x] AC3 (INV-26, INV-27): the outage scenarios of specs 002 and 004 end with the right
   holder and an interruption below their limits.
-- [ ] AC4 (INV-28): a planned handover interrupts control for less than a second.
-- [ ] AC5 (INV-05, INV-06): in every scenario no field processor applies a command below an
+  Test: `integration inv_26_*`, `integration inv_27_*`.
+- [x] AC4 (INV-28): a planned handover interrupts control for less than a second.
+  Test: `integration inv_28_planned_handover`, `integration inv_28_handover_called_off`.
+- [x] AC5 (INV-05, INV-06): in every scenario no field processor applies a command below an
   epoch it has seen, or one command twice. Each command arrives over both sites.
-- [ ] AC6 (INV-15): a field processor that is stopped and started shows what it showed.
-- [ ] AC7 (INV-16): with both sites cut off, the claims are held and then cleared.
-- [ ] AC8 (INV-22, INV-23, INV-24): after an outage the returned nodes have the same log and
+  Test: `Record::check` in every scenario.
+- [x] AC6 (INV-15): a field processor that is stopped and started shows what it showed.
+  Test: `integration inv_15_16_24_what_is_on_disk_survives`.
+- [x] AC7 (INV-16): with both sites cut off, the claims are held and then cleared.
+  Test: the same.
+- [x] AC8 (INV-22, INV-23, INV-24): after an outage the returned nodes have the same log and
   the same hashes as the others.
-- [ ] AC9: a log file that ends in half a record, or has a damaged one, loses nothing before
+  Test: `Lab::wait_until_equal` after every scenario.
+- [x] AC9: a log file that ends in half a record, or has a damaged one, loses nothing before
   it.
-- [ ] AC10 (INV-02): a command that waited in a frozen node beyond the fence is not sent.
-- [ ] AC11: `just integration` runs all of this and leaves no container behind. CI runs it.
+  Test: `node keeps_events_and_tries_over_a_restart`, `node half_an_entry_*`, `node damage_*`.
+- [x] AC10 (INV-02): a command that waited in a frozen node beyond the fence is not sent.
+  Test: `host inv_02_a_message_past_its_time_is_not_sent`.
+- [x] AC11: `just integration` runs all of this and leaves no container behind. CI runs it.
+  Test: the `integration` job in CI.
 
 ## Plan
 
@@ -129,9 +140,26 @@ Harness:
 4. `fp-agent`: state file and host (AC6).
 5. `integration`: harness, scenarios, `just integration`, CI (AC3 to AC8, AC11).
 
+## Measured
+
+On four cores, with everything on one machine, and etcd's leader at the node in control:
+
+| Scenario | Control interrupted for | Limit |
+|---|---|---|
+| Active node loses power | 3.6 s | 5 s |
+| Active node freezes for 6 s | 2.3 s | 5 s |
+| Active site loses power | 3.9 s | 5 s |
+| Active site cut off | 2.2 s | 5 s |
+| Standby site loses power | 0.06 s | 5 s |
+| Partition, witness loss, active site cannot reach the cabinets | 0.06 s | 1 s |
+| Planned handover | 0.38 s | 1 s |
+| Handover called off | 0.56 s | 1 s |
+
+Commands are sent every 50 ms, so nothing below 0.06 s can be seen.
+
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** plan step 1.
+- **Done:** all plan steps. `just check` and `just integration` pass.
+- **Next:** review by a fresh agent, then milestone M6, spec 006.
 - **Failing:** nothing.
 - **Blocked:** nothing.

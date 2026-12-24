@@ -120,7 +120,13 @@ pub fn start<D: SignDriver>(
     let id = config.agent.id.clone();
     token(id.as_str())?;
     let now = clock.now().uptime;
-    let agent = Agent::start(config.agent, driver, StateFile(config.state), now)?;
+    let agent = Agent::start(
+        config.agent,
+        driver,
+        StateFile(config.state),
+        caudalis_host::random(),
+        now,
+    )?;
     let sites = config.sites.into_iter().map(|(id, servers)| Site {
         id,
         session: SiteSession::new(servers.len(), now),
