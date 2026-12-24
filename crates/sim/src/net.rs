@@ -94,6 +94,12 @@ impl Network {
         self.links.insert((b.clone(), a.clone()), profile);
     }
 
+    /// Gives every link the same profile. Cuts stay cut.
+    pub fn set_all(&mut self, profile: LinkProfile) {
+        self.default = profile;
+        self.links.clear();
+    }
+
     /// Cuts a link, in both directions. Messages on it are lost, including any in flight.
     pub fn cut(&mut self, a: &Endpoint, b: &Endpoint) {
         self.cut.insert((a.clone(), b.clone()));
@@ -111,8 +117,12 @@ impl Network {
         !self.cut.contains(&(from.clone(), to.clone()))
     }
 
-    /// When each copy of a message sent now would arrive. Empty if it is lost.
+    /// When each copy of a message sent now would arrive. Empty if it is lost. A machine
+    /// always reaches itself.
     pub fn deliveries(&self, rng: &mut Rng, from: &Endpoint, to: &Endpoint) -> Vec<Duration> {
+        if from == to {
+            return vec![Duration::ZERO];
+        }
         let link = self
             .links
             .get(&(from.clone(), to.clone()))

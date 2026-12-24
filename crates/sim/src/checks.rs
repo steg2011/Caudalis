@@ -30,10 +30,65 @@ impl fmt::Display for Violation {
 /// in a service cannot hide itself.
 pub fn check(history: &History) -> Vec<Violation> {
     let mut found = Vec::new();
+    authority(history, &mut found);
     decisions(history, &mut found);
     displays(history, &mut found);
     beliefs(history, &mut found);
     found
+}
+
+/// INV-01, INV-02 and INV-04: who held the lease, who thought so, and who commanded.
+fn authority(history: &History, found: &mut Vec<Violation>) {
+    let mut newest = 0;
+    let mut fences: BTreeMap<&Endpoint, (u64, Timestamp)> = BTreeMap::new();
+    for Entry { at, event } in &history.entries {
+        let mut report = |rule, detail| {
+            found.push(Violation {
+                rule,
+                at: *at,
+                detail,
+            })
+        };
+        match event {
+            Event::Granted { node, epoch } => {
+                if *epoch <= newest {
+                    report(
+                        "INV-04",
+                        format!("epoch {epoch} for {node} follows {newest}"),
+                    );
+                }
+                newest = *epoch;
+                for (other, (old, fence)) in &fences {
+                    if old != epoch && fence > at {
+                        report(
+                            "INV-02",
+                            format!("{node} got the lease before {other}'s fence"),
+                        );
+                    }
+                }
+            }
+            Event::Authority { node, epoch, until } => {
+                for (other, (_, fence)) in &fences {
+                    if *other != node && fence > at {
+                        report("INV-01", format!("{node} and {other} both have authority"));
+                    }
+                }
+                fences.insert(node, (*epoch, *until));
+            }
+            Event::Issued { node, id, .. } => {
+                if id.epoch < newest {
+                    report(
+                        "INV-02",
+                        format!("{node} commanded under {} after {newest}", id.epoch),
+                    );
+                }
+                if fences.get(node).is_none_or(|(_, fence)| at > fence) {
+                    report("INV-02", format!("{node} commanded without a valid lease"));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 type Position = (u64, u64);

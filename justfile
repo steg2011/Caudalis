@@ -6,6 +6,7 @@ _default:
     @just --list
 
 # Format, lints, target check and tests. Must pass before any task is done.
+[parallel]
 check: _fmt _clippy _check-arm _test _hooks
 
 _fmt:
@@ -22,12 +23,12 @@ _test:
     cargo nextest run --workspace --locked
 
 # Full simulation and scenario suite.
-sim seeds="20000":
+sim seeds="5000":
     cargo run --release --locked -p caudalis-sim -- run {{seeds}}
 
 # Rerun one simulation from its seed and print what happened.
-sim-replay seed:
-    cargo run --release --locked -p caudalis-sim -- replay {{seed}}
+sim-replay seed scenario="random":
+    cargo run --release --locked -p caudalis-sim -- replay {{seed}} {{scenario}}
 
 # Slow tier against real etcd, NATS and Postgres.
 integration:

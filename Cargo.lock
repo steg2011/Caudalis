@@ -86,6 +86,7 @@ version = "0.1.0"
 name = "caudalis-core"
 version = "0.1.0"
 dependencies = [
+ "caudalis-lease",
  "caudalis-proto",
  "thiserror",
  "tracing",
@@ -113,6 +114,11 @@ dependencies = [
 [[package]]
 name = "caudalis-lease"
 version = "0.1.0"
+dependencies = [
+ "caudalis-proto",
+ "proptest",
+ "tracing",
+]
 
 [[package]]
 name = "caudalis-proto"
@@ -131,6 +137,7 @@ dependencies = [
  "caudalis-core",
  "caudalis-fp-agent",
  "caudalis-gateway",
+ "caudalis-lease",
  "caudalis-proto",
 ]
 

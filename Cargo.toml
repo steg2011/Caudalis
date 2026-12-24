@@ -13,6 +13,7 @@ publish = false
 caudalis-core = { path = "crates/core" }
 caudalis-fp-agent = { path = "crates/fp-agent" }
 caudalis-gateway = { path = "crates/gateway" }
+caudalis-lease = { path = "crates/lease" }
 caudalis-proto = { path = "crates/proto" }
 
 bytes = "1"
@@ -31,6 +32,10 @@ unwrap_used = "warn"
 expect_used = "warn"
 disallowed_methods = "warn"
 disallowed_types = "warn"
+
+# The fast simulation suite runs in this profile.
+[profile.test]
+opt-level = 1
 
 [profile.release]
 # Overflow in a sequence number or a deadline must stop the simulation, not wrap.

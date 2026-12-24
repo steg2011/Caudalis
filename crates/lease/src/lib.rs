@@ -5,3 +5,11 @@
 //! which a holder must stop commanding.
 //!
 //! What does not: what a node does with the lease once it has it. That is `core`.
+
+mod manager;
+mod memory;
+mod store;
+
+pub use manager::{LeaseConfig, LeaseEvent, LeaseManager};
+pub use memory::MemoryStore;
+pub use store::{LeaseId, Scope, StoreOp, StoreOutcome, StoreReply, StoreRequest};

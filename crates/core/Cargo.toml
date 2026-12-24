@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+caudalis-lease.workspace = true
 caudalis-proto.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

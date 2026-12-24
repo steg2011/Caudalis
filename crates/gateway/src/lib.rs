@@ -15,31 +15,74 @@ use tracing::warn;
 /// Which field processor each device is wired to.
 pub type Routes = BTreeMap<DeviceId, FieldProcessorId>;
 
+/// What to do with a command from the core.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Delivery {
+    /// Send it to this field processor.
+    Forward(FieldProcessorId),
+    /// The field processor has no session with this node. Say nothing: its sessions are
+    /// with other nodes, and they have the command too.
+    NoSession,
+    /// The command is no good. Return this reply to the core.
+    Refuse(CommandAck),
+}
+
+/// Identifies one connection of a field processor to this node. Never used again, not even
+/// by the same field processor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionId(pub u64);
+
 /// The field gateway of one node.
 #[derive(Clone, Debug)]
 pub struct Gateway {
     routes: Routes,
+    /// The latest session of each field processor that has one.
+    sessions: BTreeMap<FieldProcessorId, SessionId>,
 }
 
 impl Gateway {
     /// Creates a gateway that serves the given devices.
     pub fn new(routes: Routes) -> Self {
-        Self { routes }
+        Self {
+            routes,
+            sessions: BTreeMap::new(),
+        }
+    }
+
+    /// A field processor has opened a session with this node.
+    pub fn on_connect(&mut self, field: FieldProcessorId, session: SessionId) {
+        self.sessions.insert(field, session);
+    }
+
+    /// A field processor's session with this node has ended.
+    ///
+    /// A server can take a while to notice that a connection is dead. By then the field
+    /// processor may have a new session, which this must leave alone.
+    pub fn on_disconnect(&mut self, field: &FieldProcessorId, session: SessionId) {
+        if self.sessions.get(field) == Some(&session) {
+            self.sessions.remove(field);
+        }
     }
 
     /// Checks a command from the core and finds the field processor to send it to.
     ///
-    /// A command with a required field missing goes no further (INV-03). The error is the
-    /// reply for the core.
-    pub fn on_command(&self, command: &Command) -> Result<&FieldProcessorId, CommandAck> {
-        let header = command.header().map_err(|missing| {
-            warn!(device = %command.device_id, %missing, "command refused at the gateway");
-            command.ack(AckResult::Malformed, missing.to_string())
-        })?;
-        self.routes.get(&header.device).ok_or_else(|| {
-            warn!(device = %header.device, epoch = header.epoch, "no route to device");
-            command.ack(AckResult::UnknownDevice, "no route")
-        })
+    /// A command with a required field missing goes no further (INV-03).
+    pub fn on_command(&self, command: &Command) -> Delivery {
+        let header = match command.header() {
+            Ok(header) => header,
+            Err(missing) => {
+                warn!(device = %command.device_id, %missing, "command refused at the gateway");
+                return Delivery::Refuse(command.ack(AckResult::Malformed, missing.to_string()));
+            }
+        };
+        match self.routes.get(&header.device) {
+            Some(field) if self.sessions.contains_key(field) => Delivery::Forward(field.clone()),
+            Some(_) => Delivery::NoSession,
+            None => {
+                warn!(device = %header.device, epoch = header.epoch, "no route to device");
+                Delivery::Refuse(command.ack(AckResult::UnknownDevice, "no route"))
+            }
+        }
     }
 
     /// May this field processor speak for this device?
@@ -62,10 +105,19 @@ mod tests {
     use caudalis_proto::field::output_value::Value;
 
     fn gateway() -> Gateway {
-        Gateway::new(Routes::from([
-            ("s1".into(), "fp1".into()),
-            ("s2".into(), "fp2".into()),
-        ]))
+        let routes = [("s1", "fp1"), ("s2", "fp2")];
+        let routes = routes.map(|(device, field)| (device.into(), field.into()));
+        let mut gateway = Gateway::new(Routes::from(routes));
+        gateway.on_connect("fp1".into(), SessionId(1));
+        gateway.on_connect("fp2".into(), SessionId(2));
+        gateway
+    }
+
+    fn refusal(delivery: Delivery) -> CommandAck {
+        match delivery {
+            Delivery::Refuse(ack) => ack,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 
     fn command(device: &str) -> Command {
@@ -81,9 +133,28 @@ mod tests {
 
     #[test]
     fn routes_to_the_field_processor_that_has_the_device() {
-        assert_eq!(gateway().on_command(&command("s2")), Ok(&"fp2".into()));
-        let ack = gateway().on_command(&command("s3")).unwrap_err();
+        let to_fp2 = Delivery::Forward("fp2".into());
+        assert_eq!(gateway().on_command(&command("s2")), to_fp2);
+        let ack = refusal(gateway().on_command(&command("s3")));
         assert_eq!(ack.result(), AckResult::UnknownDevice);
+    }
+
+    #[test]
+    fn says_nothing_without_a_session() {
+        let mut gateway = gateway();
+        gateway.on_disconnect(&"fp2".into(), SessionId(2));
+        assert_eq!(gateway.on_command(&command("s2")), Delivery::NoSession);
+        gateway.on_connect("fp2".into(), SessionId(3));
+        assert_ne!(gateway.on_command(&command("s2")), Delivery::NoSession);
+    }
+
+    #[test]
+    fn a_late_disconnect_leaves_the_new_session_alone() {
+        let mut gateway = gateway();
+        gateway.on_connect("fp2".into(), SessionId(3));
+        gateway.on_disconnect(&"fp2".into(), SessionId(2));
+        let to_fp2 = Delivery::Forward("fp2".into());
+        assert_eq!(gateway.on_command(&command("s2")), to_fp2);
     }
 
     #[test]
@@ -98,7 +169,7 @@ mod tests {
         for (field, break_it) in cases {
             let mut command = command("s1");
             break_it(&mut command);
-            let ack = gateway().on_command(&command).unwrap_err();
+            let ack = refusal(gateway().on_command(&command));
             assert_eq!(ack.result(), AckResult::Malformed);
             assert!(ack.detail.contains(field), "{}", ack.detail);
         }

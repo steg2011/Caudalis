@@ -204,3 +204,90 @@ fn catches_an_agent_that_does_not_start() {
     };
     assert_eq!(rules([stopped(None), starting(), failed]), ["start-failed"]);
 }
+
+fn granted(node: &str, epoch: u64) -> Event {
+    Event::Granted {
+        node: node.into(),
+        epoch,
+    }
+}
+
+fn authority(node: &str, epoch: u64, until: u64) -> Event {
+    Event::Authority {
+        node: node.into(),
+        epoch,
+        until: Timestamp::from_millis(until),
+    }
+}
+
+fn issued(node: &str, epoch: u64) -> Event {
+    Event::Issued {
+        node: node.into(),
+        id: id(epoch, 1),
+        value: speed(60),
+    }
+}
+
+/// Runs the checkers over events at given times.
+fn rules_at(events: impl IntoIterator<Item = (u64, Event)>) -> Vec<&'static str> {
+    let mut history = History::default();
+    for (at, event) in events {
+        history.record(Timestamp::from_millis(at), event);
+    }
+    check(&history).into_iter().map(|v| v.rule).collect()
+}
+
+#[test]
+fn a_clean_takeover_passes() {
+    let events = [
+        (0, granted("a1", 1)),
+        (1, authority("a1", 1, 100)),
+        (50, issued("a1", 1)),
+        (110, granted("b1", 2)),
+        (111, authority("b1", 2, 210)),
+        (112, issued("b1", 2)),
+    ];
+    assert_eq!(rules_at(events), Vec::<&str>::new());
+}
+
+#[test]
+fn catches_two_nodes_with_authority() {
+    let events = [(0, authority("a1", 1, 100)), (99, authority("b1", 1, 200))];
+    assert_eq!(rules_at(events), ["INV-01"]);
+}
+
+#[test]
+fn catches_a_lease_granted_before_the_last_holders_fence() {
+    let events = [
+        (0, granted("a1", 1)),
+        (0, authority("a1", 1, 100)),
+        (99, granted("b1", 2)),
+    ];
+    assert_eq!(rules_at(events), ["INV-02"]);
+}
+
+#[test]
+fn catches_commands_from_a_node_without_a_valid_lease() {
+    assert_eq!(rules_at([(0, issued("a1", 1))]), ["INV-02"]);
+    let late = [
+        (0, granted("a1", 1)),
+        (0, authority("a1", 1, 100)),
+        (101, issued("a1", 1)),
+    ];
+    assert_eq!(rules_at(late), ["INV-02"]);
+    let superseded = [
+        (0, granted("a1", 1)),
+        (200, granted("b1", 2)),
+        (200, authority("a1", 1, 300)),
+        (250, issued("a1", 1)),
+    ];
+    assert_eq!(rules_at(superseded), ["INV-02"]);
+}
+
+#[test]
+fn catches_an_epoch_that_does_not_increase() {
+    assert_eq!(
+        rules_at([(0, granted("a1", 2)), (1, granted("b1", 2))]),
+        ["INV-04"]
+    );
+}

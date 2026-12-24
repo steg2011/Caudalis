@@ -6,6 +6,8 @@
 //! What does not: algorithms. Working out what a plan should contain is a pure function in
 //! `control`. This crate calls it, records the operator's decision and sends the result.
 
+mod commander;
 mod commands;
 
+pub use commander::{Commander, Dispatch, NotInControl};
 pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY};
