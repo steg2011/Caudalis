@@ -255,6 +255,12 @@ impl<S: LogStore> Replica<S> {
         self.send(to, Body::Status(status));
     }
 
+    /// The first operator events after those that somebody has, who knows the last of each
+    /// epoch: at most `limit`, and as many as go into one message.
+    pub fn events_after(&self, known: &BTreeMap<u64, u64>, limit: usize) -> Vec<LogRecord> {
+        self.log.missing_from(&Extent::from(known.clone()), limit)
+    }
+
     /// When this node started.
     pub fn started_at(&self) -> Uptime {
         self.started_at

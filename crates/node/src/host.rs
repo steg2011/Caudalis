@@ -43,6 +43,8 @@ const PLUGIN_STORE_TIMEOUT: Duration = Duration::from_millis(250);
 const STORE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How many messages, requests or events may wait.
 const CAPACITY: usize = 4_096;
+/// The same for measurements, which nobody has to read at once.
+const TELEMETRY: usize = 32_768;
 
 /// Where a node is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,13 +178,29 @@ pub enum NodeEvent {
         until: Uptime,
     },
     /// This node has given up control, or has found that it lost it. After a release that is
-    /// earlier than the last `Authority` said.
+    /// earlier than the last `Authority` said, and if it could not reach etcd much later.
     Ended {
         /// The epoch.
         epoch: u64,
     },
     /// Something an operator must be told.
     Alarm(Alarm),
+    /// An operator asked for a handover.
+    HandoverAsked {
+        /// Who.
+        operator: String,
+        /// The site that is to take control.
+        to: SiteId,
+        /// Why not, if it was refused.
+        refused: Option<String>,
+    },
+    /// The node runs another version of the road.
+    RoadTaken {
+        /// The version.
+        version: u64,
+        /// The assignment in the database that brought it.
+        assignment: u64,
+    },
 }
 
 /// The node has stopped, or is stopping.
@@ -200,6 +218,7 @@ type Request = Box<dyn FnOnce(&mut Node) + Send>;
 pub struct NodeHandle {
     requests: mpsc::Sender<Request>,
     events: broadcast::WeakSender<NodeEvent>,
+    telemetry: broadcast::WeakSender<Telemetry>,
 }
 
 impl NodeHandle {
@@ -264,6 +283,21 @@ impl NodeHandle {
     pub fn events(&self) -> Result<broadcast::Receiver<NodeEvent>, Stopped> {
         let events = self.events.upgrade().ok_or(Stopped)?;
         Ok(events.subscribe())
+    }
+
+    /// Everything that the field processors measure and show from now on.
+    pub fn telemetry(&self) -> Result<broadcast::Receiver<Telemetry>, Stopped> {
+        let telemetry = self.telemetry.upgrade().ok_or(Stopped)?;
+        Ok(telemetry.subscribe())
+    }
+
+    /// Lets everybody who listens to [`events`](Self::events) know of something that the node
+    /// cannot see itself.
+    pub fn tell(&self, event: NodeEvent) {
+        if let Some(events) = self.events.upgrade() {
+            // There may be nobody listening.
+            let _ = events.send(event);
+        }
     }
 }
 
@@ -342,9 +376,11 @@ pub async fn start(
     let (plugin_answers, answers) = mpsc::channel(CAPACITY);
     let (request_sender, requests) = mpsc::channel(CAPACITY);
     let (events, _) = broadcast::channel(CAPACITY);
+    let (telemetry, _) = broadcast::channel(TELEMETRY);
     let handle = NodeHandle {
         requests: request_sender,
         events: events.downgrade(),
+        telemetry: telemetry.downgrade(),
     };
     let links = config.nodes.iter().map(|(id, node)| {
         let subjects = if *id == config.id {
@@ -387,6 +423,7 @@ pub async fn start(
         member: Arc::default(),
         store_replies: reply_sender,
         events,
+        telemetry,
     };
     let runner = Runner {
         node,
@@ -455,6 +492,7 @@ struct Node {
     member: Arc<AtomicUsize>,
     store_replies: mpsc::Sender<StoreReply>,
     events: broadcast::Sender<NodeEvent>,
+    telemetry: broadcast::Sender<Telemetry>,
 }
 
 impl Node {
@@ -604,8 +642,12 @@ impl Node {
             }
             (Some("node"), _, Some("report")) => StateReport::decode(payload)
                 .map(|report| self.core.on_report(self.clock.now().uptime, &report)),
-            (Some("node"), _, Some("telemetry")) => Telemetry::decode(payload)
-                .map(|telemetry| self.core.on_telemetry(self.clock.now().wall, &telemetry)),
+            (Some("node"), _, Some("telemetry")) => Telemetry::decode(payload).map(|telemetry| {
+                self.core.on_telemetry(self.clock.now().wall, &telemetry);
+                if self.telemetry.receiver_count() > 0 {
+                    let _ = self.telemetry.send(telemetry);
+                }
+            }),
             (Some("node"), _, Some("peer")) => PeerMessage::decode(payload)
                 .map(|message| self.core.on_peer(self.clock.now().uptime, &message)),
             (Some("plugin"), Some(plugin), Some("lease")) => {

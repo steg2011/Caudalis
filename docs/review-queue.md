@@ -18,9 +18,10 @@ value it takes one from the configuration.
 | Claim hold time when both sites are unreachable | `claim_hold` in `AgentConfig`. Provisional default 60 s, `PROVISIONAL_CLAIM_HOLD`. |
 | Plan acknowledgement timeout | `plan_timeout` in `SiteConfig`. Provisional default 3 s, `PROVISIONAL_PLAN_TIMEOUT`. |
 | How long the algorithm slot is kept then (not listed in `docs/architecture.md`, but no document gives it) | `algorithm_timeout` in `AgentConfig`. Provisional default 20 s, `PROVISIONAL_ALGORITHM_TIMEOUT`. |
-| Who may sign plugins | Not reached yet. Plugins exist since M7 and are not signed. |
+| Who may sign plugins | Nothing. Plugins exist since M7 and are not signed. |
 | Operator identity and sessions | A list of names, roles and token hashes in each node's configuration (spec 008, A5). No sessions, no local break-glass accounts. |
 | Replication and failover of the database (ADR 0008 asks for both and names no product) | Nothing. A node reads from the first server that answers (spec 011, A3). |
+| How long to keep history (no document gives it) | Measurements 90 days, a provisional default that `caudalis history keep` changes. Everything else for ever (spec 012, A8). |
 | Operator UI stack | Out of scope of this run. |
 
 ## M0 Scaffold: pull request 1, merged 2026-12-24 as f8f53a1
@@ -172,7 +173,7 @@ value it takes one from the configuration.
 - **Read first:** `deploy/README.md` under Certificates, then `crates/host/src/tls.rs` and
   `crates/integration/tests/tls.rs`.
 
-## M11 Versioned configuration
+## M11 Versioned configuration: pull request 12, merged 2026-12-24 as 9ebbdc2
 
 - **Added:** numbered versions of the road in Postgres (`crates/db`); the administrator's program
   `caudalis` with `config add, list, show, stage, finish, revert, migrate`; nodes that follow the
@@ -189,3 +190,16 @@ value it takes one from the configuration.
   was away, waited with a version, or read a server of the database that lagged behind.
 - **Read first:** `deploy/README.md` under Versions of the road, then `crates/core/src/course.rs`,
   `crates/noded/src/versions.rs` and `crates/db/src/assignment.rs`.
+
+## M12 History and audit log
+
+- **Added:** a TimescaleDB at each site with the operator events, an audit log, what every sign
+  showed with its reason, and the measurements; a recorder in each node on a thread of its own;
+  `caudalis history events, sign, station, keep, migrate`, which merges both sites when it reads;
+  a new field with changes of signs in the messages of the field processors.
+- **Confirm:** 012 A1 and A2 (two separate histories that are merged only when somebody reads them),
+  A5 (what is in the audit log, and that it drops the newest entries after 16 MiB without a
+  database), A6 (measurements wait in memory only), A8 (**90 days**, and the Timescale License,
+  which is not an open source license), A9 (what counts as a wrong clock), A11 (history is not
+  in the operator API).
+- **Read first:** `crates/db/src/history/`, then `crates/noded/src/recorder.rs`.

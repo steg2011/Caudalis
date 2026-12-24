@@ -459,6 +459,7 @@ impl Lab {
                 listen: ([127, 0, 0, 1], 0).into(),
                 operators,
                 tls: Some((tls.certificate, tls.key)),
+                history: None,
             };
             // It goes when this program goes.
             let api = Api::start(handle.clone(), api).unwrap();
@@ -473,6 +474,7 @@ impl Lab {
                         }
                         Ok(NodeEvent::Ended { epoch }) => record.add(Event::Ended { node, epoch }),
                         Ok(NodeEvent::Alarm(alarm)) => record.add(Event::Alarm { node, alarm }),
+                        Ok(_) => {}
                         Err(broadcast::error::RecvError::Lagged(n)) => panic!("lost {n} events"),
                         Err(broadcast::error::RecvError::Closed) => return,
                     }
@@ -567,6 +569,13 @@ impl Lab {
         ETCD.into_iter().chain(fields).map(str::to_owned).collect()
     }
 
+    /// Every sign.
+    pub fn sign_names(&self) -> Vec<String> {
+        let signs = self.world.fields.values().flat_map(|signs| signs.keys());
+        signs.map(|sign| sign.as_str().to_owned()).collect()
+    }
+
+    /// Every field processor.
     pub fn field_names(&self) -> Vec<String> {
         let fields = self.world.fields.keys();
         fields.map(|f| f.as_str().to_owned()).collect()

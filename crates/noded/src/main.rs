@@ -3,16 +3,19 @@
 
 use std::collections::BTreeSet;
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use caudalis_api::{Api, ApiConfig, Operators};
+use caudalis_db::Database;
 use caudalis_host::{Clock, Health, SystemClock, run_program, server_with, start_logging};
 use caudalis_node::{NodeHandle, bus_users, check, start};
-use caudalis_noded::{Follower, Versions, read_config};
+use caudalis_noded::{AuditFile, Follower, Recorder, Versions, read_config};
+use caudalis_proto::log::Started;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
 use tracing::{info, warn};
 
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -40,10 +43,11 @@ fn read<T, E: std::fmt::Display>(
 
 fn run(config: &str) -> Result<(), Failure> {
     let mut config = read_config(config)?;
-    let api = ApiConfig {
+    let mut api = ApiConfig {
         listen: config.api,
         tls: config.api_tls,
         operators: read(&config.operators, str::parse::<Operators>)?,
+        history: None,
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
     start_logging(clock.clone());
@@ -67,6 +71,11 @@ fn run(config: &str) -> Result<(), Failure> {
     }
     // In use already, for instance.
     TcpListener::bind(api.listen).map_err(|error| format!("api {}: {error}", api.listen))?;
+    let audit = |(database, file): (Database, PathBuf)| {
+        let audit = AuditFile::open(&file).map_err(|e| format!("{}: {e}", file.display()));
+        audit.map(|audit| (database, audit))
+    };
+    let history = config.history.map(audit).transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -76,8 +85,28 @@ fn run(config: &str) -> Result<(), Failure> {
     let (versions, loaded) = Versions::start(dir.clone(), file.clone())?;
     config.node.road = loaded.road.clone();
     config.node.routes = versions.routes(&loaded);
+    let started = Started {
+        release: config.node.site.release.clone(),
+        lab: config.node.site.lab,
+        road_version: loaded.road.version,
+    };
+    let node = config.node.id.clone();
     runtime.block_on(async {
         let (handle, runner) = start(config.node, clock.clone()).await?;
+        if let Some((database, audit)) = history {
+            let (status, watched) = watch::channel(Recorder::not_tried());
+            api.history = Some(watched);
+            let recorder = Recorder {
+                handle: handle.clone(),
+                node,
+                started,
+                database,
+                audit,
+                clock: clock.clone(),
+                status,
+            };
+            recorder.start()?;
+        }
         let follower = Follower {
             handle: handle.clone(),
             versions,
@@ -87,6 +116,7 @@ fn run(config: &str) -> Result<(), Failure> {
             other,
             trial: config.trial,
             clock,
+            unknown: None,
         };
         let _api = Api::start(handle.clone(), api)?;
         let mut terminate = signal(SignalKind::terminate())?;

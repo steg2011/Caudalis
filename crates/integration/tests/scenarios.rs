@@ -2,6 +2,8 @@
 //! have the names they have in the simulator.
 #![allow(clippy::unwrap_used)]
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use caudalis_core::Alarm;
@@ -9,8 +11,8 @@ use caudalis_fp_agent::Reading;
 use caudalis_integration::{Event, Lab, NODES, WITNESS, site_of};
 use caudalis_proto::DeviceId;
 use caudalis_proto::api::{Done, HandOver};
-use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
+use caudalis_proto::field::{OutputValue, Shown};
 
 /// INV-26: the longest interruption that any single failure may cause.
 const SINGLE_FAILURE: Duration = Duration::from_secs(5);
@@ -53,6 +55,39 @@ fn installation() -> (Lab, &'static str) {
     let holder = lab.holder().unwrap();
     lab.lead_etcd_from(holder);
     (lab, holder)
+}
+
+/// Spec 012, AC3: a site that was away learns what every sign shows, although nothing changes.
+#[test]
+fn a_node_hears_what_every_sign_shows_when_a_field_processor_connects() {
+    let lab = Lab::new();
+    lab.start_nodes();
+    lab.wait_until("a node is in control", seconds(20), || {
+        lab.holder().is_some()
+    });
+    let heard = RefCell::new(lab.node("a1").unwrap().telemetry().unwrap());
+    let hear = |lab: &Lab| {
+        let shown = RefCell::new(BTreeMap::new());
+        lab.wait_until("every sign is told of", seconds(30), || {
+            let (mut heard, mut shown) = (heard.borrow_mut(), shown.borrow_mut());
+            while let Ok(said) = heard.try_recv() {
+                let of = |s: Shown| ((s.device_id, said.boot), (s.index, s.at_ms));
+                shown.extend(said.shown.into_iter().map(of));
+            }
+            let signs = lab.sign_names();
+            let told: BTreeSet<_> = shown.keys().map(|(sign, _)| sign).collect();
+            signs.iter().all(|sign| told.contains(sign))
+        });
+        shown.into_inner()
+    };
+    lab.start_fields();
+    let last = hear(&lab);
+    let fields = lab.field_names();
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    lab.links.set_cut(&["a1", "a2"], &fields, true);
+    std::thread::sleep(seconds(6));
+    lab.links.set_cut(&["a1", "a2"], &fields, false);
+    assert_eq!(hear(&lab), last);
 }
 
 fn hand_over(lab: &Lab, from: &str, to: &str) {

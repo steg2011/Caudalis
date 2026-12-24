@@ -3,6 +3,7 @@
 # differ in nothing else. It reaches what runs beside it without the network, so that a node that
 # is cut off still has its own.
 set -eu
-sed -e "s/@NODE@/$NODE/" -e "s# $NODE:# 127.0.0.1:#" -e "s#//$NODE:#//127.0.0.1:#" \
+case $NODE in b*) history=db-b ;; *) history=db ;; esac
+sed -e "s/@NODE@/$NODE/" -e "s/@HISTORY@/$history/" -e "s# $NODE:# 127.0.0.1:#" -e "s#//$NODE:#//127.0.0.1:#" \
   /lab/node.conf >/tmp/node.conf
 exec caudalis-node "$@" /tmp/node.conf

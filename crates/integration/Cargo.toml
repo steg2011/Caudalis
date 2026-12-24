@@ -57,6 +57,10 @@ name = "database"
 required-features = ["docker"]
 
 [[test]]
+name = "history"
+required-features = ["docker"]
+
+[[test]]
 name = "api"
 required-features = ["docker"]
 

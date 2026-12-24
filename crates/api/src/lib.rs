@@ -13,6 +13,7 @@ mod routes;
 mod server;
 mod visitors;
 
+pub use board::alarm;
 pub use client::{Client, ClientError, Watch};
 pub use json::{BadJson, from_json, to_json};
 pub use operators::{Operator, Operators, OperatorsError, Role, token_hash};

@@ -4,9 +4,11 @@
 set -eu
 install -d -o postgres -m 700 /tmp/tls
 install -o postgres -m 600 /tls/ca.pem /tls/certificate.pem /tls/key.pem /tmp/tls
-cp /config/init.sql /docker-entrypoint-initdb.d/zz-caudalis.sql
+cp /config/init.sql /docker-entrypoint-initdb.d/zz-caudalis-1.sql
+cp /config/history.sql /docker-entrypoint-initdb.d/zz-caudalis-2.sql
 export POSTGRES_HOST_AUTH_METHOD=trust
 exec docker-entrypoint.sh postgres \
   -c hba_file=/config/pg_hba.conf -c ident_file=/config/pg_ident.conf \
+  -c timescaledb.telemetry_level=off \
   -c ssl=on -c ssl_min_protocol_version=TLSv1.3 \
   -c ssl_ca_file=/tmp/tls/ca.pem -c ssl_cert_file=/tmp/tls/certificate.pem -c ssl_key_file=/tmp/tls/key.pem

@@ -6,17 +6,21 @@ use std::time::Duration;
 
 use caudalis_host::{Tls, TlsError};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::task::JoinHandle;
 use tokio_postgres::config::{LoadBalanceHosts, SslMode};
 use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
-use tokio_postgres::{Config, NoTls, Socket};
+use tokio_postgres::{Client, Config, NoTls, Socket};
 use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::pki_types::{InvalidDnsNameError, ServerName};
 use tokio_rustls::{Connect, TlsConnector, client};
 
-use crate::{NotNow, Session, within};
+use crate::{History, NotNow, Session, within};
 
 /// How long one server may take before the next is asked.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Taken while the schema changes, so that two people do not do it at once.
+const MIGRATION_LOCK: i64 = 0x6361_7564_616c_6973;
 
 /// The database did not do what was asked.
 #[derive(Debug, thiserror::Error)]
@@ -36,9 +40,24 @@ pub enum DbError {
     /// There is no such version.
     #[error("there is no version {0}")]
     NoVersion(u64),
+    /// Something in the history is of a newer release, or damaged.
+    #[error("an entry cannot be read by this release")]
+    Unreadable,
     /// The step is not in order.
     #[error(transparent)]
     NotNow(#[from] NotNow),
+}
+
+impl DbError {
+    /// The database works, but it does not take what it was given.
+    pub fn is_about_content(&self) -> bool {
+        let Self::Postgres(error) = self else {
+            return false;
+        };
+        // Data exceptions, broken constraints and exceeded limits.
+        let class = error.code().and_then(|code| code.code().get(..2));
+        matches!(class, Some("22" | "23" | "54"))
+    }
 }
 
 /// The client says only "db error" by itself.
@@ -74,21 +93,73 @@ impl Database {
         Ok(Self { config, tls })
     }
 
-    /// Connects. Reads the certificates anew.
+    /// Connects to the versions of the configuration.
     pub async fn connect(&self) -> Result<Session, DbError> {
+        Ok(Session(self.open().await?))
+    }
+
+    /// Connects to the history of a site.
+    pub async fn history(&self) -> Result<History, DbError> {
+        History::new(self.open().await?).await
+    }
+
+    /// Reads the certificates anew.
+    async fn open(&self) -> Result<Connection, DbError> {
         match &self.tls {
             Some(tls) => {
                 let connector = Connector(Arc::new(tls.client()?));
                 let (client, connection) = within(self.config.connect(connector)).await?;
-                let connection = tokio::spawn(async move { _ = connection.await });
-                Ok(Session { client, connection })
+                let task = tokio::spawn(async move { _ = connection.await });
+                Ok(Connection { client, task })
             }
             None => {
                 let (client, connection) = within(self.config.connect(NoTls)).await?;
-                let connection = tokio::spawn(async move { _ = connection.await });
-                Ok(Session { client, connection })
+                let task = tokio::spawn(async move { _ = connection.await });
+                Ok(Connection { client, task })
             }
         }
+    }
+}
+
+/// An open connection.
+pub(crate) struct Connection {
+    pub client: Client,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Connection {
+    /// Makes the changes to the schema that are not there yet, and returns how many those were.
+    pub async fn migrate(&mut self, changes: &[&str]) -> Result<usize, DbError> {
+        // One transaction: all of them or none.
+        let transaction = within(self.client.transaction()).await?;
+        let lock = "SELECT pg_advisory_xact_lock($1)";
+        within(transaction.execute(lock, &[&MIGRATION_LOCK])).await?;
+        within(transaction.batch_execute(
+            "CREATE TABLE IF NOT EXISTS schema_change (
+                number bigint PRIMARY KEY,
+                made_at timestamptz NOT NULL DEFAULT now()
+            )",
+        ))
+        .await?;
+        let done = "SELECT coalesce(max(number), 0) FROM schema_change";
+        let done: i64 = within(transaction.query_one(done, &[])).await?.try_get(0)?;
+        let done = usize::try_from(done).unwrap_or(usize::MAX);
+        if done > changes.len() {
+            return Err(DbError::Newer);
+        }
+        for (index, change) in changes.iter().enumerate().skip(done) {
+            within(transaction.batch_execute(change)).await?;
+            let note = "INSERT INTO schema_change (number) VALUES ($1)";
+            within(transaction.execute(note, &[&(index as i64 + 1)])).await?;
+        }
+        within(transaction.commit()).await?;
+        Ok(changes.len() - done)
     }
 }
 

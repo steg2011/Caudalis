@@ -26,6 +26,8 @@ pub struct Program {
     pub versions: Option<PathBuf>,
     /// The database with the versions of the road.
     pub database: Option<Database>,
+    /// The history of this site, and the file with what that does not have yet.
+    pub history: Option<(Database, PathBuf)>,
     /// How long a new version must work before the node keeps it for good.
     pub trial: Duration,
     /// Where the operator API listens.
@@ -59,6 +61,7 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
         road: PathBuf::new(),
         versions: None,
         database: None,
+        history: None,
         trial: Duration::from_secs(60),
         api: SocketAddr::from(([127, 0, 0, 1], 8_080)),
         api_tls: None,
@@ -66,6 +69,7 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
         health: SocketAddr::from(([127, 0, 0, 1], 8_081)),
     };
     let (mut database, mut database_tls) = (None::<Line>, None);
+    let (mut history, mut audit) = (None::<Line>, None);
     let node = &mut program.node;
     for line in read_settings(text)? {
         if !matches!(line.key(), "site-node" | "plugin") {
@@ -132,6 +136,8 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             "road" => program.road = line.path()?,
             "versions" => program.versions = Some(line.path()?),
             "database" => database = Some(line.clone()),
+            "history" => history = Some(line.clone()),
+            "audit-log" => audit = Some(line.path()?),
             "database-tls" => database_tls = Some(Tls::from_line(&line)?),
             "version-trial" => {
                 program.trial = line.time_within(TRIALS.0, TRIALS.1)?;
@@ -180,14 +186,20 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
     if once.has("no-tls") && database_tls.is_some() {
         return whole("no-tls contradicts database-tls");
     }
-    if let Some(line) = database {
-        if database_tls.is_none() && !once.has("no-tls") {
-            return whole("a database needs database-tls, or no-tls in a lab");
-        }
-        let [settings] = line.exactly()?;
-        let database = Database::new(settings, database_tls);
-        program.database = Some(database.map_err(|error| line.wrong(error))?);
+    let any = database.is_some() || history.is_some();
+    if any && database_tls.is_none() && !once.has("no-tls") {
+        return whole("a database needs database-tls, or no-tls in a lab");
     }
+    let open = |line: &Line| {
+        let [settings] = line.exactly()?;
+        Database::new(settings, database_tls.clone()).map_err(|error| line.wrong(error))
+    };
+    program.database = database.as_ref().map(open).transpose()?;
+    program.history = match (&history, audit) {
+        (Some(line), Some(audit)) => Some((open(line)?, audit)),
+        (None, None) => None,
+        _ => return whole("history and audit-log belong together"),
+    };
     let scheme = if node.etcd_tls.is_some() {
         "https://"
     } else {

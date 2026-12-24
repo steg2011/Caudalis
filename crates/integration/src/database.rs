@@ -86,9 +86,24 @@ impl DatabaseServer {
         self.as_user("caudalis_node", "node-a1")
     }
 
+    /// The history on this server, for the administrator and for a node.
+    pub fn history(&self) -> [Database; 2] {
+        let address = self.docker.address("db");
+        [("caudalis_admin", "admin"), ("caudalis_node", "node-a1")].map(|(user, certificate)| {
+            let settings =
+                format!("host=localhost hostaddr={address} dbname=caudalis_history user={user}");
+            Database::new(&settings, Some(self.pki.of(certificate))).unwrap()
+        })
+    }
+
     /// Runs a command of the superuser and returns what it prints.
     pub fn sql(&self, command: &str) -> Result<String, String> {
-        let psql = ["psql", "-qAt", "-v", "ON_ERROR_STOP=1", "caudalis", "-c"];
+        self.sql_in("caudalis", command)
+    }
+
+    /// The same in another database.
+    pub fn sql_in(&self, database: &str, command: &str) -> Result<String, String> {
+        let psql = ["psql", "-qAt", "-v", "ON_ERROR_STOP=1", database, "-c"];
         self.docker
             .exec("db", "postgres", &[&psql[..], &[command]].concat())
     }

@@ -220,7 +220,7 @@ services:
       ETCD_INITIAL_ADVERTISE_PEER_URLS: https://w:2380
 
   # The database with the versions of the road. Nothing on the road needs it.
-  db:
+  db: &database
     image: timescale/timescaledb:2.32.3-pg17
     networks: [sites]
     entrypoint: [/lab/database]
@@ -234,6 +234,13 @@ services:
       - ./database:/lab/database:ro
       - ../config/database:/config:ro
       - ./run/db:/tls:ro
+  # The history of site b. That of site a is in the first one.
+  db-b:
+    <<: *database
+    volumes:
+      - ./database:/lab/database:ro
+      - ../config/database:/config:ro
+      - ./run/db-b:/tls:ro
   # `docker compose run --rm admin config list`
   admin:
     image: ${CAUDALIS_LAB_IMAGE:-caudalis-lab}

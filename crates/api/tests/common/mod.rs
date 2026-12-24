@@ -105,6 +105,10 @@ impl Site for Fake {
     fn events(&self) -> Result<broadcast::Receiver<NodeEvent>, Stopped> {
         Ok(self.events.upgrade().ok_or(Stopped)?.subscribe())
     }
+
+    fn tell(&self, event: NodeEvent) {
+        let _ = self.events.upgrade().map(|events| events.send(event));
+    }
 }
 
 /// One person for each role. The token is the name of the role.
@@ -141,6 +145,7 @@ impl Server {
             listen: ([127, 0, 0, 1], 0).into(),
             operators: operators(),
             tls,
+            history: None,
         };
         let api = Api::start(node.clone(), config).unwrap();
         Self {

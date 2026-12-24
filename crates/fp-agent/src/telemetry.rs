@@ -59,6 +59,7 @@ impl<D: Detectors> Stations<D> {
         (!measurements.is_empty()).then(|| Telemetry {
             field_processor_id: self.field.as_str().to_owned(),
             measurements,
+            ..Telemetry::default()
         })
     }
 }

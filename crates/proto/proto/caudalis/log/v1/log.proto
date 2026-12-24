@@ -173,6 +173,59 @@ message JournalEntry {
   }
 }
 
+// Something for the audit log that is no operator event: it has no state to replicate (spec 012,
+// A5). Only the node that wrote it knows of it.
+message AuditEntry {
+  // Together the ID: the node, a random number for its start, and a count from 1.
+  string node = 1;
+  uint64 start = 2;
+  uint64 index = 3;
+  // By the clock of the node.
+  uint64 at_ms = 4;
+  // Absent if the writer knows something that this release does not.
+  oneof what {
+    Started started = 5;
+    // The epoch of the lease that this node took.
+    uint64 control_taken = 6;
+    // The epoch that ended, whether it was given up or lost.
+    uint64 control_ended = 7;
+    HandoverAsked handover_asked = 8;
+    AlarmRaised alarm = 9;
+    RoadTaken road_taken = 10;
+  }
+}
+
+// The program of a node started.
+message Started {
+  string release = 1;
+  // It belongs to a lab (ADR 0010).
+  bool lab = 2;
+  uint64 road_version = 3;
+}
+
+// An operator asked for a planned handover.
+message HandoverAsked {
+  string operator = 1;
+  string to_site = 2;
+  // Why it was refused. Empty if it was not.
+  string refused = 3;
+}
+
+message AlarmRaised {
+  // As the operator API names it.
+  string kind = 1;
+  string detail = 2;
+  string plan_id = 3;
+  repeated string devices = 4;
+}
+
+// The node runs another version of the road.
+message RoadTaken {
+  uint64 version = 1;
+  // The assignment in the database that brought it.
+  uint64 assignment = 2;
+}
+
 message Try {
   EventId event = 1;
   // How many tries this makes.

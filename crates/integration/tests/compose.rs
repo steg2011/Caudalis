@@ -456,3 +456,162 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
     site.wait_for(&NODES, 1);
     assert_eq!(lab.sign("fp1", "speed1"), before);
 }
+
+/// AC1 to AC3, AC5 and AC6 of spec 012.
+#[test]
+fn inv_18_26_the_history_tells_what_happened() {
+    let lab = Lab::up();
+    let clients = NODES.map(|node| (node, lab.client(node))).to_vec();
+    lab.wait_until("a node is in control", 20, || {
+        lab.in_control(&clients).is_some()
+    });
+    let site = Versions { lab: &lab, clients };
+    let history = |arguments: &[&str]| {
+        let admin = ["admin", "history"];
+        lab.run("./play", &[&admin[..], arguments].concat())
+    };
+    let shows = |value: &str| {
+        lab.wait_until("the sign shows it", 5, || {
+            lab.sign("fp1", "speed1").0 == value
+        });
+    };
+    let problem = |node: &str| site.status(node)?.history.map(|history| history.problem);
+
+    // The databases refuse everything, because nobody has prepared them.
+    lab.wait_until("the nodes say so", 20, || {
+        let said = |node: &&str| problem(node).is_some_and(|p| p.contains("does not exist"));
+        NODES.iter().all(said)
+    });
+    lab.wait_until("a sign is set", 10, || {
+        site.set("speed1", Value::SpeedKmh(60))
+    });
+    shows("speed 60");
+    assert_eq!(
+        history(&["migrate"])
+            .unwrap()
+            .matches("changes made")
+            .count(),
+        2
+    );
+    let well = || {
+        NODES
+            .iter()
+            .all(|node| problem(node) == Some(String::new()))
+    };
+    lab.wait_until("the history is written", 20, well);
+
+    // The database of one site is gone, and that of the other hangs.
+    lab.compose(&["kill", "db-b"]);
+    lab.compose(&["pause", "db"]);
+    lab.wait_until("the nodes notice", 30, || {
+        let said = |node: &&str| problem(node).is_some_and(|p| !p.is_empty());
+        NODES.iter().all(said)
+    });
+    lab.wait_until("a sign is set", 5, || {
+        site.set("speed1", Value::SpeedKmh(70))
+    });
+    shows("speed 70");
+    // An operator asks for something that cannot be, and for something that can.
+    let from = site.site_in_control();
+    let (_, client) = site
+        .clients
+        .iter()
+        .find(|(node, _)| Some(*node) == lab.in_control(&site.clients))
+        .unwrap();
+    let nowhere = HandOver {
+        to_site: "nowhere".to_owned(),
+    };
+    let asked = client.post::<Done>("/v1/handover", &nowhere);
+    lab.runtime.block_on(asked).unwrap_err();
+    let to = if from == "a" { "b" } else { "a" };
+    site.hand_over(to);
+    // The entries of a node outlive its program.
+    for node in NODES {
+        lab.play(&["kill", node]);
+    }
+    for node in NODES {
+        lab.play(&["start", node]);
+    }
+    let site = Versions {
+        lab: &lab,
+        clients: NODES.map(|node| (node, lab.client(node))).to_vec(),
+    };
+    lab.wait_until("a sign is set", 60, || {
+        site.set("speed1", Value::SpeedKmh(80))
+    });
+    shows("speed 80");
+    let (_, changed) = lab.sign("fp1", "speed1");
+    lab.compose(&["unpause", "db"]);
+    lab.compose(&["start", "db-b"]);
+    let problem = |node: &str| site.status(node)?.history.map(|history| history.problem);
+    lab.wait_until("the history is written again", 60, || {
+        NODES
+            .iter()
+            .all(|node| problem(node) == Some(String::new()))
+    });
+    assert!(NODES.iter().all(|node| {
+        let history = site.status(node).unwrap().history.unwrap();
+        (history.lost, history.waiting) == (0, 0)
+    }));
+
+    // Both sites have every operator event, byte for byte.
+    let events = |db: &str| {
+        let sql = "SELECT epoch, index, encode(event, 'hex') FROM operator_event ORDER BY 1, 2";
+        let user = ["exec", "--no-TTY", "--user", "postgres", db];
+        let psql = ["psql", "caudalis_history", "-At", "-c", sql];
+        lab.compose(&[&user[..], &psql].concat())
+    };
+    assert!(events("db").lines().count() >= 3);
+    assert_eq!(events("db"), events("db-b"));
+
+    let told = history(&["events", "yesterday", "tomorrow"]).unwrap();
+    let count = |text: &str| told.matches(text).count();
+    for value in ["60", "70", "80"] {
+        let set = format!("lab: speed1 set to speed {value} ");
+        assert_eq!(count(&set), 1, "{set}{told}");
+    }
+    let asked = "lab asked for a handover to site";
+    assert_eq!(count(&format!("{asked} nowhere, refused: ")), 1, "{told}");
+    assert!(count(&format!("{asked} {to}\n")) >= 1, "{told}");
+    for node in NODES {
+        let started = format!("node {node}: started with release");
+        assert_eq!(count(&started), 2, "{told}");
+    }
+    assert!(count("took control in epoch") >= 3, "{told}");
+    assert!(count("ended control in epoch") >= 1, "{told}");
+    assert!(
+        !told.contains("WARNING") && !told.contains("missing"),
+        "{told}"
+    );
+    let times: Vec<_> = told.lines().map(|line| line.split("  ").next()).collect();
+    assert!(times.is_sorted(), "{told}");
+
+    // What the sign itself says it showed.
+    let shown = history(&["sign", "speed1", "yesterday", "tomorrow"]).unwrap();
+    let set: Vec<_> = shown
+        .lines()
+        .filter(|line| line.contains(", by operator"))
+        .collect();
+    // At 70 every node was killed before a database was back, and what they had in memory was lost
+    // (A6). But the sign showed it still when they came back, so its field processor told them again.
+    let values = ["speed 60", "speed 70", "speed 80"];
+    let same = |(line, value): (&&str, &str)| line.contains(value) && line.contains("command");
+    assert_eq!(set.len(), values.len(), "{shown}");
+    assert!(set.iter().zip(values).all(same), "{shown}");
+    let at = |time: &str| -> f64 { time.trim_end_matches('Z')[17..23].parse().unwrap() };
+    let apart = (at(&set[2][..24]) - at(&changed)).rem_euclid(60.0);
+    assert!(!(2.0..58.0).contains(&apart), "{changed} {shown}");
+
+    // One site alone knows the same, and says that it is alone.
+    for (gone, name) in [("db", "a"), ("db-b", "b")] {
+        lab.compose(&["kill", gone]);
+        let alone = history(&["events", "yesterday", "tomorrow"]).unwrap();
+        let (note, rest) = alone.split_once('\n').unwrap();
+        assert!(note.contains(&format!("site {name} is missing")), "{note}");
+        let own = |line: &&str| line.contains("(event ");
+        let of =
+            |text: &str| -> Vec<String> { text.lines().filter(own).map(str::to_owned).collect() };
+        assert_eq!(of(rest), of(&told));
+        lab.compose(&["up", "--detach", "--wait", "--no-recreate", gone]);
+    }
+}
