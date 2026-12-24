@@ -135,7 +135,9 @@ impl SignDriver for SimSigns {
             signs.crash = Crash::Happened;
         }
         if crashed {
-            return Err(ControllerRejection::NoAnswer("the agent has crashed".into()));
+            return Err(ControllerRejection::NoAnswer(
+                "the agent has crashed".into(),
+            ));
         }
         let refusal = match &value.value {
             _ if signs.showing.get(device) == Some(value) => None,
