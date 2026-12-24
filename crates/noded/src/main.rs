@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use caudalis_api::{Api, ApiConfig, Operators};
 use caudalis_host::{Clock, Health, SystemClock, run_program, server_with, start_logging};
-use caudalis_node::{NodeHandle, bus_users, start};
+use caudalis_node::{NodeHandle, bus_users, check, start};
 use caudalis_noded::{Follower, Versions, read_config};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
@@ -67,14 +67,15 @@ fn run(config: &str) -> Result<(), Failure> {
     }
     // In use already, for instance.
     TcpListener::bind(api.listen).map_err(|error| format!("api {}: {error}", api.listen))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(check(&config.node))?;
     // Only now, so that no such mistake counts against a version of the road.
     let (dir, file) = (config.versions, config.road);
     let (versions, loaded) = Versions::start(dir.clone(), file.clone())?;
     config.node.road = loaded.road.clone();
     config.node.routes = versions.routes(&loaded);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     runtime.block_on(async {
         let (handle, runner) = start(config.node, clock.clone()).await?;
         let follower = Follower {

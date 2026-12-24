@@ -11,4 +11,4 @@ mod versions;
 pub use config::{Program, read_config};
 pub use follow::Follower;
 pub use road::{moved, read_road};
-pub use versions::{Loaded, Refusal, Setting, Source, Unusable, Versions};
+pub use versions::{Loaded, Refusal, Unusable, Versions};

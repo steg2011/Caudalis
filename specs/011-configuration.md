@@ -28,8 +28,9 @@ once. A node never needs the database to run.
   node is given several servers and reads from any that answers, so a replica will do. The
   tool that writes needs the primary. Replication and failover are those of Postgres and of
   whatever supervises it, which no document chooses, so this milestone does not set them up.
-  Assignments are numbered. A node ignores one that is older than what it has, because a replica
-  may lag, and the status says so.
+  Assignments are numbered. A node remembers the latest that it has heard of for each site, also
+  over a restart. It goes by those and not by an older one, because a replica may lag, and the
+  status says so.
 - A4. `assignment` in the database says for each site which version it is to run, and which one it
   ran before. That is all that staging, activating and reverting change. Version 0 is the
   `road.conf` of each node, which it runs if nothing was assigned.
@@ -39,25 +40,32 @@ once. A node never needs the database to run.
   undoes the last of these steps at any time, and both sites then have the same version again.
   It goes back one step only: nobody can tell whether an older version would still work. The tool
   asks the nodes who has control. If they do not answer, it refuses to stage or finish, and there
-  is no way around that. `revert` never asks.
+  is no way around that. `revert` never asks. `stage` also gives a site the version again that
+  both sites have, for a node that has refused it (A7).
 - A6. A node reads its assignment every 2 s and checks a new version completely before it uses any
   of it. It keeps the text on its own disk and starts from there, so the database can be away.
 - A7. A node goes back to its last known good version by itself, if it stopped twice while it was
   trying a new one, or refused it. It does not try that version again until somebody assigns it
   anew. A version is good once the node has run with it for 60 s *(config)*. Only the node's own
   running counts: whether the traffic is better is for people to judge. A stop in good order does
-  not count, nor does one before the node has read the version.
+  not count, nor does one before the node has read the version, or for a reason that the program
+  can tell apart: a broken configuration, event log or key for etcd.
 - A8. A sign that an operator or a plan has set must stay reachable until it is released, even if
-  a new version does not have it. So a node knows the routes of the version it runs and those of
-  the other site's version, whose plans it may inherit. When a sign is in neither any more, the
+  a new version does not have it. So a node knows the routes of every version that some node may
+  run: its own, that of the other site, and the latest assigned to either site, even if it waits
+  with that (A9) or has refused it. When a sign is in none of them any more, the
   node keeps the way to it, also over a restart, until it has evidence that nobody holds it: every
   node runs what it was assigned, the event log is up to date and does not name the sign, and its
   field processor has reported that nothing is set. No version waits for that. The status lists
-  these signs. A cabinet that is gone for good stays on that list, which does no harm.
+  these signs. A cabinet that is gone for good stays on that list, which does no harm. An
+  operator can release such a sign but not set it again, because other nodes may have forgotten
+  the way.
 - A8a. For the same reason a device may not be on one field processor in one version and on
-  another in the next. The tool and the nodes refuse that. It has to leave the road with one
-  version and come back with a later one. The old way then counts until the sign is free, or until
-  its old field processor has been silent for 60 s.
+  another in the next. The tool refuses that. It has to leave the road with one version and come
+  back with a later one. The old way then counts until the sign is free, or until its old field
+  processor has been silent for 60 s and neither an operator nor a plan wants the sign to show
+  anything. A node does not refuse a move, because one that was away may have missed the version
+  between: for it the later version counts, and the old way is kept like any other.
 - A9. A version that only its own site is to run goes live by a handover, whose gate asks for
   evidence (ADR 0011). So a node does not take it if its site is in control, for instance because
   the other site has failed, or if it does not know who is. Everything else a node in control
@@ -107,7 +115,7 @@ once. A node never needs the database to run.
   (A8).
   Test: `sim tests/configuration.rs`, `sim random_runs_keep_every_invariant`, `gateway
   inv_18_the_way_to_a_sign_is_kept`, `noded
-  inv_18_signs_can_be_reached_after_they_are_gone`.
+  inv_18_signs_can_be_reached_after_they_are_gone`, `core course::tests`.
 - [x] AC6 (INV-30): the gate opens after a change on one corridor, and stays shut for a mismatch on
   any corridor that is the same.
   Test: `core inv_30_a_corridor_that_has_changed_asks_for_new_evidence`, `sim
@@ -129,11 +137,17 @@ once. A node never needs the database to run.
 
 ## Handoff
 
-- **Done:** all of the plan, and what a review by a fresh agent found.
+- **Done:** all of the plan, and what two reviews by fresh agents found. Core and simulator now
+  share the rules for which version a node runs and knows (`crates/core/src/course.rs`). In the
+  simulator each node reads the database or a replica of it that lags behind.
 - **Next:** milestone M12, spec 012.
 - **Failing:** nothing known.
 - **Blocked:** nothing.
 - Not covered: a node that cannot read the database does not hear of a sign that is only in a
   newer version of the other site, and could not release it after a takeover. The status of the
   node shows the older version, and M14 should ask for it before a handover.
+- Not covered: a node that was away while a version came and went does not know a sign that only
+  that version had. If somebody still holds it, the nodes that ran the version can release it.
+- Not simulated: signs that move to another cabinet, and versions that a node refuses. The tests of
+  `caudalis-noded` cover both.
 - Not covered: a node with a new disk does not know the signs that the others keep the way to.

@@ -138,7 +138,7 @@ fn random_step(world: &mut World) {
                 }
             }
         }
-        95 => random_road(world),
+        94..=95 => random_road(world),
         96..=99 => random_traffic(world),
         what => {
             let devices = world.devices();
@@ -184,6 +184,14 @@ fn random_road(world: &mut World) {
     let version = world.rng.between(1, 4);
     let road = road_version(world.first_road(), version);
     world.assign_road(site, road);
+    // Some nodes hear of it late, or lose the connection and find a server that lags behind.
+    if world.rng.chance(300) {
+        world.stop_replication();
+    }
+    for (node, _) in crate::world::NODES {
+        let replica = world.rng.chance(200);
+        world.read_replica(&node.into(), replica);
+    }
 }
 
 /// A version of the road that differs from the first in what no speed limit depends on.

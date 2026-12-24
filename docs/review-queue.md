@@ -185,5 +185,7 @@ value it takes one from the configuration.
   moves to another field processor only by way of a version without it), A9 (a staged version does
   not go live because the other site failed), A10 (what the gate asks of a corridor that has
   changed).
-- **Read first:** `deploy/README.md` under Versions of the road, then `crates/noded/src/versions.rs`
-  and `crates/db/src/assignment.rs`.
+- **Reviews found and fixed:** two rounds. Mostly signs that a node could no longer release after it
+  was away, waited with a version, or read a server of the database that lagged behind.
+- **Read first:** `deploy/README.md` under Versions of the road, then `crates/core/src/course.rs`,
+  `crates/noded/src/versions.rs` and `crates/db/src/assignment.rs`.

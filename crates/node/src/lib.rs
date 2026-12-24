@@ -12,6 +12,6 @@ mod plugin_lease;
 
 pub use host::{
     Core, NodeAddress, NodeConfig, NodeEvent, NodeHandle, Runner, StartError, Stopped, bus_users,
-    start,
+    check, start,
 };
 pub use log_file::LogFile;

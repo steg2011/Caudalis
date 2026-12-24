@@ -1,42 +1,23 @@
 //! The versions of the road on this node's own disk (spec 011, A6 and A7).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::{fs, io};
 
 use caudalis_control::RoadModel;
+use caudalis_core::{Course, Setting, Source};
 use caudalis_gateway::{Routes, to_keep};
 use caudalis_host::{BadSettings, Line, read_settings, write_atomically};
 use caudalis_proto::DeviceId;
 
-use crate::{moved, read_road};
+use crate::read_road;
 
 /// How often the program may stop while it tries something new.
 const CHANCES: u32 = 2;
 
-/// A version, and the assignment that brought it. Version 0 is the file of the installation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Source {
-    /// Which assignment.
-    pub serial: u64,
-    /// Which version.
-    pub version: u64,
-}
-
-impl Source {
-    fn is_file(self) -> bool {
-        self.version == 0
-    }
-}
-
-/// What a node runs with: the version of its own site for everything, and that of the other site
-/// to know the way to its signs (A8).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Setting {
-    /// The version of this site.
-    pub ours: Source,
-    /// The version of the other site.
-    pub other: Source,
+fn is_file(source: Source) -> bool {
+    source.version == 0
 }
 
 /// Why a node does not run a version.
@@ -51,7 +32,7 @@ pub struct Refusal {
 /// What a node remembers of versions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct State {
-    now: Setting,
+    course: Course,
     /// The last one that worked.
     good: Setting,
     /// How often the program has started with `now`, unless that is good.
@@ -65,16 +46,16 @@ struct State {
 impl State {
     /// The program starts.
     fn start(&mut self) {
-        if self.now == self.good {
+        if self.course.now == self.good {
             // Nothing is on trial.
             return;
         }
         if self.starts >= CHANCES {
             // If both are new, then it is ours that did not work, until that turns out wrong.
-            let bad = if self.now.ours == self.good.ours {
-                self.now.other
+            let bad = if self.course.now.ours == self.good.ours {
+                self.course.now.other
             } else {
-                self.now.ours
+                self.course.now.ours
             };
             self.refuse(bad, "the program stopped twice while it tried this version");
         }
@@ -88,29 +69,12 @@ impl State {
             problem: problem.to_string(),
         };
         self.refused.insert(bad.serial, refusal);
-        let (now, good) = (&mut self.now, self.good);
+        let (now, good) = (&mut self.course.now, self.good);
         for (now, good) in [(&mut now.ours, good.ours), (&mut now.other, good.other)] {
             if *now == bad {
                 *now = good;
                 self.starts = 0;
             }
-        }
-    }
-
-    /// What to run if the sites are to run these. A site keeps what it has if its assignment did
-    /// not work, and if it is an older one: some server of the database lags behind (A3).
-    fn wanted(&self, ours: Source, other: Source) -> Setting {
-        let or = |wanted: Source, now: Source| {
-            let works = !self.refused.contains_key(&wanted.serial);
-            if works && wanted.serial > now.serial {
-                wanted
-            } else {
-                now
-            }
-        };
-        Setting {
-            ours: or(ours, self.now.ours),
-            other: or(other, self.now.other),
         }
     }
 
@@ -121,13 +85,16 @@ impl State {
             format!("{} {} {serial} {version}", ours.serial, ours.version)
         };
         let mut text = format!(
-            "now {}\ngood {}\nstarts {}\n",
-            setting(&self.now),
+            "now {}\nknown {}\ngood {}\nstarts {}\n",
+            setting(&self.course.now),
+            setting(&self.course.known),
             setting(&self.good),
             self.starts
         );
         for (serial, Refusal { version, problem }) in &self.refused {
-            let problem = problem.replace(['"', '\n', '\r'], "'");
+            let problem = problem
+                .replace(['"', '\\'], "'")
+                .replace(char::is_control, " ");
             text += &format!("refused {serial} {version} \"{problem}\"\n");
         }
         for (sign, field) in &self.kept {
@@ -154,7 +121,8 @@ impl State {
         };
         for line in read_settings(text)? {
             match line.key() {
-                "now" => state.now = setting(&line)?,
+                "now" => state.course.now = setting(&line)?,
+                "known" => state.course.known = setting(&line)?,
                 "good" => state.good = setting(&line)?,
                 "starts" => state.starts = line.only()?,
                 "refused" => {
@@ -205,7 +173,7 @@ impl std::fmt::Display for Unusable {
 impl std::error::Error for Unusable {}
 
 /// The versions on disk.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Versions {
     /// Without one, the file of the installation is all there is.
     dir: Option<PathBuf>,
@@ -246,7 +214,7 @@ impl Versions {
         let (mut versions, mut loaded) = Self::look(dir, file)?;
         let before = versions.state.clone();
         versions.state.start();
-        if versions.state.now != before.now {
+        if versions.state.course.now != before.course.now {
             let good = versions.load_or_go_back()?;
             // It may have been in control with the bad one, and set signs that only that has.
             let kept = versions.to_keep(&loaded, &good);
@@ -264,7 +232,7 @@ impl Versions {
     fn load_or_go_back(&mut self) -> Result<Loaded, Unusable> {
         let file = Source::default();
         loop {
-            let error = match self.load(&self.state.now) {
+            let error = match self.load(&self.state.course) {
                 Ok(loaded) => return Ok(loaded),
                 Err(error) if error.source == file => return Err(error),
                 Err(error) => error,
@@ -281,30 +249,35 @@ impl Versions {
         }
     }
 
-    /// Reads and checks both versions of a setting.
-    pub fn load(&self, setting: &Setting) -> Result<Loaded, Unusable> {
-        let Setting { ours, other } = *setting;
-        let (road, mut routes) = self.read(ours)?;
-        let (others, others_routes) = match self.read(other) {
-            // Then this node may lack the way to a sign of the other site. That is no reason to
-            // stop.
-            Err(error) if other.is_file() && !ours.is_file() => {
-                tracing::error!(%error, "the file of the installation cannot be used");
-                Default::default()
+    /// Reads and checks the versions of a course.
+    pub fn load(&self, course: &Course) -> Result<Loaded, Unusable> {
+        let Setting { ours, other } = course.now;
+        let mut loaded = Loaded::default();
+        // From the oldest to the latest, which count more where they differ.
+        for source in course.sources() {
+            let read = if source == ours || source == other {
+                self.read(source)
+            } else {
+                // It may even be one that stops the program.
+                let read = catch_unwind(AssertUnwindSafe(|| self.read(source)));
+                read.unwrap_or_else(|_| Err(self.unusable(source, "it cannot be read".into())))
+            };
+            let (road, routes) = match read {
+                Ok(read) => read,
+                // Then this node may lack the way to a sign of others. That is no reason to stop.
+                Err(error) if source != ours && (source != other || is_file(other)) => {
+                    tracing::warn!(%error, "the signs of a version are not known");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            loaded.routes.extend(routes);
+            loaded.signs.extend(road.signs().cloned());
+            if source == ours {
+                loaded.road = road;
             }
-            read => read?,
-        };
-        if let Some(problem) = moved(&routes, &others_routes) {
-            let source = ours.max(other);
-            return Err(self.unusable(source, problem));
         }
-        routes.extend(others_routes);
-        let signs = road.signs().chain(others.signs()).cloned().collect();
-        Ok(Loaded {
-            road,
-            routes,
-            signs,
-        })
+        Ok(loaded)
     }
 
     fn unusable(&self, source: Source, problem: String) -> Unusable {
@@ -347,7 +320,7 @@ impl Versions {
         let text = fs::read_to_string(self.path(source));
         let text = text.map_err(|error| unusable(error.to_string()))?;
         let (mut road, routes) = read_road(&text).map_err(|error| unusable(error.to_string()))?;
-        if !source.is_file() {
+        if !is_file(source) {
             // The number is the database's, whatever stands in the text.
             road.version = source.version;
         }
@@ -358,12 +331,13 @@ impl Versions {
         // The serial number is enough, unless the database was made anew.
         let Source { serial, version } = source;
         match &self.dir {
-            Some(dir) if !source.is_file() => dir.join(format!("{serial}-{version}.conf")),
+            Some(dir) if !is_file(source) => dir.join(format!("{serial}-{version}.conf")),
             _ => self.file.clone(),
         }
     }
 
-    fn save(&self) -> io::Result<()> {
+    /// Saves what it runs and why.
+    pub fn save(&self) -> io::Result<()> {
         match &self.dir {
             Some(dir) => write_atomically(&dir.join("state"), self.state.write().as_bytes()),
             None => Ok(()),
@@ -372,24 +346,17 @@ impl Versions {
 
     /// What the node runs with.
     pub fn now(&self) -> Setting {
-        self.state.now
+        self.state.course.now
     }
 
     /// It has worked for long enough.
     pub fn settled(&self) -> bool {
-        self.state.now == self.state.good
+        self.state.course.now == self.state.good
     }
 
-    /// What to run if the database says so.
-    pub fn wanted(&self, ours: Source, other: Source) -> Setting {
-        self.state.wanted(ours, other)
-    }
-
-    /// Whether the node has seen a later assignment than the database has.
-    pub fn is_behind(&self, ours: Source, other: Source) -> bool {
-        let Setting { ours: a, other: b } = self.state.now;
-        let old = |told: Source, now: Source| told != now && told.serial <= now.serial;
-        old(ours, a) || old(other, b)
+    /// What it runs, and what it has heard of.
+    pub fn course(&self) -> Course {
+        self.state.course
     }
 
     /// Whether the text of an assignment is there.
@@ -402,12 +369,15 @@ impl Versions {
         write_atomically(&self.path(source), text.as_bytes())
     }
 
-    /// The node is about to run with this instead of `before`. If the program stops too often, it
-    /// goes back.
-    pub fn begin(&mut self, setting: Setting, before: &Loaded, loaded: &Loaded) -> io::Result<()> {
+    /// The node is about to go on with this instead of `before`. If it runs another version then,
+    /// and the program stops too often, it goes back.
+    pub fn begin(&mut self, course: Course, before: &Loaded, loaded: &Loaded) -> io::Result<()> {
         let old = self.state.clone();
         self.state.kept = self.to_keep(before, loaded);
-        (self.state.now, self.state.starts) = (setting, 1);
+        self.state.course = course;
+        if course.now != old.course.now {
+            self.state.starts = 1;
+        }
         self.save().inspect_err(|_| self.state = old)
     }
 
@@ -428,21 +398,15 @@ impl Versions {
 
     /// What the node runs with has worked for long enough.
     pub fn is_good(&mut self) -> io::Result<()> {
-        if self.state.good == self.state.now {
+        if self.state.good == self.state.course.now {
             return Ok(());
         }
-        self.state.good = self.state.now;
+        self.state.good = self.state.course.now;
+        let Setting { ours, other } = self.state.course.known;
+        let refused = &mut self.state.refused;
+        refused.retain(|serial, _| [ours.serial, other.serial].contains(serial));
         self.save()?;
         self.clean()
-    }
-
-    /// Forgets the assignments that did not work and are gone, and their texts.
-    /// Those that are later than what the database says are not gone: it lags behind.
-    pub fn forget_all_but(&mut self, assigned: &[Source]) {
-        let serials: BTreeSet<_> = assigned.iter().map(|source| source.serial).collect();
-        let last = serials.last().copied().unwrap_or_default();
-        let still = |serial: &u64| *serial > last || serials.contains(serial);
-        self.state.refused.retain(|serial, _| still(serial));
     }
 
     /// Why this assignment does not run.
@@ -450,16 +414,12 @@ impl Versions {
         self.state.refused.get(&source.serial)
     }
 
-    /// The last assignment that did not work.
-    pub fn last_refusal(&self) -> Option<&Refusal> {
-        self.state.refused.values().next_back()
-    }
-
     /// Deletes texts that nothing needs.
     fn clean(&self) -> io::Result<()> {
         let Some(dir) = &self.dir else { return Ok(()) };
-        let Setting { ours, other } = self.state.good;
-        let keep: BTreeSet<PathBuf> = [ours, other].map(|s| self.path(s)).into();
+        // The good one is the present one.
+        let sources = self.state.course.sources();
+        let keep: BTreeSet<PathBuf> = sources.into_iter().map(|s| self.path(s)).collect();
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
             if path.extension() == Some("conf".as_ref()) && !keep.contains(&path) {
@@ -474,6 +434,7 @@ impl Versions {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use caudalis_host::random;
+    use proptest::prelude::*;
 
     use super::*;
 
@@ -523,16 +484,28 @@ mod tests {
     }
 
     fn take_texts(versions: &mut Versions, ours: (Source, &str), other: (Source, &str)) -> Loaded {
-        let before = versions.load(&versions.now()).unwrap();
-        let setting = versions.wanted(ours.0, other.0);
+        let before = versions.load(&versions.course()).unwrap();
+        let next = next(versions, ours.0, other.0);
         for (source, text) in [ours, other] {
-            if !source.is_file() {
+            if !is_file(source) {
                 versions.keep(source, text).unwrap();
             }
         }
-        let loaded = versions.load(&setting).unwrap();
-        versions.begin(setting, &before, &loaded).unwrap();
+        let loaded = versions.load(&next).unwrap();
+        versions.begin(next, &before, &loaded).unwrap();
         loaded
+    }
+
+    /// What it would run if the database said this.
+    fn next(versions: &Versions, ours: Source, other: Source) -> Course {
+        let mut course = versions.course();
+        course.hear(Setting { ours, other });
+        let refused = |source| versions.refusal(source).is_some();
+        course.next(refused, Ok(())).0
+    }
+
+    fn now(versions: &Versions) -> Setting {
+        versions.course().now
     }
 
     /// The road without one sign.
@@ -548,7 +521,7 @@ mod tests {
         let disk = Disk::new();
         let (mut versions, loaded) = disk.start();
         let first = loaded.road.version;
-        assert_eq!(versions.now(), Setting::default());
+        assert_eq!(now(&versions), Setting::default());
         assert!(versions.settled());
         // The database counts, and not what stands in the text.
         let loaded = take(&mut versions, source(7, 70), source(5, 50));
@@ -559,7 +532,7 @@ mod tests {
         for _ in 0..5 {
             let (versions, loaded) = disk.start();
             assert_eq!(loaded.road.version, 70);
-            assert_eq!(versions.now().other, source(5, 50));
+            assert_eq!(now(&versions).other, source(5, 50));
         }
         let (mut versions, _) = disk.start();
         take(&mut versions, source(9, 90), source(5, 50));
@@ -571,7 +544,7 @@ mod tests {
         // Back to the file of the installation, which has its own number.
         let loaded = take(&mut versions, source(10, 0), source(11, 0));
         assert_eq!(loaded.road.version, first);
-        assert_eq!(disk.start().0.now().ours, source(10, 0));
+        assert_eq!(now(&disk.start().0).ours, source(10, 0));
     }
 
     /// AC4.
@@ -592,24 +565,24 @@ mod tests {
         disk.start();
         let (versions, loaded) = disk.start();
         assert_eq!(loaded.road.version, 11);
-        assert_eq!(versions.last_refusal(), None);
+        assert_eq!(versions.refusal(source(3, 11)), None);
         // Twice.
         let (mut versions, loaded) = disk.start();
         assert_eq!(loaded.road.version, 10);
         assert_eq!(versions.refusal(source(3, 11)).unwrap().version, 11);
         // It is not tried again, until somebody assigns it anew.
-        let again = versions.wanted(source(3, 11), source(2, 10));
-        assert_eq!(again, versions.now());
+        let again = next(&versions, source(3, 11), source(2, 10));
+        assert_eq!(again.now, now(&versions));
         for _ in 0..5 {
             assert_eq!(disk.start().1.road.version, 10);
         }
-        let anew = versions.wanted(source(4, 11), source(2, 10));
-        assert_eq!(anew.ours, source(4, 11));
-        // A server that lags behind does not make it forget.
-        versions.forget_all_but(&[source(1, 10), source(2, 10)]);
-        assert!(versions.last_refusal().is_some());
-        versions.forget_all_but(&[source(4, 11), source(2, 10)]);
-        assert_eq!(versions.last_refusal(), None);
+        let anew = next(&versions, source(4, 11), source(2, 10));
+        assert_eq!(anew.now.ours, source(4, 11));
+        // One that works makes the node forget what was wrong before.
+        take(&mut versions, source(4, 11), source(2, 10));
+        assert!(versions.refusal(source(3, 11)).is_some());
+        versions.is_good().unwrap();
+        assert_eq!(versions.refusal(source(3, 11)), None);
     }
 
     /// It is not known which of two new versions is wrong.
@@ -620,7 +593,7 @@ mod tests {
         take(&mut versions, source(1, 10), source(2, 10));
         versions.is_good().unwrap();
         take(&mut versions, source(3, 11), source(4, 12));
-        let settings: Vec<_> = (0..5).map(|_| disk.start().0.now()).collect();
+        let settings: Vec<_> = (0..5).map(|_| now(&disk.start().0)).collect();
         let (old, new) = (
             (source(1, 10), source(2, 10)),
             (source(3, 11), source(4, 12)),
@@ -638,39 +611,23 @@ mod tests {
         );
     }
 
-    /// A3: a server of the database that lags behind, or one that was made anew.
-    #[test]
-    fn an_older_assignment_is_no_news() {
-        let disk = Disk::new();
-        let (mut versions, _) = disk.start();
-        take(&mut versions, source(5, 10), source(6, 10));
-        let now = versions.now();
-        for (ours, other) in [
-            (source(3, 9), source(4, 9)),
-            (source(0, 0), source(0, 0)),
-            (source(5, 9), source(6, 10)),
-        ] {
-            assert_eq!(versions.wanted(ours, other), now);
-            assert!(versions.is_behind(ours, other));
-        }
-        assert!(!versions.is_behind(now.ours, now.other));
-        assert!(!versions.is_behind(source(7, 9), now.other));
-        assert_eq!(versions.wanted(source(7, 9), now.other).ours, source(7, 9));
-    }
-
     /// AC1.
     #[test]
     fn a_text_that_cannot_be_read_is_refused() {
         let disk = Disk::new();
         let (mut versions, loaded) = disk.start();
-        let setting = versions.wanted(source(1, 10), source(0, 0));
-        assert!(!versions.has(setting.ours));
-        versions.keep(setting.ours, "version 1\ncorridor").unwrap();
-        let error = versions.load(&setting).unwrap_err();
-        assert_eq!(error.source, setting.ours);
+        let course = next(&versions, source(1, 10), source(0, 0));
+        assert!(!versions.has(course.now.ours));
+        versions
+            .keep(course.now.ours, "version 1\ncorridor")
+            .unwrap();
+        let error = versions.load(&course).unwrap_err();
+        assert_eq!(error.source, course.now.ours);
         versions.refuse(error.source, error).unwrap();
-        let wanted = versions.wanted(source(1, 10), source(0, 0));
-        assert_eq!(wanted, versions.now());
+        let without = next(&versions, source(1, 10), source(0, 0));
+        assert_eq!(without.now, now(&versions));
+        // Its signs would be good to know, but nothing depends on that.
+        assert_eq!(versions.load(&without).unwrap(), loaded);
         let refusal = versions.refusal(source(1, 10)).unwrap().clone();
         assert!(refusal.problem.contains("line 2"), "{refusal:?}");
         // It is still known after a restart, and so is the road.
@@ -688,7 +645,7 @@ mod tests {
         fs::write(disk.0.join("1-10.conf"), "corridor").unwrap();
         let (versions, loaded) = disk.start();
         assert_eq!(loaded.road.version, first.road.version);
-        assert!(versions.last_refusal().is_some());
+        assert!(versions.refusal(source(1, 10)).is_some());
         fs::write(disk.0.join("state"), "now 1 2").unwrap();
         assert_eq!(disk.start().1.road, first.road.clone());
         // The one that was good is damaged as well.
@@ -699,7 +656,7 @@ mod tests {
         fs::remove_file(disk.0.join("2-10.conf")).unwrap();
         let (mut versions, loaded) = disk.start();
         assert_eq!(
-            (versions.now(), &loaded.road),
+            (now(&versions), &loaded.road),
             (Setting::default(), &first.road)
         );
         // The file is damaged. Nothing depends on it but the way to the other site's signs.
@@ -748,42 +705,42 @@ mod tests {
         let (mut versions, loaded) = disk.start();
         assert!(!route(&versions, &loaded));
         versions.is_good().unwrap();
-        // A version that has it stops the program, which may have set it before.
+        // A version that has it stops the program, which may have set it before. So may a
+        // neighbour that runs it.
         take_texts(&mut versions, (source(4, 12), FILE), (source(2, 10), &less));
         assert!(versions.kept().is_empty());
         disk.start();
-        let (versions, loaded) = disk.start();
+        let (mut versions, loaded) = disk.start();
         assert_eq!(loaded.road.version, 11);
-        assert!(route(&versions, &loaded));
-        assert_eq!(versions.kept().len(), 1);
+        assert!(route(&versions, &loaded) && versions.kept().is_empty());
+        let loaded = take_texts(
+            &mut versions,
+            (source(5, 11), &less),
+            (source(2, 10), &less),
+        );
+        assert!(route(&versions, &loaded) && versions.kept().len() == 1);
         assert!(first.signs.contains(&sign));
     }
 
-    /// Neither site could release what the other has set.
-    #[test]
-    fn a_sign_does_not_move_from_one_version_to_the_next() {
-        let disk = Disk::new();
-        let (mut versions, _) = disk.start();
+    /// The road with the third speed sign on the other field processor.
+    fn with_sign_moved() -> String {
         let less = without("speed3");
         let line = less
             .lines()
             .find(|line| line.starts_with("field-processor"));
         let line = line.unwrap();
         let moved = less.replace(line, &format!("{line} speed3"));
-        let moved = moved.replace("gantry north 1500", "gantry north 1500 speed speed3");
-        let now = versions.now();
-        versions.keep(source(1, 10), &moved).unwrap();
-        let load = |versions: &Versions, ours, other| {
-            versions
-                .load(&Setting { ours, other })
-                .map_err(|error| error.source)
-        };
-        assert_eq!(
-            load(&versions, source(1, 10), now.other),
-            Err(source(1, 10))
-        );
-        assert_eq!(load(&versions, now.ours, source(1, 10)), Err(source(1, 10)));
-        // With a version between them it does. Until the sign is free, the old way counts.
+        moved.replace("gantry north 1500", "gantry north 1500 speed speed3")
+    }
+
+    /// A8a.
+    #[test]
+    fn a_sign_that_moves_is_first_released_where_it_was() {
+        let disk = Disk::new();
+        let (mut versions, first) = disk.start();
+        let sign = DeviceId::new("speed3");
+        let old = first.routes[&sign].clone();
+        let (less, moved) = (without("speed3"), with_sign_moved());
         take_texts(
             &mut versions,
             (source(2, 11), &less),
@@ -794,10 +751,68 @@ mod tests {
             (source(4, 10), &moved),
             (source(5, 10), &moved),
         );
-        let old = versions.kept()[&DeviceId::new("speed3")].clone();
-        assert_ne!(loaded.routes["speed3"], old);
-        assert_eq!(versions.routes(&loaded)["speed3"], old);
-        versions.let_go(&["speed3".into()].into()).unwrap();
-        assert_ne!(versions.routes(&loaded)["speed3"], old);
+        assert_eq!(versions.kept()[&sign], old);
+        assert_ne!(loaded.routes[&sign], old);
+        assert_eq!(versions.routes(&loaded)[&sign], old);
+        versions.let_go(&[sign.clone()].into()).unwrap();
+        assert_ne!(versions.routes(&loaded)[&sign], old);
+    }
+
+    /// A node that was away for several versions, and may not take the last one yet, has the
+    /// sign in one place on its own road and in another on that of the other site.
+    #[test]
+    fn a_node_that_was_away_is_not_left_behind() {
+        let disk = Disk::new();
+        let (mut versions, first) = disk.start();
+        let sign = DeviceId::new("speed3");
+        let moved = with_sign_moved();
+        for (source, text) in [(source(8, 4), &*moved), (source(6, 3), &*moved)] {
+            versions.keep(source, text).unwrap();
+        }
+        let mut course = versions.course();
+        course.hear(Setting {
+            ours: source(8, 4),
+            other: source(6, 3),
+        });
+        let (held, waits) = course.next(|_| false, Err(caudalis_core::Staged::Unknown));
+        assert!(waits.is_some());
+        let loaded = versions.load(&held).unwrap();
+        assert_eq!(loaded.road, first.road);
+        assert_ne!(loaded.routes[&sign], first.routes[&sign]);
+        versions.begin(held, &first, &loaded).unwrap();
+        assert_eq!(versions.routes(&loaded)[&sign], first.routes[&sign]);
+        let (free, _) = held.next(|_| false, Ok(()));
+        let after = versions.load(&free).unwrap();
+        versions.begin(free, &loaded, &after).unwrap();
+        assert_eq!((now(&versions).ours, after.road.version), (source(8, 4), 4));
+        assert_eq!(disk.start().0.course(), free);
+    }
+
+    proptest! {
+        /// Damage would cost all that a node knows of its signs.
+        #[test]
+        fn any_state_can_be_read_again(
+            numbers in prop::array::uniform13(any::<u64>()),
+            starts: u32,
+            problem in "\\PC*|.*",
+            kept in prop::collection::btree_map("[a-z0-9_-]{1,9}", "[a-z0-9_-]{1,9}", 0..4),
+        ) {
+            let [a, b, c, d, e, f, g, h, i, j, k, l, serial] = numbers;
+            let setting = |a, b, c, d| Setting { ours: source(a, b), other: source(c, d) };
+            let refusal = Refusal { version: a, problem: problem.clone() };
+            let kept = kept.iter().map(|(sign, field)| (sign.as_str().into(), field.as_str().into()));
+            let mut state = State {
+                course: Course { now: setting(a, b, c, d), known: setting(e, f, g, h) },
+                good: setting(i, j, k, l),
+                starts,
+                refused: [(serial, refusal)].into(),
+                kept: kept.collect(),
+            };
+            let read = State::read(&state.write()).unwrap();
+            // The text is for people.
+            state.refused.clone_from(&read.refused);
+            prop_assert_eq!(read.refused[&serial].version, a);
+            prop_assert_eq!(read, state);
+        }
     }
 }
