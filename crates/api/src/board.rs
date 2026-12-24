@@ -7,6 +7,7 @@ use caudalis_proto::api::{
     View, WatchMessage, watch_message::Message,
 };
 use caudalis_proto::{Now, PlanId, Uptime};
+use prost::Name;
 use tokio::sync::broadcast;
 use tracing::error;
 
@@ -174,6 +175,9 @@ fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
             Vec::new(),
             "this node cannot save events".to_owned(),
         ),
+        CoreAlarm::OverrideRefused { device, reason } => {
+            ("override_refused", "", one(device), reason.clone())
+        }
         CoreAlarm::OverrideDiffers { device } => (
             "override_differs",
             "",
@@ -207,8 +211,8 @@ pub(crate) struct Board {
     raised: u64,
     /// What watchers get. Replaced to be rid of them all.
     updates: broadcast::Sender<Utf8Bytes>,
-    /// The snapshot, until something changes.
-    snapshot: Option<Utf8Bytes>,
+    /// The view as JSON, until something changes.
+    view: Option<Utf8Bytes>,
 }
 
 impl Board {
@@ -221,7 +225,7 @@ impl Board {
             alarms: VecDeque::new(),
             raised: 0,
             updates: broadcast::channel(BEHIND).0,
-            snapshot: None,
+            view: None,
         }
     }
 
@@ -229,7 +233,7 @@ impl Board {
         &self.status
     }
 
-    pub fn view(&self) -> View {
+    fn view(&self) -> View {
         View {
             status: Some(self.status.clone()),
             devices: self.devices.values().cloned().collect(),
@@ -241,15 +245,18 @@ impl Board {
 
     /// A first message, and what follows it.
     pub fn watch(&mut self) -> (Utf8Bytes, broadcast::Receiver<Utf8Bytes>) {
-        let snapshot = match &self.snapshot {
-            Some(snapshot) => snapshot.clone(),
-            None => {
-                let snapshot = encode(Message::Snapshot(self.view()));
-                self.snapshot = Some(snapshot.clone());
-                snapshot
-            }
-        };
+        let view = self.view_json();
+        // A `WatchMessage` with the view in it.
+        let snapshot = format!("{{\"snapshot\":{view}}}").into();
         (snapshot, self.updates.subscribe())
+    }
+
+    /// The view as JSON. Made once for all who ask before something changes.
+    pub fn view_json(&mut self) -> Utf8Bytes {
+        let view = self.view.take();
+        let view = view.unwrap_or_else(|| encode(&self.view()));
+        self.view = Some(view.clone());
+        view
     }
 
     /// Takes what the core knows now, and the alarms since the last time.
@@ -287,10 +294,12 @@ impl Board {
             }
         }
         if update != Update::default() {
-            self.snapshot = None;
+            self.view = None;
             if self.updates.receiver_count() > 0 {
                 // Nobody may be left by now.
-                let _ = self.updates.send(encode(Message::Update(update)));
+                let _ = self.updates.send(encode(&WatchMessage {
+                    message: Some(Message::Update(update)),
+                }));
             }
         }
         if !self.status.ready {
@@ -303,7 +312,7 @@ impl Board {
         self.status.ready = false;
         self.status.in_control = false;
         self.status.epoch = 0;
-        self.snapshot = None;
+        self.view = None;
         self.dismiss();
     }
 
@@ -313,11 +322,8 @@ impl Board {
     }
 }
 
-fn encode(message: Message) -> Utf8Bytes {
-    let message = WatchMessage {
-        message: Some(message),
-    };
-    match to_json(&message) {
+fn encode(message: &impl Name) -> Utf8Bytes {
+    match to_json(message) {
         Ok(json) => json.into(),
         Err(error) => {
             // It is made from our own schema.

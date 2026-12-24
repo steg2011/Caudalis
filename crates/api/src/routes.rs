@@ -6,7 +6,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ws::{CloseFrame, Message as Frame, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{FromRequest, FromRequestParts, Path, Request, State};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -18,7 +18,6 @@ use caudalis_core::{
 };
 use caudalis_host::random;
 use caudalis_proto::field::OutputValue;
-use caudalis_proto::field::output_value::Value;
 use caudalis_proto::{DeviceId, IncidentId, Now, PlanId, api, log};
 use prost::{Message, Name};
 use tokio::sync::broadcast::error::RecvError;
@@ -26,12 +25,16 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{info, warn};
 
 use crate::server::{App, Site};
+use crate::visitors::Visitor;
 use crate::{Operator, Role, from_json, to_json};
 
 /// The largest request body.
 const LARGEST: usize = 16 * 1024;
 /// How long a request may take, from its head to the answer.
 const ANSWER: Duration = Duration::from_secs(5);
+/// How long a request to the core may wait there. After that it is not carried out any more: its
+/// sender has given up, or soon will, and may do something else.
+const LATE: Duration = Duration::from_secs(2);
 /// How many may watch at once.
 const WATCHERS: usize = 256;
 /// How often to see whether a watcher is still there, and when to give it up.
@@ -164,8 +167,16 @@ async fn guard<S: Site>(
         .map(|(_, token)| token.trim());
     let Some(operator) = token.and_then(|token| shared.app.operators.find(token)) else {
         let message = "a valid bearer token is needed";
-        return Failure::new(StatusCode::UNAUTHORIZED, "unauthenticated", message).into_response();
+        let failure = Failure::new(StatusCode::UNAUTHORIZED, "unauthenticated", message);
+        // Whoever it is has to come again.
+        return ([(CONNECTION, "close")], failure).into_response();
     };
+    let visitor = request.extensions().get::<Arc<Visitor>>();
+    if visitor.is_none_or(|visitor| visitor.is_known().is_err()) {
+        let message = "too many are connected";
+        let failure = Failure::new(StatusCode::SERVICE_UNAVAILABLE, "not_ready", message);
+        return ([(CONNECTION, "close")], failure).into_response();
+    }
     request.extensions_mut().insert(operator.clone());
     if request.uri().path() != STATUS && !shared.app.board().status().ready {
         let message = "this node is not ready to serve operators";
@@ -227,6 +238,11 @@ impl Failure {
     fn timeout() -> Self {
         let message = "no answer in time: it may still be carried out";
         Self::new(StatusCode::GATEWAY_TIMEOUT, "timeout", message)
+    }
+
+    fn late() -> Self {
+        let message = "the node was busy for too long: nothing was done";
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "not_ready", message)
     }
 
     fn not_in_control<L: LogStore>(core: &SiteCore<L>) -> Self {
@@ -308,7 +324,11 @@ async fn act<S: Site, T: Send + 'static>(
     + 'static,
 ) -> Result<T, Failure> {
     let name = operator.name.clone();
+    let since = tokio::time::Instant::now();
     let asked = shared.app.site.act(move |core, now| {
+        if since.elapsed() >= LATE {
+            return (Err(Failure::late()), Vec::new());
+        }
         let done = core.on_behalf_of(&name, |core| {
             if core.in_control(now.uptime).is_none() {
                 return Err(Failure::not_in_control(core));
@@ -336,9 +356,9 @@ async fn status<S: Site>(State(shared): State<Shared<S>>) -> Json<api::NodeStatu
     Json(shared.app.board().status().clone())
 }
 
-async fn view<S: Site>(State(shared): State<Shared<S>>) -> Json<api::View> {
-    let view = shared.app.board().view();
-    Json(view)
+async fn view<S: Site>(State(shared): State<Shared<S>>) -> Response {
+    let view = shared.app.board().view_json();
+    ([(CONTENT_TYPE, JSON)], bytes::Bytes::from(view)).into_response()
 }
 
 async fn report_incident<S: Site>(
@@ -519,11 +539,7 @@ async fn set_override<S: Site>(
     Path(device): Path<String>,
     Asked(operator, asked): Asked<api::SetOverride>,
 ) -> Answer<api::CommandSent> {
-    let value = asked.value.filter(|value| match &value.value {
-        Some(Value::Lane(lane)) => *lane != 0,
-        Some(_) => true,
-        None => false,
-    });
+    let value = asked.value.filter(|value| value.value.is_some());
     let value = value.ok_or_else(|| Failure::invalid("what should the sign show?"))?;
     command(&shared, &operator, device, Some(value)).await
 }
@@ -546,6 +562,11 @@ async fn command<S: Site>(
     let sent = act(shared, operator, move |core, now| {
         if !core.knows(&device) {
             return Err(Failure::not_found("no such device"));
+        }
+        if let Some(value) = &value
+            && !core.road().can_show(&device, value)
+        {
+            return Err(Failure::invalid("this sign cannot show that"));
         }
         let sent = core.command(now, &device, value);
         let sent = sent.map_err(|NotInControl| Failure::not_in_control(core))?;
@@ -619,7 +640,7 @@ async fn watch<S: Site>(
         let message = "too many are watching";
         Failure::new(StatusCode::SERVICE_UNAVAILABLE, "not_ready", message)
     })?;
-    let upgrade = upgrade.max_message_size(LARGEST);
+    let upgrade = upgrade.max_message_size(LARGEST).max_frame_size(LARGEST);
     Ok(upgrade.on_upgrade(move |socket| follow(shared, socket, place)))
 }
 

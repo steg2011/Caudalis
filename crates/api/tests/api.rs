@@ -3,13 +3,17 @@
 
 mod common;
 
+use std::time::Duration;
+
 use caudalis_api::{ClientError, Role, from_json, route_list, to_json};
 use caudalis_core::Alarm;
 use caudalis_lease::{LeaseId, StoreOutcome, StoreReply, StoreRequest};
+use caudalis_proto::EventId;
 use caudalis_proto::api::{
     CommandProgress, CommandSent, CommandState, Confirm, Confirmed, Done, HandOver, NodeStatus,
     Plan, PlanProgress, Proposal, ReportIncident, SetOverride, View, watch_message::Message,
 };
+use caudalis_proto::field::AckResult;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::{Event, IncidentKind};
@@ -49,23 +53,21 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
     raw(server, &request).await
 }
 
-/// Every route that there is, with the role that it needs.
-fn routes() -> Vec<(String, String, Role)> {
-    let filled = [
-        ("{device}", "s1"),
-        ("{epoch}/{sequence}", "1/1"),
-        ("{proposal}", "p1"),
-        ("{incident}", "i1"),
-        ("{plan}", "1-1"),
-    ];
-    let routes = route_list().into_iter().map(|(method, path, role)| {
-        let fill = |path: String, (name, value): &(&str, &str)| path.replace(name, value);
-        let path = filled.iter().fold(path.to_owned(), fill);
-        assert!(!path.contains('{'), "{path}");
-        (method.to_string(), path, role)
-    });
-    routes.collect()
-}
+/// Every route that there is, with the role that it needs. Written out here, so that a mistake
+/// in the list of the server is found.
+const ROUTES: [(&str, &str, Role); 11] = [
+    ("GET", "/v1/status", Role::Viewer),
+    ("GET", "/v1/view", Role::Viewer),
+    ("GET", "/v1/watch", Role::Viewer),
+    ("GET", "/v1/devices/s1/commands/1/1", Role::Viewer),
+    ("POST", "/v1/incidents", Role::Operator),
+    ("DELETE", "/v1/incidents/i1", Role::Operator),
+    ("POST", "/v1/proposals/p1/confirm", Role::Operator),
+    ("DELETE", "/v1/plans/1-1", Role::Operator),
+    ("PUT", "/v1/devices/s1/override", Role::Operator),
+    ("DELETE", "/v1/devices/s1/override", Role::Operator),
+    ("POST", "/v1/handover", Role::Supervisor),
+];
 
 const ROLES: [(&str, Role); 3] = [
     ("viewer", Role::Viewer),
@@ -79,9 +81,10 @@ async fn nobody_gets_in_without_a_token_or_beyond_a_role() {
     let server = Server::new();
     server.settle().await;
     let others = [("GET", "/"), ("PATCH", "/v1/view"), ("GET", "/v2/%ff")];
-    let others = others.map(|(method, path)| (method.into(), path.into(), Role::Viewer));
-    for (method, path, needed) in routes().into_iter().chain(others) {
-        let (method, path) = (method.as_str(), path.as_str());
+    let others = others.map(|(method, path)| (method, path, Role::Viewer));
+    // A new route has to be added above.
+    assert_eq!(route_list().len(), ROUTES.len());
+    for (method, path, needed) in ROUTES.into_iter().chain(others) {
         for wrong in ["", "Operator", "operator2", "\u{e9}"] {
             let (status, body) = ask(&server, method, path, wrong, "").await;
             assert_eq!(status, 401, "{method} {path} {wrong}");
@@ -240,17 +243,17 @@ async fn a_node_not_in_control_changes_nothing() {
     let status: NodeStatus = kim.get("/v1/status").await.unwrap();
     assert!(status.ready && !status.in_control, "{status:?}");
     assert_eq!(status.site_in_control, "b");
-    for (method, path, role) in routes() {
+    for (method, path, role) in ROUTES {
         if role == Role::Viewer {
             continue;
         }
-        let body = match path.as_str() {
+        let body = match path {
             "/v1/incidents" => to_json(&accident(100, 1)).unwrap(),
             "/v1/devices/s1/override" if method == "PUT" => r#"{"value":{"speedKmh":50}}"#.into(),
             _ => String::new(),
         };
         let path = path.replace("p1", &proposal.proposal_id);
-        let (status, body) = ask(&server, &method, &path, "supervisor", &body).await;
+        let (status, body) = ask(&server, method, &path, "supervisor", &body).await;
         assert_eq!(status, 409, "{method} {path}: {body}");
         let error: caudalis_proto::api::Error = from_json(body.as_bytes()).unwrap();
         assert_eq!(error.code, "not_in_control");
@@ -286,11 +289,11 @@ async fn inv_24_a_node_that_is_not_ready_serves_nobody() {
     assert!(end.to_string().contains("closed"), "{end}");
     let status: NodeStatus = lee.get("/v1/status").await.unwrap();
     assert!(!status.ready && !status.in_control);
-    for (method, path, _) in routes() {
+    for (method, path, _) in ROUTES {
         if path == "/v1/status" {
             continue;
         }
-        let (status, body) = ask(&server, &method, &path, "supervisor", "").await;
+        let (status, body) = ask(&server, method, path, "supervisor", "").await;
         assert_eq!(status, 503, "{method} {path}");
         assert!(body.contains("not_ready"), "{body}");
     }
@@ -303,11 +306,16 @@ async fn inv_24_a_node_that_hangs_serves_nobody() {
     let server = Server::new();
     let lee = server.client("viewer");
     server.settle().await;
+    let watch = lee.watch().await;
     let node = server.node.clone();
     let hangs = std::thread::spawn(move || {
-        node.with(|_| std::thread::sleep(std::time::Duration::from_secs(3)));
+        node.with(|_| std::thread::sleep(Duration::from_secs(3)));
     });
-    tokio::time::sleep(std::time::Duration::from_millis(1_800)).await;
+    // A watcher is not left with what was true before.
+    let mut watch = watch.unwrap();
+    let told = async { while watch.next().await.is_ok() {} };
+    let told = tokio::time::timeout(Duration::from_secs(2), told).await;
+    assert!(told.is_ok(), "the watcher still believes the node");
     let status: NodeStatus = lee.get("/v1/status").await.unwrap();
     assert!(!status.ready && !status.in_control && status.epoch == 0);
     assert_eq!(
@@ -403,6 +411,10 @@ async fn input_that_makes_no_sense_has_no_effect() {
             400,
         ),
         ("PUT", set, r#"{"value":{"speedKmh":-5}}"#, 400),
+        ("PUT", set, r#"{"value":{"speedKmh":4000000000}}"#, 400),
+        // It is a speed sign.
+        ("PUT", set, r#"{"value":{"text":"HELLO"}}"#, 400),
+        ("PUT", set, r#"{"value":{"lane":"LANE_STATE_OPEN"}}"#, 400),
         ("PUT", set, r#"{"value":{"speedKmh":50}} x"#, 400),
         // A typo.
         (
@@ -521,4 +533,150 @@ async fn a_supervisor_can_ask_for_a_handover() {
         .await;
     // There is no node there.
     assert_eq!(refused(answer), (409, "no_successor".into()));
+}
+
+/// AC12: strangers cannot keep operators out, however many come and whatever they do.
+#[tokio::test]
+async fn strangers_do_not_keep_operators_out() {
+    let server = Server::new();
+    server.settle().await;
+    let mut strangers = Vec::new();
+    for number in 0..700 {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        if number % 2 == 0 {
+            // One that does not read the answers either. It may be gone already.
+            let requests = "GET /v1/view HTTP/1.1\r\nhost: x\r\n\r\n".repeat(20);
+            let _ = stream.write_all(requests.as_bytes()).await;
+        }
+        strangers.push(stream);
+    }
+    let kim = server.client("operator");
+    let value = kmh(50);
+    let answer = kim.put("/v1/devices/s1/override", &value);
+    let answer = tokio::time::timeout(Duration::from_secs(1), answer);
+    let _: CommandSent = answer.await.unwrap().unwrap();
+}
+
+fn kmh(kmh: u32) -> SetOverride {
+    SetOverride {
+        value: Some(Value::SpeedKmh(kmh).into()),
+    }
+}
+
+/// AC12: what a node could not do in time it does not do later, when the operator may have done
+/// something else.
+#[tokio::test]
+async fn a_request_that_waited_too_long_is_not_carried_out() {
+    let server = Server::new();
+    server.settle().await;
+    let kim = server.client("operator");
+    let hang = |seconds| {
+        let node = server.node.clone();
+        std::thread::spawn(move || node.with(move |_| std::thread::sleep(seconds)))
+    };
+    let hangs = hang(Duration::from_millis(3_000));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let value = kmh(50);
+    let answer = kim.put::<CommandSent>("/v1/devices/s1/override", &value);
+    assert_eq!(refused(answer.await), (503, "not_ready".into()));
+    hangs.join().unwrap();
+    server.settle().await;
+    assert!(server.node.sent().is_empty());
+    // A short wait does no harm.
+    let hangs = hang(Duration::from_millis(500));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let _: CommandSent = kim.put("/v1/devices/s1/override", &kmh(50)).await.unwrap();
+    hangs.join().unwrap();
+}
+
+/// AC2: a refusal of a sign reaches the consoles.
+#[tokio::test]
+async fn inv_14_a_refused_override_is_an_alarm() {
+    let server = Server::new();
+    server.settle().await;
+    let kim = server.client("operator");
+    let _: CommandSent = kim.put("/v1/devices/s1/override", &kmh(50)).await.unwrap();
+    server.node.with(|node| {
+        let ack = node.sent[0]
+            .command
+            .ack(AckResult::ControllerRejected, "no face for 50");
+        node.bench.core.on_ack(&ack);
+    });
+    server.settle().await;
+    let view: View = kim.get("/v1/view").await.unwrap();
+    let [alarm] = &view.alarms[..] else {
+        panic!("{:?}", view.alarms);
+    };
+    assert_eq!(alarm.kind, "override_refused");
+    assert_eq!(alarm.devices, ["s1"]);
+    assert!(alarm.detail.contains("no face for 50"), "{alarm:?}");
+}
+
+/// AC6: a watcher who reads too slowly gets a new snapshot, and nothing wrong in between.
+#[tokio::test]
+async fn a_slow_watcher_catches_up() {
+    let server = Server::new();
+    let lee = server.client("viewer");
+    server.settle().await;
+    let mut watch = lee.watch().await.unwrap();
+    assert!(matches!(watch.next().await, Ok(Message::Snapshot(_))));
+    let (mut last, mut snapshots) = (0, 0);
+    let mut read = async || {
+        let next = tokio::time::timeout(Duration::from_secs(5), watch.next());
+        let alarms = match next.await.unwrap().unwrap() {
+            Message::Update(update) => {
+                // Nothing is left out without a word.
+                if let Some(first) = update.alarms.first() {
+                    assert_eq!(first.number, last + 1);
+                }
+                update.alarms
+            }
+            Message::Snapshot(snapshot) => {
+                snapshots += 1;
+                snapshot.alarms
+            }
+        };
+        last = alarms.last().map_or(last, |alarm| alarm.number);
+        last
+    };
+    // More than the buffers of the connection hold, in more updates than wait for a watcher.
+    // It takes something now and then, or it would be given up.
+    for round in 0..100 {
+        server.node.with(move |node| {
+            for _ in 0..3_000 {
+                let (event, reason) = (EventId::default(), "x".repeat(200));
+                let alarm = Alarm::EventSetAside { event, reason };
+                let _ = node.events.send(caudalis_node::NodeEvent::Alarm(alarm));
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        if round % 6 == 0 {
+            read().await;
+        }
+    }
+    while read().await < 300_000 {}
+    assert!(snapshots > 0, "it was never too slow");
+}
+
+/// Nobody can make the server keep a large message.
+#[tokio::test]
+async fn a_watcher_cannot_send_much() {
+    let server = Server::new();
+    server.settle().await;
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    let request = "GET /v1/watch HTTP/1.1\r\nhost: x\r\nauthorization: Bearer viewer\r\n\
+                   connection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\n\
+                   sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut start = [0; 12];
+    stream.read_exact(&mut start).await.unwrap();
+    assert_eq!(&start, b"HTTP/1.1 101");
+    // The head of a frame of 16 MiB. That is enough to be turned away.
+    let mut head = vec![0x82, 0x80 | 127];
+    head.extend((16_u64 << 20).to_be_bytes());
+    head.extend([0; 4]);
+    stream.write_all(&head).await.unwrap();
+    let mut rest = Vec::new();
+    let end = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut rest));
+    assert!(end.await.is_ok(), "the server waits for the rest of it");
 }

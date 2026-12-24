@@ -53,6 +53,13 @@ Drivers:
   before the next try grows from 1 s to 30 s. The agent asks one refusing controller a second.
   Otherwise dead signs would keep a slow driver busy, and healthy ones would get no answer.
 
+- A14. What became of a command goes to disk within a tick of the agent, about a tenth of a
+  second. If the power fails before that, and the controller refuses the command after the
+  restart, the command is dropped although it was acknowledged. Its repetition is then answered
+  with the refusal, and an alarm names the sign.
+- A15. A command for what a sign shows already is passed on to the sign if that is not healthy,
+  so nothing is acknowledged for a sign that has failed.
+
 Integrations at a site:
 
 - A7. An integration runs on every node and talks only to the bus server of that node. It has
@@ -119,12 +126,17 @@ General:
 
 - [x] AC9 (INV-15, INV-12): if the driver starts later than the agent, every sign comes to show
   what was saved, an acknowledged command is not lost, and what is right is not touched.
-  Test: `fp-agent inv_12_15_a_command_waits_for_a_driver_that_starts_late`,
+  Test: `fp-agent inv_10_12_15_signs_slots_and_answers_agree` (property test of the agent, the
+  link and a driver together),
+  `fp-agent inv_12_15_a_controller_that_starts_last_loses_no_command`,
+  `fp-agent inv_12_15_a_command_waits_for_a_driver_that_starts_late`,
   `fp-agent inv_15_a_driver_that_comes_late_is_told_what_was_saved`,
   `sample-sign inv_10_15_a_driver_that_starts_late`.
 - [x] AC10 (INV-10, INV-14): an acknowledgement is true whatever is on the bus at the moment: a
   status right behind an answer, a correction under way, a late answer of another driver.
-  Test: `fp-agent inv_10_a_status_behind_an_answer_undoes_nothing`,
+  Test: `fp-agent inv_10_a_sign_that_answers_late_is_not_brought_back`,
+  `fp-agent inv_12_a_failed_sign_acknowledges_nothing`,
+  `fp-agent inv_10_a_status_behind_an_answer_undoes_nothing`,
   `fp-agent inv_10_a_correction_under_way_does_not_undo_a_command`,
   `sample-sign inv_14_an_answer_of_another_driver_does_not_count`,
   `sample-sign inv_10_the_agent_does_not_undo_its_own_command`.
@@ -135,7 +147,8 @@ General:
 - [x] AC12: a slow driver costs no session with a site, and no acknowledgement is lost.
   Test: `sample-sign a_slow_driver_costs_no_session`.
 - [x] AC13 (INV-01): a plugin cannot fill the lease store.
-  Test: `node a_plugin_cannot_fill_the_lease_store`.
+  Test: `node a_plugin_cannot_fill_the_lease_store`,
+  `integration inv_01_04_one_integration_is_active`.
 
 ## Plan
 
@@ -148,8 +161,8 @@ General:
 ## Handoff
 
 - **Done:** all plan steps. `just check` and `just integration` pass.
-- **Reviewed** by a fresh agent. What it found is fixed: AC9 to AC13 are new, and the property
-  test of AC1 now carries every message apart.
+- **Reviewed** by a fresh agent, and the fixes by another. What they found is fixed: AC9 to AC13
+  are new, and two property tests carry every message apart.
 - **Next:** milestone M8, spec 008.
 - **Failing:** nothing.
 - **Blocked:** nothing.

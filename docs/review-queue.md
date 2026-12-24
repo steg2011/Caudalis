@@ -118,7 +118,7 @@ value it takes one from the configuration.
   because ADR 0011 allows no override. That needs a decision before the first such release.
 - **Read first:** `crates/control/src/speed.rs`, `crates/core/src/shadow.rs`.
 
-## M7 Plugin SDK and a sample driver
+## M7 Plugin SDK and a sample driver: pull request 8, merged 2026-12-24 as 9512318
 
 - **Added:** the public contract `caudalis/plugin/v1`, `crates/plugin-sdk` for drivers and for
   integrations that may run only once, `caudalis-conformance` to check a driver in any
@@ -127,7 +127,9 @@ value it takes one from the configuration.
   waits up to 300 ms for a driver, and does nothing else meanwhile), A4 (no answer counts as
   a refusal, and a sign that shows something else is corrected within about a second), A7 (an
   integration gets its lease through its node, not from etcd).
-  Also A13 (how patiently a sign is corrected that shows the wrong thing).
+  Also A14 (an acknowledged command can be lost if the power fails within a tenth of a second and
+  the controller then refuses it) and A13 (how patiently a sign is corrected that shows the wrong thing, and that refusing
+  controllers are asked in turn, one a second, not each of them every second).
 - **Review found and fixed:** a driver that started later than the agent left signs dark for good
   and lost an acknowledged command; a status could make the agent undo its own command; a slow
   driver cost the sessions with both sites.
@@ -142,7 +144,7 @@ value it takes one from the configuration.
 - **Confirm:** 008 A2 (a node not in control refuses and names the site that is, it does not
   pass requests on), A5 (PROVISIONAL identity: a list of names, roles and token hashes in each
   node's configuration), A6 (a new field in the event log), A13 (a browser cannot sign in to
-  the WebSocket yet).
+  the WebSocket yet), A16 (limits on what an override may be, for example 200 km/h), A17.
 - **Read first:** `crates/proto/proto/caudalis/api/v1/api.proto`, then
   `crates/api/src/routes.rs`.
 
