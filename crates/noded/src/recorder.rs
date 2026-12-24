@@ -52,6 +52,15 @@ pub struct Recorder {
 }
 
 impl Recorder {
+    /// How it goes before the database has been asked for the first time, which can take seconds if
+    /// it does not answer. Until then nobody knows that all is well.
+    pub fn not_tried() -> HistoryStatus {
+        HistoryStatus {
+            problem: "the database has not been asked yet".to_owned(),
+            ..HistoryStatus::default()
+        }
+    }
+
     /// Records everything from now on, on a thread of its own, because nothing here may delay
     /// control (INV-26). It stops with the node.
     pub fn start(self) -> Result<(), Box<dyn std::error::Error>> {
