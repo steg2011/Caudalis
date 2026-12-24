@@ -15,7 +15,6 @@ use caudalis_host::{
 };
 use caudalis_node::{NodeHandle, bus_users, check, start};
 use caudalis_noded::{AuditFile, Follower, Recorder, Versions, read_config};
-use caudalis_proto::api::HistoryStatus;
 use caudalis_proto::log::Started;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
@@ -102,7 +101,7 @@ fn run(config: &str) -> Result<(), Failure> {
         let (handle, runner) = start(config.node, clock.clone()).await?;
         let mut watched = None;
         if let Some((database, audit)) = history {
-            let (status, history) = watch::channel(HistoryStatus::default());
+            let (status, history) = watch::channel(Recorder::not_tried());
             api.history = Some(history.clone());
             watched = Some(history);
             let recorder = Recorder {
