@@ -589,6 +589,12 @@ fn inv_18_26_the_history_tells_what_happened() {
         lab: &lab,
         clients: NODES.map(|node| (node, lab.client(node))).to_vec(),
     };
+    // A command is sent only once, so the cabinet has to be there. Its agent says when it is.
+    lab.wait_until("the cabinet has found a node", 60, || {
+        let ask = ["caudalis-fp-agent", "health", "127.0.0.1:8082", "readyz"];
+        let exec = ["compose", "exec", "--no-TTY", "agent-fp1"];
+        lab.run("docker", &[&exec[..], &ask].concat()).is_ok()
+    });
     lab.wait_until("a sign is set", 60, || {
         site.set("speed1", Value::SpeedKmh(80))
     });

@@ -131,11 +131,14 @@ itself. The order is always the same (ADR 0011):
    release back and report it.
 3. `caudalis handover b`. It says how long that took.
 4. Leave the other site as it is for seven days. `caudalis handover a` goes back at once, without
-   asking the gate.
+   asking the gate, as long as one node there is ready. So `caudalis config stage` refuses a new road
+   until the upgrade is finished.
 5. Put the new release on the other site.
 
 `caudalis handover` is also for the change of the active site each month. Both sites run the same
-then, so the gate is not asked. Never run more than two releases at once.
+then, so the gate is not asked. It does want an answer from every node there, because any of them may
+take control. Take one that is off for good out of `cli.conf`. Never run more than two releases at
+once.
 
 ## Availability
 
