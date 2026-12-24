@@ -717,9 +717,7 @@ fn inv_28_30_an_upgrade_goes_from_one_site_to_the_other() {
     assert!(refused.contains("control stays at site"), "{refused}");
     assert!(refused.contains("of 2 steps"), "{refused}");
     assert_eq!(site.site_in_control(), old);
-    next(&format!(
-        "The gate is open.\nNext: caudalis handover {new}"
-    ));
+    next(&format!("The gate is open.\nNext: caudalis handover {new}"));
     hand_over(new);
 
     // The history knows since when.
@@ -728,10 +726,11 @@ fn inv_28_30_an_upgrade_goes_from_one_site_to_the_other() {
     assert!(back.contains("the way back"), "{back}");
     assert!(refusals.is_empty(), "{refusals:?}");
     hand_over(new);
-    for node in nodes(old) {
-        next(&node);
-        lab.play(&["upgrade", &node, "99.0"]);
-    }
+    // Nobody waits for seven days here, and the program does not stop anybody.
+    let [first, second] = nodes(old);
+    lab.play(&["upgrade", &first, "99.0"]);
+    next(&format!("put release 99.0 on {second} too"));
+    lab.play(&["upgrade", &second, "99.0"]);
     next("Every node that answers runs release 99.0");
     // Both run the same now, so nobody asks the gate.
     lab.wait_until("everything is well", 60, || {
