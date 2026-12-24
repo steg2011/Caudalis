@@ -1,5 +1,9 @@
 use rustls::pki_types::CertificateDer;
 
+/// The tags of a moment.
+const SHORT_YEAR: u8 = 0x17;
+const LONG_YEAR: u8 = 0x18;
+
 /// When a certificate expires, in milliseconds since 1970. `None` if it is not one.
 ///
 /// Reads only as much of the certificate (RFC 5280) as it needs. Whether it can be trusted is
@@ -16,7 +20,8 @@ pub fn expires(certificate: &CertificateDer) -> Option<u64> {
     let (_algorithm, rest) = element(rest, LIST)?;
     let (_issuer, rest) = element(rest, LIST)?;
     let (validity, _) = element(rest, LIST)?;
-    let (_, after) = time(validity)?;
+    // It may have begun long ago.
+    let after = (element(validity, SHORT_YEAR).or_else(|| element(validity, LONG_YEAR)))?.1;
     time(after).map(|(ends, _)| ends)
 }
 
@@ -36,8 +41,6 @@ fn element(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
 
 /// A moment, and what follows it.
 fn time(bytes: &[u8]) -> Option<(u64, &[u8])> {
-    const SHORT_YEAR: u8 = 0x17;
-    const LONG_YEAR: u8 = 0x18;
     let (year, text, rest) = if let Some((text, rest)) = element(bytes, SHORT_YEAR) {
         let (year, text) = text.split_at_checked(2)?;
         let year = number(year)?;
@@ -52,6 +55,9 @@ fn time(bytes: &[u8]) -> Option<(u64, &[u8])> {
     let [month, day, hour, minute, second] = *parts?.as_slice() else {
         return None;
     };
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
     let days = days_before(year, month, day)?;
     let seconds = ((days * 24 + hour) * 60 + minute) * 60 + second;
     Some((seconds * 1_000, rest))
@@ -150,6 +156,9 @@ tfUmcF76i3kCIF9WvCpHXu9xE2XNx3Gc+RgexzZgQz5g5lWF4Nyv7BMl
             "2701010000Z",
             "27010100000+Z",
         ] {
+            assert_eq!(time(0x17, wrong), None, "{wrong}");
+        }
+        for wrong in ["260101240000Z", "260101006000Z", "260101000060Z"] {
             assert_eq!(time(0x17, wrong), None, "{wrong}");
         }
     }

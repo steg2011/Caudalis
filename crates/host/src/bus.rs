@@ -365,7 +365,6 @@ async fn run(
                 }
             }
         }
-        connected.store(false, Ordering::Relaxed);
         let wait = Duration::from_millis(100 + random() % 200);
         tokio::select! {
             () = tokio::time::sleep(wait) => {}

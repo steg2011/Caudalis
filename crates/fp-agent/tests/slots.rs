@@ -1025,9 +1025,14 @@ mod over_restarts {
             !events.any(|event| event == AgentEvent::HoldExpired)
         };
         assert!(quiet(&mut agent, 56_000, 9_000));
+        // Both runs count.
+        let both = agent.cut_off(at(65_000)).as_millis();
+        assert!((55_000..=65_000).contains(&both), "{both}");
         agent.on_connect(at(65_000), "a".into());
+        assert!(agent.cut_off(at(65_000)).is_zero());
         agent.on_tick(at(65_000));
         agent.on_disconnect(at(66_000), &"a".into());
+        assert_eq!(agent.cut_off(at(66_500)).as_millis(), 500);
         // The disk knows of the new one as soon as of the first.
         assert!(quiet(&mut agent, 66_000, 1_100));
         assert_eq!(saved(&bench), 1_000);

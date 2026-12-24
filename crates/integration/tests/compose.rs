@@ -316,6 +316,11 @@ fn the_logs_tell_its_way(lab: &Lab, node: &str, sent: &CommandSent) {
             && page(node, "8081").contains("caudalis_history_waiting ")
             && page("fp1", "8082").contains("caudalis_driver_up{driver=\"")
     });
+    let applied = page("fp1", "8082");
+    let applied = applied
+        .lines()
+        .find_map(|line| line.strip_prefix(r#"caudalis_command_copies_total{result="applied"} "#));
+    assert!(applied.unwrap().parse::<u64>().unwrap() > 0);
     // Without TLS there would be none.
     for (machine, port) in [(node, "8081"), ("fp1", "8082")] {
         assert!(page(machine, port).contains("caudalis_certificate_expires"));

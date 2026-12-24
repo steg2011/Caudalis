@@ -827,6 +827,7 @@ impl World {
         }
         let roads = course.sources().into_iter().map(|s| self.road_of(s));
         let source = RoadSource {
+            waits: false,
             assignment: course.now.ours.serial,
             version: course.now.ours.version,
             other_site: course.known.other.version,

@@ -96,6 +96,8 @@ pub struct Replica<S> {
     heard_at: BTreeMap<SiteId, Uptime>,
     /// Since when this node has lacked something, and how far it must get.
     behind: Option<(Uptime, Extent)>,
+    /// The same moment for operators. Starting over does not make it a later one.
+    lacking_since: Option<Uptime>,
     /// Parts of one corridor that have come.
     parts: Vec<Corridor>,
     /// See [`tell_road`](Self::tell_road).
@@ -132,6 +134,7 @@ impl<S: LogStore> Replica<S> {
             peers: peers.map(|p| (p.clone(), Peer::default())).collect(),
             heard_at: sites.map(|site| (site.clone(), now)).collect(),
             behind: None,
+            lacking_since: None,
             parts: Vec::new(),
             road: None,
             started_at: now,
@@ -510,7 +513,7 @@ impl<S: LogStore> Replica<S> {
     /// For how long this node has lacked an event that it knows of, or not worked it in. Zero if
     /// it has them all.
     pub fn behind(&self, now: Uptime) -> Duration {
-        let since = self.behind.as_ref().map(|(since, _)| *since);
+        let since = self.lacking_since;
         since.map(|since| now.since(since)).unwrap_or_default()
     }
 
@@ -535,7 +538,10 @@ impl<S: LogStore> Replica<S> {
         } else {
             let extents = self.peers.values().map(|peer| &peer.extent);
             let goal = extents.chain([ours]).find(|goal| !there(goal));
+            // What it lacked before is here now, if it has not just started over.
+            let same = self.lacking_since.filter(|_| self.behind.is_none());
             self.behind = goal.map(|goal| (now, goal.clone()));
+            self.lacking_since = self.behind.as_ref().map(|_| same.unwrap_or(now));
         }
         if too_long {
             self.returning(now);

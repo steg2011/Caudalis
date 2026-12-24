@@ -218,7 +218,7 @@ nothing yet:
 | `caudalis_bus_connected`, `caudalis_node_silent_seconds` | node | 0, or over 5 |
 | `caudalis_log_behind_seconds` | node | over 5 |
 | `caudalis_shadow_steps` with `mismatched` | node | over 0, and always before an upgrade |
-| `caudalis_road_refused` | node | 1 |
+| `caudalis_road_refused` | node | 1. An ordinary staged change is `caudalis_road_waits` |
 | `caudalis_history_well`, `caudalis_history_lost_total` | node | 0 for an hour, or it grows |
 | `caudalis_site_connected`, `caudalis_cut_off_seconds` | field processor | 0, or over 5 |
 | `caudalis_driver_up` | field processor | 0 |

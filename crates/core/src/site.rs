@@ -176,6 +176,8 @@ pub struct RoadSource {
     pub signs: Option<BTreeSet<DeviceId>>,
     /// The version that the node should run instead, and why it does not.
     pub missed: Option<(u64, String)>,
+    /// That is only because its turn has not come: its site is in control.
+    pub waits: bool,
 }
 
 /// Why a node leaves a version of the road that is staged at its site.

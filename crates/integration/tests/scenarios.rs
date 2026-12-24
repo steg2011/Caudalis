@@ -516,7 +516,7 @@ fn inv_19_the_metrics_tell_what_happens() {
     }
     assert!((1.0..15.0).contains(&number(holder, "caudalis_control_left_seconds")));
 
-    let operators = lab.operate("s1", Duration::from_millis(50));
+    let operators = lab.operate("speed1", Duration::from_millis(50));
     let commands = |node: &str, result: &str| {
         number(
             node,

@@ -172,8 +172,13 @@ pub(crate) fn page(
         .add(&[], core.road().version);
     page.gauge(
         "caudalis_road_refused",
-        "Whether this node does not run the version that it should.",
+        "Whether this node cannot run the version that it should.",
     )
-    .yes(&[], road.missed.is_some());
+    .yes(&[], road.missed.is_some() && !road.waits);
+    page.gauge(
+        "caudalis_road_waits",
+        "Whether another version is staged here, for when the other site has control.",
+    )
+    .yes(&[], road.waits);
     page
 }

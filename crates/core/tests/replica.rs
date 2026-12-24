@@ -427,7 +427,12 @@ fn inv_24_a_node_that_falls_behind_is_not_ready() {
     net.run(1_500);
     assert!(!net.node("b1").ready());
     assert!(net.node("a2").ready());
+    let behind = |net: &Net, node| net.node(node).behind(up(net.now)).as_millis();
+    assert_eq!(behind(&net, "a2"), 0);
+    let before = behind(&net, "b1");
+    assert!((2_000..=2_500).contains(&before), "{before}");
     net.run(20_000);
+    assert_eq!(behind(&net, "b1"), before + 20_000);
     assert!(!net.node("b1").ready());
     assert!(net.nodes.get_mut("b1").unwrap().take_alarms().is_empty());
     *disks["b1"].full.borrow_mut() = false;
