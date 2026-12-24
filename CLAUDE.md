@@ -28,7 +28,7 @@ Run `scripts/setup.sh` first if a tool is missing.
   the fast simulation suite. It must pass before any task is done.
 - `just sim` runs the full simulation and scenario suite.
 - `just sim-replay <seed>` reruns a failed simulation from its seed.
-- `just integration` runs the slow tier against real etcd, NATS and Postgres.
+- `just integration` runs the slow tier against real etcd and NATS. It needs Docker.
 
 ## Workspace layout
 
@@ -38,6 +38,10 @@ Run `scripts/setup.sh` first if a tool is missing.
 - `crates/gateway` field gateway.
 - `crates/core` operator commands, plans, projections.
 - `crates/control` control algorithms. Pure functions only.
+- `crates/host` clocks, files and bus links that programs share.
+- `crates/etcd` the lease store on etcd.
+- `crates/node` runs the core and the gateway as a site node.
+- `crates/integration` the slow test tier: real etcd and NATS in Docker.
 - `crates/sim` simulated controllers, field processors, network and clock.
 - `plugins/` drivers and integrations, each its own process.
 - `deploy/` systemd units, Quadlet files, appliance image build.
