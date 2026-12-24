@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use caudalis_lease::{MemoryStore, StoreReply, StoreRequest};
-use caudalis_proto::Timestamp;
+use caudalis_proto::Uptime;
 
 use crate::{Endpoint, Rng};
 
@@ -15,17 +15,25 @@ pub struct EtcdCluster {
     store: MemoryStore,
     members: Vec<Endpoint>,
     leader: Option<Endpoint>,
-    election_at: Option<Timestamp>,
+    election_at: Option<Uptime>,
+    revoke_at: Uptime,
 }
+
+/// The election timeout etcd is configured with. A new leader adds it to every lease.
+const ELECTION_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How often a leader looks for leases that have run out.
+const REVOKE_EVERY: Duration = Duration::from_millis(500);
 
 impl EtcdCluster {
     /// Starts a cluster with a leader in place.
     pub fn new(members: Vec<Endpoint>, leader: Endpoint) -> Self {
         Self {
-            store: MemoryStore::default(),
+            store: MemoryStore::with_late_revocation(),
             members,
             leader: Some(leader),
             election_at: None,
+            revoke_at: Uptime::default(),
         }
     }
 
@@ -39,7 +47,7 @@ impl EtcdCluster {
     /// Returns the new leader when there is one.
     pub fn on_tick(
         &mut self,
-        now: Timestamp,
+        now: Uptime,
         rng: &mut Rng,
         linked: impl Fn(&Endpoint, &Endpoint) -> bool,
     ) -> Option<Endpoint> {
@@ -48,12 +56,16 @@ impl EtcdCluster {
             .as_ref()
             .is_some_and(|l| self.has_majority(l, &linked))
         {
+            if now >= self.revoke_at {
+                self.revoke_at = now + REVOKE_EVERY;
+                self.store.revoke_expired(now);
+            }
             return None;
         }
         self.leader = None;
-        let election_at = *self
-            .election_at
-            .get_or_insert_with(|| now + Duration::from_millis(rng.between(500, 1_000)));
+        let election_at = *self.election_at.get_or_insert_with(|| {
+            now + ELECTION_TIMEOUT.mul_f64(1.0 + rng.between(0, 100) as f64 / 100.0)
+        });
         if now < election_at {
             return None;
         }
@@ -66,7 +78,8 @@ impl EtcdCluster {
             .collect();
         self.leader = rng.pick(&candidates).cloned();
         if self.leader.is_some() {
-            self.store.extend_all(now);
+            self.store.extend_all(now, ELECTION_TIMEOUT);
+            self.revoke_at = now + REVOKE_EVERY;
         }
         self.leader.clone()
     }
@@ -74,7 +87,7 @@ impl EtcdCluster {
     /// Performs a request that has arrived at a member, or `None` if it cannot.
     pub fn answer(
         &mut self,
-        now: Timestamp,
+        now: Uptime,
         member: &Endpoint,
         request: &StoreRequest,
         linked: impl Fn(&Endpoint, &Endpoint) -> bool,
@@ -126,7 +139,7 @@ mod tests {
             op: StoreOp::Read,
         };
         cluster
-            .answer(Timestamp::default(), &member.into(), &request, linked)
+            .answer(Uptime::default(), &member.into(), &request, linked)
             .is_some()
     }
 
@@ -154,7 +167,7 @@ mod tests {
         let mut rng = Rng::new(1);
         for ms in 0..5_000 {
             assert_eq!(
-                cluster.on_tick(Timestamp::from_millis(ms), &mut rng, sites_cut),
+                cluster.on_tick(Uptime::from_millis(ms), &mut rng, sites_cut),
                 None
             );
         }
@@ -167,8 +180,8 @@ mod tests {
         let mut rng = Rng::new(1);
         // Site b is alone. Site a has the witness.
         let linked = |a: &Endpoint, b: &Endpoint| (site(a) == "b") == (site(b) == "b");
-        let elected = (0..=1_000)
-            .find_map(|ms| cluster.on_tick(Timestamp::from_millis(ms), &mut rng, linked));
+        let elected =
+            (0..=1_000).find_map(|ms| cluster.on_tick(Uptime::from_millis(ms), &mut rng, linked));
         assert_ne!(site(&elected.unwrap()), "b");
         assert!(!ask(&mut cluster, "b2", linked));
     }

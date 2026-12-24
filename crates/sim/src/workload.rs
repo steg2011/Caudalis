@@ -36,7 +36,22 @@ pub fn run_seed(seed: u64) -> Report {
         stall: rng.between(0, 150),
         stall_ms: rng.between(0, 20_000),
     };
-    let mut world = World::new(WorldConfig::small(links), rng.bits());
+    let mut config = WorldConfig::small(links);
+    // The lease store's own traffic suffers too.
+    config.wan = LinkProfile {
+        min_ms: 5,
+        max_ms: rng.between(5, 150),
+        loss: rng.between(0, 100),
+        duplicate: rng.between(0, 100),
+        stall: rng.between(0, 100),
+        stall_ms: rng.between(0, 5_000),
+    };
+    config.lan = LinkProfile {
+        max_ms: rng.between(1, 30),
+        loss: rng.between(0, 50),
+        ..LinkProfile::steady(1)
+    };
+    let mut world = World::new(config, rng.bits());
     let mut clock = || NodeClock {
         offset_ms: rng.between(0, 1_000) as i64 - 500,
         drift_ppm: rng.between(0, 2_000) as i64 - 1_000,
@@ -54,6 +69,7 @@ pub fn run_seed(seed: u64) -> Report {
         at += Duration::from_millis(rng.between(0, 1_500));
         world.after(at, random_step);
     }
+    world.after(Duration::from_secs(90), World::mend_links);
     // Long enough for every message to arrive and every command to expire.
     world.run_for(Duration::from_secs(120));
     let holder = world.holder();
@@ -133,7 +149,7 @@ fn site_fault(world: &mut World) {
     let site_a = ["a1", "a2"].map(Endpoint::new).to_vec();
     let site_b = ["b1", "b2"].map(Endpoint::new).to_vec();
     let witness = Endpoint::new(WITNESS);
-    match world.rng.between(0, 6) {
+    match world.rng.between(0, 7) {
         0 => crash_for(world, duration, node),
         1 => world.pause_node(&node, duration),
         2 => crash_for(world, duration, witness),
@@ -144,6 +160,10 @@ fn site_fault(world: &mut World) {
             let others = SITE_NODES.map(Endpoint::new).into_iter().chain([witness]);
             let others = others.filter(|other| *other != node).collect();
             cut_for(world, duration, vec![node], others);
+        }
+        6 => {
+            let by_ms = world.rng.between(0, 6_000) as i64 - 3_000;
+            world.step_clock(&node, by_ms);
         }
         _ => {
             for node in site_b {

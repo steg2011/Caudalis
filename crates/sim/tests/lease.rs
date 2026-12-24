@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use caudalis_core::CommandStatus;
 use caudalis_proto::field::AckResult;
 use caudalis_proto::field::output_value::Value;
 use caudalis_sim::{
@@ -137,7 +138,8 @@ fn inv_08_commands_travel_through_both_sites() {
         [AckResult::Applied, AckResult::AlreadyApplied]
     );
 
-    // The active site loses its route to the cabinet. One copy still arrives.
+    // The active site loses its route to the cabinet. One copy still arrives, and so does
+    // the reply.
     let holder = world.holder().unwrap();
     let site = &holder.as_str()[..1];
     let nodes = [format!("{site}1"), format!("{site}2")].map(Endpoint::new);
@@ -146,6 +148,64 @@ fn inv_08_commands_travel_through_both_sites() {
     world.run_for(seconds(1));
     assert_eq!(world.showing("speed1"), Some(Value::SpeedKmh(80).into()));
     assert_eq!(decided(&world).len(), 3);
+    let settled = world
+        .finish()
+        .entries
+        .into_iter()
+        .filter_map(|e| match e.event {
+            Event::Settled { status, .. } => Some(status),
+            _ => None,
+        });
+    assert_eq!(settled.collect::<Vec<_>>(), vec![CommandStatus::Applied; 2]);
+}
+
+/// AC12: the holder's clock is set back while it is cut off. That must not give it more time.
+#[test]
+fn inv_02_setting_the_clock_does_not_move_the_fence() {
+    for by_ms in [-3_600_000, -5_000, 5_000] {
+        let mut world = world();
+        let holder = world.holder().unwrap();
+        world.step_clock(&holder, by_ms);
+        for step in 0..500 {
+            let holder = holder.clone();
+            world.after(Duration::from_millis(step * 10), move |world| {
+                world.command_from(&holder, &"speed1".into(), Value::SpeedKmh(60).into());
+            });
+        }
+        // Nothing else is wrong, so it keeps the lease.
+        world.run_for(seconds(2));
+        assert_eq!(world.holder(), Some(holder.clone()));
+        let others: Vec<Endpoint> = ["a1", "a2", "b1", "b2", WITNESS].map(Endpoint::new).into();
+        world.set_cut(std::slice::from_ref(&holder), &others, true);
+        world.step_clock(&holder, by_ms);
+        world.run_for(seconds(6));
+        assert_ne!(world.holder(), Some(holder));
+        assert_eq!(check(&world.finish()), []);
+    }
+}
+
+/// AC13: the field processor restarts and reconnects before the server has noticed that the
+/// old connection is dead.
+#[test]
+fn a_quick_reconnect_leaves_a_working_session() {
+    let mut world = world();
+    let holder = world.holder().unwrap();
+    let other = if holder.as_str().starts_with('a') {
+        "b"
+    } else {
+        "a"
+    };
+    let nodes = [format!("{other}1"), format!("{other}2")].map(Endpoint::new);
+    world.set_cut(&nodes, &["fp1".into()], true);
+    for kmh in [50, 60, 70, 80] {
+        world.stop_field(&"fp1".into());
+        world.start_field(&"fp1".into());
+        // Longer than a server takes to notice.
+        world.run_for(seconds(3));
+        world.operator_command(&"speed1".into(), Value::SpeedKmh(kmh).into());
+        world.run_for(seconds(1));
+        assert_eq!(world.showing("speed1"), Some(Value::SpeedKmh(kmh).into()));
+    }
 }
 
 /// With no majority anywhere, nobody commands, and signs keep what they show.
