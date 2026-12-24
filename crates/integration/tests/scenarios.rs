@@ -10,7 +10,7 @@ use caudalis_core::Alarm;
 use caudalis_fp_agent::Reading;
 use caudalis_integration::{Event, Lab, NODES, WITNESS, site_of};
 use caudalis_proto::DeviceId;
-use caudalis_proto::api::{Done, HandOver};
+use caudalis_proto::api::{CommandSent, Done, HandOver, SetOverride};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{OutputValue, Shown};
 
@@ -34,6 +34,10 @@ fn other_site(node: &str) -> [&'static str; 2] {
 fn peer(node: &str) -> &'static str {
     let [first, second] = site_of(node);
     if first == node { second } else { first }
+}
+
+fn kmh(value: u32) -> OutputValue {
+    Value::SpeedKmh(value).into()
 }
 
 fn seconds(s: u64) -> Duration {
@@ -134,6 +138,39 @@ fn a_site_that_was_away_hears_what_was_measured() {
         rounds[0].dedup();
         rounds[0] == rounds[1]
     });
+}
+
+/// Spec 015, A6: a connection breaks for so short a time that nobody calls the site lost. What was
+/// under way goes again.
+#[test]
+fn a_connection_that_breaks_for_a_moment_loses_nothing() {
+    let (lab, holder) = installation();
+    let away = other_site(holder);
+    let of = |node: &str| lab.node(node).unwrap().telemetry().unwrap();
+    let heard = RefCell::new([of(away[0]), of(site_of(holder)[0])]);
+    let fields = lab.field_names();
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    let client = lab.client(holder).unwrap();
+    for speed in [70, 80, 90] {
+        let hears = |node: usize, wanted: u32| {
+            let mut heard = heard.borrow_mut();
+            let said = std::iter::from_fn(|| heard[node].try_recv().ok());
+            let mut shown = said.flat_map(|said| said.shown);
+            shown.any(|s| s.device_id == "speed1" && s.output == Some(kmh(wanted)))
+        };
+        lab.links.set_cut(&away, &fields, true);
+        let value = SetOverride {
+            value: Some(kmh(speed)),
+        };
+        let sent = async { client.put("/v1/devices/speed1/override", &value).await };
+        let _: CommandSent = lab.runtime.block_on(sent).unwrap();
+        lab.wait_until("the site in control hears it", seconds(1), || {
+            hears(1, speed)
+        });
+        assert!(!hears(0, speed));
+        lab.links.close(&away, &fields);
+        lab.wait_until("the other hears it too", seconds(10), || hears(0, speed));
+    }
 }
 
 fn hand_over(lab: &Lab, from: &str, to: &str) {
@@ -459,8 +496,10 @@ fn inv_19_the_metrics_tell_what_happens() {
     };
     for node in NODES {
         assert_eq!(number(node, "caudalis_in_control") == 1.0, node == holder);
+        // Each field processor has a session with one node of each site.
         let connected = r#"caudalis_field_processors{state="connected"}"#;
-        assert_eq!(number(node, connected), lab.field_names().len() as f64);
+        let connected = site_of(node).map(|node| number(node, connected));
+        assert_eq!(connected[0] + connected[1], lab.field_names().len() as f64);
         assert_eq!(
             number(node, r#"caudalis_signs{state="known"}"#),
             lab.sign_names().len() as f64
@@ -477,7 +516,7 @@ fn inv_19_the_metrics_tell_what_happens() {
     }
     assert!((1.0..15.0).contains(&number(holder, "caudalis_control_left_seconds")));
 
-    let operators = lab.operate("s1", Duration::from_millis(50));
+    let operators = lab.operate("speed1", Duration::from_millis(50));
     let commands = |node: &str, result: &str| {
         number(
             node,

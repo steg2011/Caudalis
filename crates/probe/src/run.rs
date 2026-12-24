@@ -107,7 +107,7 @@ pub async fn run(settings: Settings, clock: Arc<dyn Clock>) -> Result<(), String
         health.turned(can_save);
         let last = lock(&report).interruptions().back().cloned();
         let interrupted = last.filter(|last| last.end == End::Open);
-        let interrupted = interrupted.map(|open| clock.now().wall.since(open.from));
+        let interrupted = interrupted.map(|open| open.lasted);
         health.publish(page(&settings.site, answered, missed, interrupted));
     }
     if let Some(saving) = saving {

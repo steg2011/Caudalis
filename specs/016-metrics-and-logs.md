@@ -41,7 +41,8 @@ way.
   last **14 days** (provisional) the log warns once a day. A certificate that has been replaced on
   the disk is read again within a minute.
 - A8. The time that a command takes is measured by the node which sent it, on its own clock, from
-  the moment of issue to the first answer that settles it.
+  the moment of issue to the first answer that settles it. A command counts once, by that answer. If
+  the tenure ends before one comes, it counts as unconfirmed.
 - A9. The metrics say nothing that is secret, but the address is open to whoever reaches it. By
   default it is on the machine itself. A collector on another machine needs `health` in the
   configuration set to an address of the maintenance network, and a firewall.
@@ -66,8 +67,8 @@ way.
   stands, and how the history goes.
 - [ ] AC4: An agent says which sites it reaches, what became of commands, how many signs are faulty or
   under local maintenance, which drivers run, and what waits for a site.
-- [ ] AC5: When a certificate expires is a metric of every program that has one, and a warning in the
-  log before.
+- [ ] AC5: When a certificate expires is a metric of every node and agent that has one, and a warning
+  in the log before.
 - [ ] AC6: In the lab the way of one command can be read from the logs of the node and the agent by its
   device, epoch and sequence, with the operator who gave it.
 - [ ] AC7: Metrics do not depend on how many signs or field processors there are, apart from their

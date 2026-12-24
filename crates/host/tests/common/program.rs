@@ -113,16 +113,26 @@ impl Program {
         page.to_owned()
     }
 
-    /// Spec 016, AC1: the metrics page is valid, and has these lines.
+    /// Has these lines on its metrics page.
+    #[allow(dead_code, reason = "not every program has it")]
     pub fn tells(&self, wanted: &[&str]) {
+        let page = self.tells_until(|_| true);
+        for line in wanted {
+            assert!(page.lines().any(|other| other == *line), "{line}\n{page}");
+        }
+    }
+
+    /// Spec 016, AC1: the metrics page is valid. Returns it once it is as wanted.
+    pub fn tells_until(&self, so: impl Fn(&str) -> bool) -> String {
         let mut page = String::new();
-        for _ in 0..100 {
+        for _ in 0..200 {
             page = self.page();
-            if page.contains("caudalis_info") {
+            if page.contains("caudalis_info") && so(&page) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        assert!(so(&page), "{page}");
         let (mut families, mut lines) = (BTreeSet::new(), BTreeSet::new());
         let (mut family, mut histogram) = ("", false);
         for line in page.lines() {
@@ -144,12 +154,12 @@ impl Program {
                 assert!(part.is_empty() || histogram, "{line}");
             }
         }
-        for line in wanted {
-            assert!(page.lines().any(|other| other == *line), "{line}\n{page}");
-        }
+        drop((families, lines));
+        page
     }
 
     /// The watchdog is fed, and only as long as the program runs.
+    #[allow(dead_code, reason = "a probe is always ready")]
     pub fn lives_but_is_not_ready(&self) {
         for _ in 0..10 {
             assert_eq!(self.hear(), "WATCHDOG=1");

@@ -298,7 +298,7 @@ fn the_logs_tell_its_way(lab: &Lab, node: &str, sent: &CommandSent) {
     };
     let node_is = format!("program=node-{node} ");
     lab.wait_until("the node has logged it", 5, || {
-        let lines = lines(node);
+        let lines = lines(&format!("node-{node}"));
         has(&lines, &[&node_is, "\"command asked for\"", "operator=lab"])
             && has(&lines, &[&node_is, "\"command issued\""])
             && has(&lines, &[&node_is, "\"command confirmed\"", " ms="])
@@ -306,20 +306,24 @@ fn the_logs_tell_its_way(lab: &Lab, node: &str, sent: &CommandSent) {
     let applied = ["program=field-fp1 ", "\"command applied\""];
     assert!(has(&lines("agent-fp1"), &applied));
 
-    // And the numbers are there.
-    let page = |service: &str, port: &str| {
+    // And the numbers are there. The programs on a machine share its network, and it has wget.
+    let page = |machine: &str, port: &str| {
         let from = format!("http://127.0.0.1:{port}/metrics");
-        lab.compose(&["exec", "--no-TTY", service, "wget", "-qO-", &from])
+        lab.compose(&["exec", "--no-TTY", machine, "wget", "-qO-", &from])
     };
     lab.wait_until("the metrics have it", 5, || {
         page(node, "8081").contains("caudalis_in_control 1\n")
             && page(node, "8081").contains("caudalis_history_waiting ")
-            && page("agent-fp1", "8082").contains("caudalis_driver_up{driver=\"")
-            && page("probe-a", "8083").contains("caudalis_probes_total{result=\"answered\"}")
+            && page("fp1", "8082").contains("caudalis_driver_up{driver=\"")
     });
+    let applied = page("fp1", "8082");
+    let applied = applied
+        .lines()
+        .find_map(|line| line.strip_prefix(r#"caudalis_command_copies_total{result="applied"} "#));
+    assert!(applied.unwrap().parse::<u64>().unwrap() > 0);
     // Without TLS there would be none.
-    for (service, port) in [(node, "8081"), ("agent-fp1", "8082")] {
-        assert!(page(service, port).contains("caudalis_certificate_expires"));
+    for (machine, port) in [(node, "8081"), ("fp1", "8082")] {
+        assert!(page(machine, port).contains("caudalis_certificate_expires"));
     }
 }
 

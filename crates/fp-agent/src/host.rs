@@ -95,6 +95,24 @@ struct Counts {
     sites: Vec<(SiteId, bool, Duration)>,
 }
 
+/// Every answer that an agent gives, and what the metrics call it.
+const RESULTS: [(AckResult, &str); 9] = [
+    (AckResult::Applied, "applied"),
+    (AckResult::AlreadyApplied, "already_applied"),
+    (AckResult::StaleEpoch, "stale_epoch"),
+    (AckResult::StaleSequence, "stale_sequence"),
+    (AckResult::Expired, "expired"),
+    (AckResult::ControllerRejected, "controller_rejected"),
+    (AckResult::Malformed, "malformed"),
+    (AckResult::UnknownDevice, "unknown_device"),
+    (AckResult::StorageFailed, "storage_failed"),
+];
+
+fn result_name(result: AckResult) -> &'static str {
+    let known = RESULTS.iter().find(|(known, _)| *known == result);
+    known.map_or("other", |(_, name)| name)
+}
+
 type SharedCounts = Arc<Mutex<Counts>>;
 
 fn lock(counts: &SharedCounts) -> MutexGuard<'_, Counts> {
@@ -151,11 +169,13 @@ impl<D> FieldHandle<D> {
         page.gauge("caudalis_telemetry_bytes", "How much telemetry is kept.")
             .add(&[], u64::try_from(counts.held).unwrap_or(u64::MAX));
         let mut acks = page.counter(
-            "caudalis_commands_total",
-            "Commands that came, by what became of them.",
+            "caudalis_command_copies_total",
+            "Copies of commands that came, by the answer. Every command comes through each site, and \
+             so do the probes to a canary.",
         );
-        for (result, count) in &counts.acks {
-            acks.add(&[("result", result)], *count);
+        for (_, name) in RESULTS {
+            let count = counts.acks.get(name).copied();
+            acks.add(&[("result", name)], count.unwrap_or(0));
         }
         Ok((page, ready))
     }
@@ -209,6 +229,8 @@ struct Site {
     link: Option<Link>,
     /// The telemetry that it has been sent.
     told: Reader,
+    /// How often this link had been connected then.
+    connections: u64,
 }
 
 /// An agent ready to run.
@@ -257,6 +279,7 @@ pub fn start<D: SignDriver>(
         servers,
         link: None,
         told: Reader::default(),
+        connections: 0,
     });
     let (request_sender, requests) = mpsc::channel(CAPACITY);
     let (inbox_sender, inbox) = mpsc::channel(CAPACITY);
@@ -543,7 +566,7 @@ impl<D> Sessions<D> {
                     }
                     SessionStep::Down => {
                         info!(field_processor = %self.id, site = %site.id, "site lost");
-                        self.outbox.lost(now, &mut site.told);
+                        Outbox::lost(now, &mut site.told);
                         self.worker.send(Work::Disconnected(now, site.id.clone()));
                         let _ = self
                             .events
@@ -572,9 +595,16 @@ impl<D> Sessions<D> {
         for site in &mut self.sites {
             if site.session.up().is_some()
                 && let Some(link) = &site.link
-                && let Some(telemetry) = self.outbox.take(now, &mut site.told)
             {
-                link.send(subject::telemetry(&self.id), telemetry);
+                // It may have been broken for so short a time that the session has not noticed.
+                let connections = link.connections();
+                if site.connections != connections {
+                    site.connections = connections;
+                    Outbox::lost(now, &mut site.told);
+                }
+                if let Some(telemetry) = self.outbox.take(now, &mut site.told) {
+                    link.send(subject::telemetry(&self.id), telemetry);
+                }
             }
         }
     }
@@ -621,7 +651,7 @@ impl<D> Sessions<D> {
                 }
                 *lock(&self.counts)
                     .acks
-                    .entry(ack.result().as_str_name())
+                    .entry(result_name(ack.result()))
                     .or_default() += 1;
                 let decided = FieldEvent::Decided(command, ack.result());
                 let _ = self.events.send(decided);

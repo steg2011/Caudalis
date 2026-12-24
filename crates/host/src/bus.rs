@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -263,7 +263,8 @@ pub struct Link {
     queue: mpsc::Sender<Outgoing>,
     task: JoinHandle<()>,
     clock: Shared,
-    connected: Arc<AtomicBool>,
+    /// Counts up when a connection is made and again when it is lost, so it is odd in between.
+    connections: Arc<AtomicU64>,
 }
 
 struct Shared(Arc<dyn Clock>);
@@ -284,25 +285,25 @@ impl Link {
     /// Starts connecting, and returns at once. What is received goes to `inbox`.
     pub fn open(config: LinkConfig, clock: Arc<dyn Clock>, inbox: mpsc::Sender<Incoming>) -> Self {
         let (queue, outgoing) = mpsc::channel(CAPACITY);
-        let connected = Arc::default();
-        let task = tokio::spawn(run(
-            config,
-            clock.clone(),
-            outgoing,
-            inbox,
-            Arc::clone(&connected),
-        ));
+        let connections = Arc::<AtomicU64>::default();
+        let made = connections.clone();
+        let task = tokio::spawn(run(config, clock.clone(), outgoing, inbox, made));
         Self {
             queue,
             task,
+            connections,
             clock: Shared(clock),
-            connected,
         }
+    }
+
+    /// Another number whenever a connection was made or lost. Then messages may have been lost.
+    pub fn connections(&self) -> u64 {
+        self.connections.load(Ordering::Relaxed)
     }
 
     /// Whether there is a connection to the server, as far as is known.
     pub fn connected(&self) -> bool {
-        self.connected.load(Ordering::Relaxed)
+        self.connections() % 2 == 1
     }
 
     /// Sends a message soon or not at all. Never waits.
@@ -329,7 +330,7 @@ async fn run(
     clock: Arc<dyn Clock>,
     mut outgoing: mpsc::Receiver<Outgoing>,
     inbox: mpsc::Sender<Incoming>,
-    connected: Arc<AtomicBool>,
+    connections: Arc<AtomicU64>,
 ) {
     // What the log has already, so that a mistake is there once and not ten times a second.
     let said: Said = Arc::default();
@@ -339,19 +340,22 @@ async fn run(
             connection = connect(&config, &inbox, &said) => connection,
             () = discard(&mut outgoing) => return,
         };
-        connected.store(connection.is_ok(), Ordering::Relaxed);
         match connection {
-            Ok((client, mut readers, mut lost)) => loop {
-                tokio::select! {
-                    _ = lost.changed() => break,
-                    // A reader ends with its subscription.
-                    Some(_) = readers.join_next() => break,
-                    message = outgoing.recv() => match message {
-                        Some(message) => publish(&client, clock.as_ref(), message).await,
-                        None => return,
-                    },
+            Ok((client, mut readers, mut lost)) => {
+                connections.fetch_add(1, Ordering::Relaxed);
+                loop {
+                    tokio::select! {
+                        _ = lost.changed() => break,
+                        // A reader ends with its subscription.
+                        Some(_) = readers.join_next() => break,
+                        message = outgoing.recv() => match message {
+                            Some(message) => publish(&client, clock.as_ref(), message).await,
+                            None => return,
+                        },
+                    }
                 }
-            },
+                connections.fetch_add(1, Ordering::Relaxed);
+            }
             Err(error) if is_outage(&error) => {
                 debug!(server = config.server, %error, "cannot connect");
             }
@@ -361,7 +365,6 @@ async fn run(
                 }
             }
         }
-        connected.store(false, Ordering::Relaxed);
         let wait = Duration::from_millis(100 + random() % 200);
         tokio::select! {
             () = tokio::time::sleep(wait) => {}

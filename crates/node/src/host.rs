@@ -631,10 +631,10 @@ impl Node {
         for (to, message) in self.core.take_messages() {
             self.send(&to, subject::node_peer(&to), &message);
         }
-        // Their commands have been reported by alarms.
+        // Their plans have been reported by alarms.
         for desk in self.core.take_ended() {
             let epoch = desk.epoch();
-            self.counts.ended += desk.tally();
+            self.counts.ended += desk.end();
             self.tell(NodeEvent::Ended { epoch });
         }
     }
@@ -710,27 +710,26 @@ impl Node {
         let id = CommandId::of_ack(ack);
         let desk = self.core.commander().desk();
         let since = desk.and_then(|desk| desk.waits_since(&id));
+        let before = desk.and_then(|desk| desk.sent().get(&id)).cloned();
         self.core.on_ack(ack);
         let desk = self.core.commander().desk();
         let status = desk.and_then(|desk| desk.sent().get(&id));
-        let (Some(since), Some(status)) = (since, status) else {
-            return;
-        };
-        if matches!(status, CommandStatus::Pending { .. }) {
+        if status == before.as_ref() {
             return;
         }
-        let took = self.clock.now().wall.since(since);
-        self.counts.took.add(took);
+        let took = since.map(|since| self.clock.now().wall.since(since));
+        if let Some(took) = took {
+            self.counts.took.add(took);
+        }
         // Why it was refused has been logged.
-        if *status == CommandStatus::Applied {
-            let (
-                CommandId {
-                    device,
-                    epoch,
-                    sequence,
-                },
-                ms,
-            ) = (id, took.as_millis());
+        if status == Some(&CommandStatus::Applied) {
+            let CommandId {
+                device,
+                epoch,
+                sequence,
+            } = id;
+            // Not known if it had been refused or given up before.
+            let ms = took.map(|took| took.as_millis());
             let (plan, via) = (&ack.plan_id, &ack.via_site);
             info!(%device, epoch, plan, sequence, ms, via, "command confirmed");
         }

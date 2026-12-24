@@ -202,22 +202,23 @@ emulator.
 format: port 8081 at a node, 8082 at a field processor, 8083 at a probe. By default only the machine
 itself can ask. For a collector on another one, set `health` to an address of the maintenance
 network, and keep everybody else out with a firewall. Each number has its explanation on the page.
-What is worth an alert:
+What is worth an alert, if it lasts for 30 seconds, because a program that has just started knows
+nothing yet:
 
 | Metric | Where | Alert |
 | --- | --- | --- |
 | `caudalis_healthy`, `caudalis_ready` | all | 0, or no page at all |
-| `sum(caudalis_in_control)` over all nodes | node | not 1 for longer than 15 s |
-| `caudalis_interruption_seconds` | probe | over 5 |
+| `sum(caudalis_in_control)` over all nodes | node | not 1 |
+| `caudalis_probes_total` with `failed` | probe | it grows by more than 5 in a minute, which is INV-26 |
 | `caudalis_alarms_total` | node | it grows. Operators see the same alarms |
 | `caudalis_commands_total` with `refused` or `unconfirmed` | node | it grows |
 | `caudalis_command_seconds` | node | the 99th percentile is over 1 s |
-| `caudalis_loop_gap_seconds` | node | over 0.5: the machine is too slow |
+| `caudalis_loop_gap_seconds` | node | its count grows faster than that of `le="0.5"`: the machine is too slow |
 | `caudalis_signs` with `silent` or `faulty` | node | over 0 |
 | `caudalis_bus_connected`, `caudalis_node_silent_seconds` | node | 0, or over 5 |
 | `caudalis_log_behind_seconds` | node | over 5 |
 | `caudalis_shadow_steps` with `mismatched` | node | over 0, and always before an upgrade |
-| `caudalis_road_refused` | node | 1 |
+| `caudalis_road_refused` | node | 1. An ordinary staged change is `caudalis_road_waits` |
 | `caudalis_history_well`, `caudalis_history_lost_total` | node | 0 for an hour, or it grows |
 | `caudalis_site_connected`, `caudalis_cut_off_seconds` | field processor | 0, or over 5 |
 | `caudalis_driver_up` | field processor | 0 |
@@ -225,7 +226,7 @@ What is worth an alert:
 | `caudalis_signs` with `maintenance` | both | over 0 for longer than the work takes |
 | `caudalis_certificate_expires_seconds` | node, field processor | less than 14 days after `time()` |
 
-The certificates of NATS, etcd and the databases are not watched.
+The certificates of NATS, etcd, the databases, drivers and integrations are not watched.
 
 ## Logs
 
@@ -235,7 +236,7 @@ values, `device`, `epoch` and `sequence`, wherever it is mentioned, so this find
 the logs of all machines:
 
 ```sh
-grep "device=speed1" | grep "epoch=12" | grep "sequence=34"
+grep --word-regexp "device=speed1" | grep --word-regexp "epoch=12" | grep --word-regexp "sequence=34"
 ```
 
 | Program | Line | Says also |
@@ -244,6 +245,7 @@ grep "device=speed1" | grep "epoch=12" | grep "sequence=34"
 | `node-…` | `command issued` | `plan`, `source` |
 | `field-…` | `command applied` | `plan` |
 | `node-…` | `command confirmed` | `ms` since it was issued, and `via`, the site through which it went |
+| `node-…` | `command refused`, `command unconfirmed` | `reason` |
 
 With `CAUDALIS_LOG=debug` the gateways tell their part too, and there is more about every probe. That
 is several lines a second.

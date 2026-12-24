@@ -15,12 +15,24 @@ const PAUSE: Duration = Duration::from_secs(1);
 const IN_DOUBT: Duration = Duration::from_secs(4);
 
 /// What a site has been sent.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Reader {
     /// The number of the next message for it.
     next: u64,
+    /// When the last batches went, and the number of the first message in each.
+    sent: VecDeque<(Uptime, u64)>,
     /// Not before this. `None` if it has everything.
     pause_until: Option<Uptime>,
+}
+
+impl Reader {
+    /// A batch that begins with this number goes now.
+    fn went(&mut self, now: Uptime, first: u64) {
+        while (self.sent.front()).is_some_and(|(at, _)| now.since(*at) > IN_DOUBT) {
+            self.sent.pop_front();
+        }
+        self.sent.push_back((now, first));
+    }
 }
 
 /// Telemetry of the last hour or so, for the sites that could not be reached then.
@@ -76,10 +88,12 @@ impl Outbox {
     }
 
     /// The connection to a site is lost, and perhaps the last messages with it.
-    pub fn lost(&self, now: Uptime, reader: &mut Reader) {
-        let certain = |(at, _): &(Uptime, Vec<u8>)| now.since(*at) > IN_DOUBT;
-        let certain = self.held.partition_point(certain) as u64;
-        reader.next = reader.next.min(self.first + certain);
+    pub fn lost(now: Uptime, reader: &mut Reader) {
+        let doubt = |(at, _): &&(Uptime, u64)| now.since(*at) <= IN_DOUBT;
+        if let Some((_, first)) = reader.sent.iter().find(doubt) {
+            reader.next = *first;
+        }
+        reader.sent.clear();
         reader.pause_until = None;
     }
 
@@ -91,11 +105,13 @@ impl Outbox {
         }
         // The others are too old and gone.
         reader.next = reader.next.max(self.first);
-        let skip = usize::try_from(reader.next - self.first).ok()?;
+        let first = reader.next;
+        let skip = usize::try_from(first - self.first).ok()?;
         let mut batch = Vec::new();
         for (_, message) in self.held.iter().skip(skip) {
             if !batch.is_empty() && batch.len() + message.len() > BATCH {
                 reader.pause_until = Some(now + PAUSE);
+                reader.went(now, first);
                 return Some(batch);
             }
             // Protobuf defines that messages one after the other are one message: lists are
@@ -104,13 +120,19 @@ impl Outbox {
             reader.next += 1;
         }
         reader.pause_until = None;
-        (!batch.is_empty()).then_some(batch)
+        if batch.is_empty() {
+            return None;
+        }
+        reader.went(now, first);
+        Some(batch)
     }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use caudalis_proto::field::{Measurement, Shown};
     use proptest::prelude::*;
 
@@ -163,11 +185,14 @@ mod tests {
         let waited = outbox.take(at(5_000), &mut b).unwrap();
         assert_eq!(read(&waited), [1, 2, 3, 4]);
         outbox.take(at(5_000), &mut a);
-        // Its connection was given up at 7 s, so the one of 2 s has certainly arrived.
-        outbox.lost(at(7_000), &mut a);
+        // Its connection was given up at 7 s, so what went at 5 s may be lost, however old it was.
+        Outbox::lost(at(7_000), &mut a);
         outbox.push(at(8_000), &message(5, 0));
         let again = outbox.take(at(9_000), &mut a).unwrap();
-        assert_eq!(read(&again), [3, 4, 5]);
+        assert_eq!(read(&again), [2, 3, 4, 5]);
+        // And what went more than 4 s before has certainly arrived.
+        Outbox::lost(at(13_001), &mut a);
+        assert_eq!(outbox.take(at(13_001), &mut a), None);
         assert_eq!(read(&outbox.take(at(9_000), &mut b).unwrap()), [5]);
     }
 
@@ -226,7 +251,8 @@ mod tests {
             let mut outbox = Outbox::new(keep);
             let mut reader = Reader::default();
             let (mut now, mut pushed, mut told) = (0, Vec::new(), 0);
-            let mut in_order = Vec::new();
+            // When each went last.
+            let mut went = BTreeMap::new();
             for (gap, what, size) in steps {
                 now += gap;
                 match what {
@@ -235,10 +261,10 @@ mod tests {
                         outbox.push(at(now), &message(pushed.len() as u64, size));
                     }
                     5 => {
-                        outbox.lost(at(now), &mut reader);
-                        let doubt = |sent: &u64| now - sent <= 4_000;
-                        let sure = pushed.iter().filter(|sent| !doubt(sent)).count() as u64;
-                        told = told.min(sure);
+                        Outbox::lost(at(now), &mut reader);
+                        let doubt = went.iter().find(|(_, at)| now - **at <= 4_000);
+                        told = doubt.map_or(told, |(index, _)| index - 1);
+                        went.clear();
                     }
                     _ => {
                         let batch = outbox.take(at(now), &mut reader);
@@ -248,7 +274,7 @@ mod tests {
                             let first = outbox.first;
                             prop_assert!(gone == 0 || index - 1 == first, "{index} after {told}");
                             told = index;
-                            in_order.push(index);
+                            went.insert(index, now);
                         }
                     }
                 }

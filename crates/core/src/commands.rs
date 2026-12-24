@@ -94,7 +94,8 @@ pub enum CommandStatus {
     Unconfirmed,
 }
 
-/// How many commands were sent, and what became of them. Not of probes.
+/// How many commands were sent, and what became of them. Not of probes. Each counts once, by what
+/// was known of it first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tally {
     /// Sent.
@@ -103,7 +104,7 @@ pub struct Tally {
     pub applied: u64,
     /// Refused.
     pub refused: u64,
-    /// Expired without an answer. If one comes later, the command counts again.
+    /// Expired without an answer, or the tenure ended before one came.
     pub unconfirmed: u64,
 }
 
@@ -189,6 +190,12 @@ impl CommandDesk {
         self.tally
     }
 
+    /// The tenure is over, and nobody will match an answer to its commands any more.
+    pub fn end(mut self) -> Tally {
+        self.expire(|_| true);
+        self.tally
+    }
+
     /// When a command was issued that has no answer yet.
     pub fn waits_since(&self, id: &CommandId) -> Option<Timestamp> {
         match self.sent.get(id)? {
@@ -260,11 +267,13 @@ impl CommandDesk {
         if *status == CommandStatus::Applied || *status == settled {
             return None;
         }
-        if settled == CommandStatus::Applied {
-            self.tally.applied += 1;
+        if matches!(status, CommandStatus::Pending { .. }) {
+            match settled {
+                CommandStatus::Applied => self.tally.applied += 1,
+                _ => self.tally.refused += 1,
+            }
         }
         if let CommandStatus::Refused(reason) = &settled {
-            self.tally.refused += 1;
             warn!(device = %id.device, epoch = id.epoch, plan = ack.plan_id, sequence = id.sequence, ?reason, "command refused");
         }
         *status = settled;
@@ -273,8 +282,12 @@ impl CommandDesk {
 
     /// Marks commands that have expired without an answer.
     pub fn on_tick(&mut self, now: Timestamp) {
+        self.expire(|expires_at| now >= expires_at);
+    }
+
+    fn expire(&mut self, due: impl Fn(Timestamp) -> bool) {
         for (id, status) in &mut self.sent {
-            if matches!(status, CommandStatus::Pending { expires_at } if now >= *expires_at) {
+            if matches!(status, CommandStatus::Pending { expires_at } if due(*expires_at)) {
                 warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, "command unconfirmed");
                 *status = CommandStatus::Unconfirmed;
                 self.tally.unconfirmed += 1;
@@ -405,13 +418,25 @@ mod tests {
         desk.on_ack(&refused.ack(AckResult::ControllerRejected, ""));
         assert_eq!(desk.waits_since(&CommandId::of(&refused)), None);
         desk.probe(NOW, &"canary".into(), Order::algorithm(None));
+        // The other copy of the refused one was carried out after all.
+        assert_eq!(
+            desk.on_ack(&refused.ack(AckResult::Applied, "")),
+            Some(&CommandStatus::Applied)
+        );
         let tally = Tally {
             issued: 2,
-            applied: 1,
+            applied: 0,
             refused: 1,
             unconfirmed: 1,
         };
         assert_eq!(desk.tally(), tally);
+        issue(&mut desk, "s1");
+        let tally = Tally {
+            issued: 3,
+            unconfirmed: 2,
+            ..tally
+        };
+        assert_eq!(desk.end(), tally);
     }
 
     #[test]

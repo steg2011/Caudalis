@@ -248,7 +248,9 @@ value it takes one from the configuration.
   and again still clears the algorithm slot; an hour of telemetry in memory for a site that cannot
   be reached; `caudalis-fp-agent signs` and `maintain` for somebody at the cabinet; `just arm`, which
   builds the programs of a cabinet for ARM64 and runs their tests in an emulator, also in CI.
-- **Confirm:** 015 A1 (how the time over a restart is counted), A3 (**whoever is root at the cabinet
+- **Confirm:** 015 A1 (how the time over a restart is counted; **an agent that restarts every few
+  seconds holds claims for up to 205 s instead of 60 s**), A7 (after an outage new measurements wait
+  behind the old ones, for seconds as a rule and 2 minutes at worst), A3 (**whoever is root at the cabinet
   may take a sign over**, there is no other check, and only a log says who it was), A5 (**an hour** and
   8 MiB, in memory, so a restart loses it).
 - **Read first:** "At a cabinet" in `deploy/README.md`, then `crates/fp-agent/src/cabinet.rs` and

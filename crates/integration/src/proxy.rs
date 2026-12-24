@@ -24,6 +24,8 @@ fn pair(a: &str, b: &str) -> Pair {
 #[derive(Clone)]
 pub struct Links {
     cut: watch::Sender<BTreeSet<Pair>>,
+    /// How often the connections on a link were closed.
+    closed: watch::Sender<BTreeMap<Pair, u64>>,
     /// Where each machine's containers are now.
     addresses: Arc<Mutex<BTreeMap<String, String>>>,
 }
@@ -32,6 +34,7 @@ impl Default for Links {
     fn default() -> Self {
         Self {
             cut: watch::Sender::new(BTreeSet::new()),
+            closed: watch::Sender::new(BTreeMap::new()),
             addresses: Arc::default(),
         }
     }
@@ -51,6 +54,23 @@ impl Links {
                 }
             }
         });
+    }
+
+    /// Closes every connection between two groups of machines, with all that was under way, and
+    /// mends the links.
+    pub fn close(&self, left: &[&str], right: &[&str]) {
+        self.closed.send_modify(|closed| {
+            for (a, b) in left.iter().flat_map(|a| right.iter().map(move |b| (a, b))) {
+                *closed.entry(pair(a, b)).or_default() += 1;
+            }
+        });
+        self.set_cut(left, right, false);
+    }
+
+    async fn closed(&self, link: &Pair) {
+        let mut closed = self.closed.subscribe();
+        let before = closed.borrow().get(link).copied();
+        let _ = (closed.wait_for(|closed| closed.get(link).copied() != before)).await;
     }
 
     /// Says where a container is, by a name such as `etcd-a1`.
@@ -151,6 +171,7 @@ impl Links {
         let (from_client, to_client) = client.into_split();
         let (from_server, to_server) = server.into_split();
         tokio::select! {
+            () = self.closed(&link) => return,
             () = self.forward(&link, delay, from_client, to_server) => {}
             () = self.forward(&link, delay, from_server, to_client) => {}
         }

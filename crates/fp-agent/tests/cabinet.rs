@@ -105,11 +105,11 @@ fn inv_10_15_somebody_at_the_cabinet_takes_a_sign_over() {
             let refused = asks(set(sign, word)).await.unwrap_err();
             assert!(refused.contains(why), "{refused}");
         }
-        // The slot is taken all the same, and the sign keeps what it shows.
+        // The sign keeps what it shows, and the centre keeps the sign.
         let refused = asks(set("m", "NO")).await.unwrap_err();
         assert!(refused.contains("too short"), "{refused}");
         assert!(
-            refused.contains("m: \"\", local maintenance \"NO\""),
+            refused.contains("nothing has changed") && !refused.contains("\"NO\""),
             "{refused}"
         );
         asks(set("m", "WORK")).await.unwrap();

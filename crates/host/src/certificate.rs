@@ -1,5 +1,9 @@
 use rustls::pki_types::CertificateDer;
 
+/// The tags of a moment.
+const SHORT_YEAR: u8 = 0x17;
+const LONG_YEAR: u8 = 0x18;
+
 /// When a certificate expires, in milliseconds since 1970. `None` if it is not one.
 ///
 /// Reads only as much of the certificate (RFC 5280) as it needs. Whether it can be trusted is
@@ -16,7 +20,8 @@ pub fn expires(certificate: &CertificateDer) -> Option<u64> {
     let (_algorithm, rest) = element(rest, LIST)?;
     let (_issuer, rest) = element(rest, LIST)?;
     let (validity, _) = element(rest, LIST)?;
-    let (_, after) = time(validity)?;
+    // It may have begun long ago.
+    let after = (element(validity, SHORT_YEAR).or_else(|| element(validity, LONG_YEAR)))?.1;
     time(after).map(|(ends, _)| ends)
 }
 
@@ -36,8 +41,6 @@ fn element(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
 
 /// A moment, and what follows it.
 fn time(bytes: &[u8]) -> Option<(u64, &[u8])> {
-    const SHORT_YEAR: u8 = 0x17;
-    const LONG_YEAR: u8 = 0x18;
     let (year, text, rest) = if let Some((text, rest)) = element(bytes, SHORT_YEAR) {
         let (year, text) = text.split_at_checked(2)?;
         let year = number(year)?;
@@ -52,6 +55,9 @@ fn time(bytes: &[u8]) -> Option<(u64, &[u8])> {
     let [month, day, hour, minute, second] = *parts?.as_slice() else {
         return None;
     };
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
     let days = days_before(year, month, day)?;
     let seconds = ((days * 24 + hour) * 60 + minute) * 60 + second;
     Some((seconds * 1_000, rest))
@@ -101,6 +107,31 @@ BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBvdK6WyWw4Cx6eX/SWMIhmRzJ5JNXs
 ";
     pub const EXPIRES_MS: u64 = 1_832_701_875_000;
 
+    /// Expires long after the other.
+    const LATER: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBdjCCAR2gAwIBAgIUXcn8cXb7LAyMhgygvKXIUgunE80wCgYIKoZIzj0EAwIw
+EDEOMAwGA1UEAwwFbGF0ZXIwIBcNMjYxMjI0MjAxNTU3WhgPMjA1MTA4MTUyMDE1
+NTdaMBAxDjAMBgNVBAMMBWxhdGVyMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
+B+QkA5KWvD1+Lgcv+MRkjamUxSmJ4xh9gBwKT+T0oAHQrHTTBhJz++WgPi+4v9s6
+jERTXNVfSSMv5IURExgthqNTMFEwHQYDVR0OBBYEFJYQtMdretp0sc6y7EnR/2Hq
+6wsqMB8GA1UdIwQYMBaAFJYQtMdretp0sc6y7EnR/2Hq6wsqMA8GA1UdEwEB/wQF
+MAMBAf8wCgYIKoZIzj0EAwIDRwAwRAIgOYybHAM/UEAhx6c9ATICGdbw6Vau6HA+
+tfUmcF76i3kCIF9WvCpHXu9xE2XNx3Gc+RgexzZgQz5g5lWF4Nyv7BMl
+-----END CERTIFICATE-----
+";
+
+    /// What is in a file is good only for as long as all of it is.
+    #[test]
+    fn the_first_of_several_to_expire_counts() {
+        let file = std::env::temp_dir().join(format!("caudalis-chain-{:x}", crate::random()));
+        for chain in [[LATER, EXAMPLE], [EXAMPLE, LATER]] {
+            std::fs::write(&file, chain.concat()).unwrap();
+            assert_eq!(crate::expires_at(&file).unwrap(), EXPIRES_MS);
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn the_end_is_found() {
         let certificate = CertificateDer::from_pem_slice(EXAMPLE.as_bytes()).unwrap();
@@ -125,6 +156,9 @@ BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBvdK6WyWw4Cx6eX/SWMIhmRzJ5JNXs
             "2701010000Z",
             "27010100000+Z",
         ] {
+            assert_eq!(time(0x17, wrong), None, "{wrong}");
+        }
+        for wrong in ["260101240000Z", "260101006000Z", "260101000060Z"] {
             assert_eq!(time(0x17, wrong), None, "{wrong}");
         }
     }
