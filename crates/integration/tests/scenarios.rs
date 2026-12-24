@@ -10,7 +10,7 @@ use caudalis_core::Alarm;
 use caudalis_fp_agent::Reading;
 use caudalis_integration::{Event, Lab, NODES, WITNESS, site_of};
 use caudalis_proto::DeviceId;
-use caudalis_proto::api::{Done, HandOver};
+use caudalis_proto::api::{CommandSent, Done, HandOver, SetOverride};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{OutputValue, Shown};
 
@@ -34,6 +34,10 @@ fn other_site(node: &str) -> [&'static str; 2] {
 fn peer(node: &str) -> &'static str {
     let [first, second] = site_of(node);
     if first == node { second } else { first }
+}
+
+fn kmh(value: u32) -> OutputValue {
+    Value::SpeedKmh(value).into()
 }
 
 fn seconds(s: u64) -> Duration {
@@ -88,6 +92,85 @@ fn a_node_hears_what_every_sign_shows_when_a_field_processor_connects() {
     std::thread::sleep(seconds(6));
     lab.links.set_cut(&["a1", "a2"], &fields, false);
     assert_eq!(hear(&lab), last);
+}
+
+/// Spec 015, AC4: a site hears afterwards what was measured while it could not be reached.
+#[test]
+fn a_site_that_was_away_hears_what_was_measured() {
+    let (lab, _) = installation();
+    let reading = Reading {
+        vehicles: 5,
+        speed_kmh: 90,
+        occupancy_permille: 50,
+    };
+    lab.set_traffic("det1", reading);
+    let heard = ["a1", "b1"].map(|node| lab.node(node).unwrap().telemetry().unwrap());
+    let heard = RefCell::new(heard);
+    // The rounds that each site has heard of, in the order in which it did.
+    let rounds = RefCell::new([Vec::new(), Vec::new()]);
+    let listen = || {
+        for (heard, rounds) in heard.borrow_mut().iter_mut().zip(&mut *rounds.borrow_mut()) {
+            while let Ok(said) = heard.try_recv() {
+                let measured = said.measurements.iter();
+                let of = measured.filter(|m| m.station_id == "det1");
+                rounds.extend(of.map(|m| m.round));
+            }
+        }
+    };
+    let wait = |what: &str, count: usize| {
+        lab.wait_until(what, seconds(60), || {
+            listen();
+            rounds.borrow().iter().any(|rounds| rounds.len() >= count)
+        });
+    };
+    wait("something is measured", 1);
+    let fields = lab.field_names();
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    lab.links.set_cut(&["a1", "a2"], &fields, true);
+    wait("the other site hears more", 4);
+    let missing = rounds.borrow().clone();
+    assert!(missing[0].len() + 2 <= missing[1].len(), "{missing:?}");
+    lab.links.set_cut(&["a1", "a2"], &fields, false);
+    lab.wait_until("the site has caught up", seconds(20), || {
+        listen();
+        let mut rounds = rounds.borrow().clone();
+        // What was sent just before the cut may come twice (A6).
+        rounds[0].dedup();
+        rounds[0] == rounds[1]
+    });
+}
+
+/// Spec 015, A6: a connection breaks for so short a time that nobody calls the site lost. What was
+/// under way goes again.
+#[test]
+fn a_connection_that_breaks_for_a_moment_loses_nothing() {
+    let (lab, holder) = installation();
+    let away = other_site(holder);
+    let of = |node: &str| lab.node(node).unwrap().telemetry().unwrap();
+    let heard = RefCell::new([of(away[0]), of(site_of(holder)[0])]);
+    let fields = lab.field_names();
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    let client = lab.client(holder).unwrap();
+    for speed in [70, 80, 90] {
+        let hears = |node: usize, wanted: u32| {
+            let mut heard = heard.borrow_mut();
+            let said = std::iter::from_fn(|| heard[node].try_recv().ok());
+            let mut shown = said.flat_map(|said| said.shown);
+            shown.any(|s| s.device_id == "speed1" && s.output == Some(kmh(wanted)))
+        };
+        lab.links.set_cut(&away, &fields, true);
+        let value = SetOverride {
+            value: Some(kmh(speed)),
+        };
+        let sent = async { client.put("/v1/devices/speed1/override", &value).await };
+        let _: CommandSent = lab.runtime.block_on(sent).unwrap();
+        lab.wait_until("the site in control hears it", seconds(1), || {
+            hears(1, speed)
+        });
+        assert!(!hears(0, speed));
+        lab.links.close(&away, &fields);
+        lab.wait_until("the other hears it too", seconds(10), || hears(0, speed));
+    }
 }
 
 fn hand_over(lab: &Lab, from: &str, to: &str) {

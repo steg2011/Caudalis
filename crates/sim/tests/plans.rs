@@ -272,6 +272,43 @@ fn inv_16_both_sites_unreachable() {
     assert_eq!(check(&world.finish()), []);
 }
 
+/// Spec 015, AC1: the program of every field processor stops again and again meanwhile.
+#[test]
+fn inv_15_16_restarts_do_not_stop_the_clock() {
+    // How long each run lasts, and how many there are before the sites are back.
+    for (run, back_after) in [
+        (3, None),
+        (8, None),
+        (15, None),
+        (3, Some(9)),
+        (15, Some(3)),
+    ] {
+        let mut world = corridor();
+        world.operator_command(&"s2".into(), kmh(50));
+        world.run_for(seconds(1));
+        world.set_cut(&all_nodes(), &world.field_names(), true);
+        let mut runs = 0;
+        while world.showing("s2") == Some(kmh(50)) && Some(runs) != back_after {
+            assert!(runs * run < 140, "still held after {runs} runs of {run} s");
+            for field in world.field_names() {
+                world.stop_field(&field);
+            }
+            world.run_for(seconds(1));
+            for field in world.field_names() {
+                world.start_field(&field);
+            }
+            world.run_for(seconds(run));
+            runs += 1;
+        }
+        assert_eq!(Some(runs) == back_after, back_after.is_some());
+        world.set_cut(&all_nodes(), &world.field_names(), false);
+        world.run_for(seconds(70));
+        let expected = if back_after.is_some() { 50 } else { 100 };
+        assert_eq!(world.showing("s2"), Some(kmh(expected)));
+        assert_eq!(check(&world.finish()), []);
+    }
+}
+
 /// AC13: every node of the active site is lost, and with them all memory of the plan.
 #[test]
 fn inv_21_the_next_holder_knows_the_plan_from_the_road() {

@@ -1,0 +1,35 @@
+// What somebody at the cabinet and the field processor's program say to each other over a socket
+// on that machine (spec 015, A3). Each connection has one question and one answer.
+syntax = "proto3";
+
+package caudalis.cabinet.v1;
+
+import "caudalis/field/v1/field.proto";
+
+message Question {
+  // Who asks, as far as the machine knows. For the log only.
+  string person = 1;
+  oneof what {
+    // How every sign is.
+    Look look = 2;
+    Maintain maintain = 3;
+  }
+}
+
+message Look {}
+
+// Fills or empties the slot for local maintenance, which outranks everything from the centre.
+message Maintain {
+  string device_id = 1;
+  // Absent to give the sign back to the centre.
+  caudalis.field.v1.OutputValue value = 2;
+}
+
+message Answer {
+  // Why it was not done. Empty if it was.
+  string error = 1;
+  // Every sign as it is now.
+  repeated caudalis.field.v1.DeviceReport devices = 2;
+  // How many sites can be reached.
+  uint32 sites = 3;
+}

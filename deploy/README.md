@@ -180,13 +180,30 @@ later. Measurements are deleted after 90 days, which is provisional: `caudalis h
 changes that at both sites. Nothing else is ever deleted, and there is no backup unless you make
 one.
 
+## At a cabinet
+
+Somebody at the cabinet can see every sign and take one over, also when no site can be reached:
+
+```sh
+sudo caudalis-fp-agent signs /etc/caudalis/fp-agent.conf
+sudo caudalis-fp-agent maintain /etc/caudalis/fp-agent.conf speed1 60
+sudo caudalis-fp-agent maintain /etc/caudalis/fp-agent.conf speed1 release
+```
+
+The sign keeps that, whatever the centre says and through restarts, until it is released **there**.
+Operators see that it is under local maintenance, and cannot end it. The agent logs who it was.
+
+`just arm` builds the programs for the machine in the cabinet, ARM64, and runs their tests in an
+emulator.
+
 ## Lab
 
 - `just lab` builds the programs and starts everything. The operator APIs are then at
   `https://127.0.0.1:8101` (a1), 8102 (a2), 8103 (b1) and 8104 (b2). The token is `lab`, and
   the authorities are in `deploy/lab/run/api-a1/ca.pem`.
 - `just lab-play kill a1` turns a machine off, and `just lab-play start a1` on again. There is
-  also `cut` and `mend` for the links between sites, and `signs`.
+  also `cut` and `mend` for the links between sites, `signs`, and `cabinet fp1 signs` for what
+  somebody at a cabinet can do.
 - To add a gantry, which `fp3` drives:
 
   ```sh

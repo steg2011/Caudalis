@@ -885,6 +885,52 @@ fn inv_10_maintenance_stands_whatever_becomes_of_an_unsettled_command() {
     assert_eq!(bench.showing("s1"), kmh(50));
 }
 
+/// Spec 015, AC2: a mistake at the cabinet does not take the sign from the centre.
+#[test]
+fn inv_10_12_what_the_sign_refuses_at_the_cabinet_changes_nothing() {
+    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (mut agent, s1) = (bench.start(0), DeviceId::new("s1"));
+    bench.refuse(&kmh(600));
+    let mistake = |agent: &mut Agent<Bench, Bench>| {
+        let set = agent.set_maintenance(&s1, Some(kmh(600)));
+        assert!(matches!(set, Err(MaintenanceError::Controller(_))));
+    };
+    mistake(&mut agent);
+    apply(&mut agent, &centre.plan("s1", "p", Some(kmh(40))));
+    assert_eq!(bench.showing("s1"), kmh(40));
+    // Nor from somebody who has set another value.
+    agent.set_maintenance(&s1, Some(kmh(50))).unwrap();
+    mistake(&mut agent);
+    drop(agent);
+    let mut agent = bench.start(1_000);
+    agent.on_tick(at(1_000));
+    assert_eq!(bench.showing("s1"), kmh(50));
+    agent.set_maintenance(&s1, None).unwrap();
+    assert_eq!(bench.showing("s1"), kmh(40));
+}
+
+/// The controller could not be asked at first, and then refuses. What the centre wants meanwhile
+/// is taken, and is there afterwards.
+#[test]
+fn inv_12_14_a_command_is_not_blamed_for_what_the_cabinet_wants() {
+    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (mut agent, s1) = (bench.start(0), DeviceId::new("s1"));
+    bench.0.borrow_mut().unreachable = true;
+    bench.refuse(&kmh(600));
+    let set = agent.set_maintenance(&s1, Some(kmh(600)));
+    assert!(matches!(set, Err(MaintenanceError::Controller(_))));
+    apply(&mut agent, &centre.plan("s1", "p", Some(kmh(40))));
+    bench.0.borrow_mut().unreachable = false;
+    agent.on_tick(at(1_000));
+    apply(&mut agent, &centre.plan("s1", "q", Some(kmh(60))));
+    drop(agent);
+    let mut agent = bench.start(2_000);
+    apply(&mut agent, &centre.plan("s1", "q", None));
+    // It is asked for, and refused, as long as nobody releases it.
+    agent.set_maintenance(&s1, None).unwrap();
+    assert_eq!(bench.showing("s1"), kmh(40));
+}
+
 /// Spec 007, AC11: controllers that refuse are asked in turn, one a second, because each may
 /// take its time to say no.
 #[test]
@@ -910,4 +956,109 @@ fn refused_signs_are_asked_again_one_at_a_time() {
     agent.on_tick(at(7_000));
     assert_eq!(bench.showing("s1"), kmh(100));
     assert_eq!(bench.showing("l1"), lane(LaneState::Open));
+}
+
+/// Spec 015, A1.
+mod over_restarts {
+    use super::*;
+
+    /// Runs an agent for so long without a site, and stops it. True if it has given up by then.
+    fn run(bench: &Bench, from: u64, ms: u64) -> bool {
+        let mut agent = bench.start(from);
+        let events = (0..=ms / 100).flat_map(|n| agent.on_tick(at(from + n * 100)));
+        let events: Vec<_> = events.collect();
+        events.contains(&AgentEvent::HoldExpired)
+    }
+
+    fn with_a_plan() -> Bench {
+        let (bench, mut centre) = (Bench::default(), Centre::default());
+        let mut agent = bench.start(0);
+        agent.on_connect(at(0), "a".into());
+        agent.on_tick(at(0));
+        apply(&mut agent, &centre.plan("s1", "p", Some(kmh(60))));
+        agent.on_disconnect(at(0), &"a".into());
+        bench
+    }
+
+    #[test]
+    fn inv_16_an_agent_that_stops_again_and_again_gives_up_all_the_same() {
+        // How long each run takes. One second passes before the next.
+        for each in [100, 900, 1_500, 3_000, 7_900, 9_900, 25_000] {
+            let bench = with_a_plan();
+            let (mut now, mut ran) = (0, 0);
+            while !run(&bench, now, each) {
+                assert_eq!(bench.showing("s1"), kmh(60));
+                now += each + 1_000;
+                ran += each;
+                // Each run counts for half at least, and it is over within 210 s.
+                assert!(ran <= 2 * (HOLD + 10_000) + each, "each {each} ms");
+                assert!(now <= 210_000, "each {each} ms");
+            }
+            assert_eq!(bench.showing("s1"), kmh(100));
+            assert!(now + each >= HOLD, "each {each} ms: gave up after {now} ms");
+        }
+    }
+
+    #[test]
+    fn inv_15_a_restart_leaves_time_to_find_a_site() {
+        let bench = with_a_plan();
+        assert!(!run(&bench, 0, 59_000));
+        // It is due, but a site may be there.
+        assert!(!run(&bench, 60_000, 9_900));
+        let mut agent = bench.start(71_000);
+        agent.on_connect(at(72_000), "a".into());
+        agent.on_tick(at(72_000));
+        drop(agent);
+        assert_eq!(bench.showing("s1"), kmh(60));
+        // From then on it counts anew.
+        assert!(!run(&bench, 80_000, 59_000));
+    }
+
+    /// Each outage counts from its own beginning, also in an agent that has started in one.
+    #[test]
+    fn inv_16_one_outage_does_not_count_for_the_next() {
+        let bench = with_a_plan();
+        assert!(!run(&bench, 0, 55_000));
+        let mut agent = bench.start(56_000);
+        let quiet = |agent: &mut Agent<Bench, Bench>, from: u64, ms: u64| {
+            let mut events = (0..ms / 100).flat_map(|n| agent.on_tick(at(from + n * 100)));
+            !events.any(|event| event == AgentEvent::HoldExpired)
+        };
+        assert!(quiet(&mut agent, 56_000, 9_000));
+        agent.on_connect(at(65_000), "a".into());
+        agent.on_tick(at(65_000));
+        agent.on_disconnect(at(66_000), &"a".into());
+        // The disk knows of the new one as soon as of the first.
+        assert!(quiet(&mut agent, 66_000, 1_100));
+        assert_eq!(saved(&bench), 1_000);
+        assert!(quiet(&mut agent, 67_100, HOLD - 1_100));
+        assert!(!quiet(&mut agent, 66_000 + HOLD, 100));
+        assert_eq!(bench.showing("s1"), kmh(100));
+    }
+
+    fn saved(bench: &Bench) -> u64 {
+        let disk = bench.0.borrow().disk.clone().unwrap();
+        AgentState::decode(disk).unwrap().cut_off_ms
+    }
+
+    /// A time without a site ends on the disk as well, though no command comes.
+    #[test]
+    fn a_connection_is_not_forgotten() {
+        let bench = with_a_plan();
+        let mut agent = bench.start(0);
+        for ms in 0..500 {
+            let events = agent.on_tick(at(ms * 100));
+            assert!(!events.contains(&AgentEvent::HoldExpired));
+        }
+        assert!((44_900..50_000).contains(&saved(&bench)));
+        agent.on_connect(at(50_000), "a".into());
+        agent.on_tick(at(50_000));
+        assert_eq!(saved(&bench), 0);
+        // It does not wear the disk out while a site is there.
+        let writes = bench.0.borrow().disk.clone();
+        for ms in 501..600 {
+            agent.on_tick(at(ms * 100));
+        }
+        assert_eq!(bench.0.borrow().disk, writes);
+    }
 }

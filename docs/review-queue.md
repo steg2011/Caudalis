@@ -31,6 +31,7 @@ value it takes one from the configuration.
 | Operator identity and sessions | A list of names, roles and token hashes in each node's configuration (spec 008, A5). No sessions, no local break-glass accounts. |
 | Replication and failover of the database (ADR 0008 asks for both and names no product) | Nothing. A node reads from the first server that answers (spec 011, A3). |
 | How many steps must agree before a newer release or road drives the signs (ADR 0011 gives no number) | `shadow-steps` in `cli.conf`. Provisional default 360, which is an hour (spec 014, A4). |
+| How long telemetry waits for a site that cannot be reached (no document gives it) | `buffer` in `fp-agent.conf`. Provisional default 60 min (spec 015, A5). |
 | How long to keep history (no document gives it) | Measurements 90 days, a provisional default that `caudalis history keep` changes. Everything else for ever (spec 012, A8). |
 | Operator UI stack | Out of scope of this run. |
 
@@ -240,3 +241,17 @@ value it takes one from the configuration.
 - **Review found and fixed:** the gate compared the numbers of road versions and not when they were
   assigned, ignored a node that did not answer, and let a node through that was deaf to its detectors.
 - **Read first:** `crates/cli/src/gate.rs`, then "Upgrades" in `deploy/README.md`.
+
+## M15 Field processor hardening
+
+- **Added:** the time without a site is counted over restarts, so that an agent that restarts again
+  and again still clears the algorithm slot; an hour of telemetry in memory for a site that cannot
+  be reached; `caudalis-fp-agent signs` and `maintain` for somebody at the cabinet; `just arm`, which
+  builds the programs of a cabinet for ARM64 and runs their tests in an emulator, also in CI.
+- **Confirm:** 015 A1 (how the time over a restart is counted; **an agent that restarts every few
+  seconds holds claims for up to 205 s instead of 60 s**), A7 (after an outage new measurements wait
+  behind the old ones, for seconds as a rule and 2 minutes at worst), A3 (**whoever is root at the cabinet
+  may take a sign over**, there is no other check, and only a log says who it was), A5 (**an hour** and
+  8 MiB, in memory, so a restart loses it).
+- **Read first:** "At a cabinet" in `deploy/README.md`, then `crates/fp-agent/src/cabinet.rs` and
+  `outbox.rs`.

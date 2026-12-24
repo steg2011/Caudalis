@@ -48,6 +48,10 @@ pub struct Sign<'a> {
 /// its turn. The agent asks one that refuses every second (spec 007, A13).
 const TURN: Duration = Duration::from_secs(1);
 const MARGIN: Duration = Duration::from_millis(500);
+/// How long an agent that has restarted may look for a site, whatever is due.
+const GRACE: Duration = Duration::from_secs(10);
+/// When an agent first saves for how long it has been without a site.
+const SAVED_AFTER: Duration = Duration::from_secs(1);
 
 type Wants = BTreeMap<DeviceId, BTreeMap<Who, Want>>;
 
@@ -61,10 +65,21 @@ struct Field<'a> {
     in_doubt: Option<&'a Command>,
     /// `wants` as it was before the last event.
     before: Wants,
+    /// When it last gave up. That is on its disk unless it says otherwise at once.
+    gave_up_at: Option<Timestamp>,
     running: bool,
     sites: BTreeSet<&'a SiteId>,
     /// Since when it has run without a site.
     alone_since: Option<Timestamp>,
+    /// Since when it has had none, over restarts.
+    lonely_since: Option<Timestamp>,
+    /// How much of that it must have counted when it started.
+    counted: Duration,
+    /// How often it has started since.
+    starts: u32,
+    /// Its disk is behind, or was when it stopped, so nobody knows what it has counted.
+    disk_behind: bool,
+    unsure: bool,
     timed_out: bool,
     hold_expired: bool,
 }
@@ -94,6 +109,9 @@ pub fn displays<'a>(
     let end = [None];
     for entry in history.entries.iter().map(Some).chain(end) {
         if entry.is_none_or(|e| e.at > now) {
+            for field in fields.values_mut() {
+                field.saved_by(entry.map_or(now, |e| e.at));
+            }
             // A refusal is no excuse for giving up.
             let next = entry.map_or(now, |e| e.at);
             let overdue = refused.extract_if(.., |device, (value, at)| {
@@ -207,6 +225,7 @@ pub fn displays<'a>(
             }
             Event::Unsaved { field, unsaved } => {
                 if let Some(field) = fields.get_mut(field.as_str()) {
+                    field.disk_behind = *unsaved;
                     if !unsaved {
                         // A command that is hidden by another changes no sign when a restart
                         // carries it out. Only a controller that refuses would have said so.
@@ -226,8 +245,7 @@ pub fn displays<'a>(
             Event::Stopped { field, .. } => {
                 if let Some(field) = fields.get_mut(field.as_str()) {
                     field.overdue(*at, &mut report);
-                    field.running = false;
-                    field.sites.clear();
+                    field.stopped(*at);
                 }
             }
             Event::Starting { field } => {
@@ -235,6 +253,7 @@ pub fn displays<'a>(
                 if let Some(field) = fields.get_mut(field.as_str()) {
                     field.running = true;
                     field.alone_since = Some(*at);
+                    field.starts += 1;
                     (field.timed_out, field.hold_expired) = (false, false);
                     // It knows only what it had saved.
                     if let Some(saved) = field.on_disk.take() {
@@ -340,9 +359,15 @@ impl<'a> Field<'a> {
             on_disk: None,
             in_doubt: None,
             before: Wants::new(),
+            gave_up_at: None,
             running: true,
             sites: BTreeSet::new(),
             alone_since: Some(at),
+            lonely_since: Some(at),
+            counted: Duration::ZERO,
+            starts: 0,
+            disk_behind: false,
+            unsure: false,
             timed_out: false,
             hold_expired: false,
         }
@@ -396,14 +421,43 @@ impl<'a> Field<'a> {
         if up {
             self.overdue(at, report);
             self.sites.insert(site);
-            self.alone_since = None;
+            (self.alone_since, self.lonely_since) = (None, None);
+            (self.counted, self.starts, self.unsure) = (Duration::ZERO, 0, false);
             (self.timed_out, self.hold_expired) = (false, false);
         } else {
             self.sites.remove(site);
             if self.running && self.sites.is_empty() && self.alone_since.is_none() {
-                self.alone_since = Some(at);
+                (self.alone_since, self.lonely_since) = (Some(at), Some(at));
             }
         }
+    }
+
+    /// It has stopped. What it saved last is at least half of what this run has added, or nothing if
+    /// that was less than a second.
+    fn stopped(&mut self, at: Timestamp) {
+        if let Some(since) = self.alone_since.take() {
+            let alone = at.since(since);
+            if self.starts > 0 || alone > SAVED_AFTER {
+                self.counted += alone / 2;
+            }
+        }
+        self.lonely_since = self.lonely_since.or(Some(at));
+        self.unsure |= self.disk_behind;
+        self.running = false;
+        self.sites.clear();
+    }
+
+    /// The longest it may wait in this run (spec 015, A1).
+    fn patience(&self, limit: Duration) -> Duration {
+        let counted = if self.unsure {
+            Duration::ZERO
+        } else {
+            self.counted
+        };
+        if counted > limit + GRACE {
+            return Duration::ZERO;
+        }
+        limit.saturating_sub(counted).max(GRACE.min(limit))
     }
 
     /// INV-16: not before its time, and with the right effect.
@@ -414,11 +468,14 @@ impl<'a> Field<'a> {
             AgentEvent::HoldExpired => (self.config.claim_hold, &mut self.hold_expired),
         };
         *done = true;
-        let alone = self.alone_since.map(|since| at.since(since));
-        if alone.is_none_or(|alone| alone + tolerance(limit) < limit) {
+        // It counts a second for each restart, which may have been faster.
+        let alone = self.lonely_since.map(|since| at.since(since));
+        let most = alone.map(|alone| alone + Duration::from_secs(1) * self.starts);
+        if !self.unsure && most.is_none_or(|most| most + tolerance(limit) < limit) {
             report("INV-16", format!("{what:?} after {alone:?} alone"));
         }
-        self.before = self.wants.clone();
+        self.saved_by(at);
+        self.gave_up_at = Some(at);
         for (device, wants) in &mut self.wants {
             match what {
                 AgentEvent::AlgorithmTimedOut => {
@@ -435,6 +492,13 @@ impl<'a> Field<'a> {
         }
     }
 
+    /// What it gave up before this moment is on its disk.
+    fn saved_by(&mut self, at: Timestamp) {
+        if self.gave_up_at.take_if(|gave_up| *gave_up < at).is_some() {
+            self.before = self.wants.clone();
+        }
+    }
+
     /// INV-16: has it held on for too long?
     fn overdue(&self, at: Timestamp, report: Report) {
         let Some(since) = self.alone_since.filter(|_| self.running) else {
@@ -445,7 +509,7 @@ impl<'a> Field<'a> {
             (self.config.algorithm_timeout, self.timed_out),
             (self.config.claim_hold, self.hold_expired),
         ] {
-            if !done && alone > limit + tolerance(limit) {
+            if !done && alone > self.patience(limit) + tolerance(limit) {
                 let id = &self.config.id;
                 report("INV-16", format!("{id} did nothing after {alone:?} alone"));
             }

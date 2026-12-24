@@ -23,8 +23,8 @@ use tracing::{error, info, warn};
 
 use crate::session::{SessionStep, SiteSession};
 use crate::{
-    Agent, AgentConfig, AgentEvent, Detectors, Displays, SignDriver, StartError, StateFile,
-    Stations,
+    Agent, AgentConfig, AgentEvent, Detectors, Displays, Outbox, Reader, SignDriver, StartError,
+    StateFile, Stations,
 };
 
 /// How often to do what is due.
@@ -45,6 +45,8 @@ pub struct FieldConfig {
     pub tls: Option<Tls>,
     /// The file with the agent's state.
     pub state: PathBuf,
+    /// How long telemetry waits for a site that cannot be reached.
+    pub buffer: Duration,
 }
 
 /// The program could not start.
@@ -112,6 +114,10 @@ struct Site {
     servers: Vec<String>,
     session: SiteSession,
     link: Option<Link>,
+    /// The telemetry that it has been sent.
+    told: Reader,
+    /// How often this link had been connected then.
+    connections: u64,
 }
 
 /// An agent ready to run.
@@ -121,6 +127,7 @@ pub struct FieldRunner<D> {
     stations: Stations<Box<dyn Detectors + Send>>,
     clock: Arc<dyn Clock>,
     sites: Vec<Site>,
+    outbox: Outbox,
     tls: Option<Tls>,
     sessions: u64,
     inbox: mpsc::Receiver<Incoming>,
@@ -157,6 +164,8 @@ pub fn start<D: SignDriver>(
         session: SiteSession::new(servers.len(), now),
         servers,
         link: None,
+        told: Reader::default(),
+        connections: 0,
     });
     let (request_sender, requests) = mpsc::channel(CAPACITY);
     let (inbox_sender, inbox) = mpsc::channel(CAPACITY);
@@ -171,6 +180,7 @@ pub fn start<D: SignDriver>(
         agent,
         clock,
         sites: sites.collect(),
+        outbox: Outbox::new(config.buffer),
         tls: config.tls,
         // Counts up from here. No other process starts at the same number.
         sessions: random() >> 1,
@@ -207,6 +217,7 @@ impl<D: SignDriver + Send + 'static> FieldRunner<D> {
             stations: self.stations,
             clock: self.clock,
             sites: self.sites,
+            outbox: self.outbox,
             tls: self.tls,
             last_id: self.sessions,
             inbox: self.inbox_sender,
@@ -386,6 +397,8 @@ struct Sessions<D> {
     stations: Stations<Box<dyn Detectors + Send>>,
     clock: Arc<dyn Clock>,
     sites: Vec<Site>,
+    /// Telemetry, also for the sites that cannot be reached.
+    outbox: Outbox,
     last_id: u64,
     /// For new links.
     inbox: mpsc::Sender<Incoming>,
@@ -425,6 +438,7 @@ impl<D> Sessions<D> {
                     }
                     SessionStep::Down => {
                         info!(field_processor = %self.id, site = %site.id, "site lost");
+                        Outbox::lost(now, &mut site.told);
                         self.worker.send(Work::Disconnected(now, site.id.clone()));
                         let _ = self
                             .events
@@ -435,7 +449,28 @@ impl<D> Sessions<D> {
             }
         }
         if let Some(telemetry) = self.stations.take(self.clock.now().wall) {
-            self.send_to_sites(&subject::telemetry(&self.id), &telemetry);
+            self.outbox.push(now, &telemetry);
+        }
+        self.send_telemetry();
+    }
+
+    /// Sends each site what it has not been sent yet.
+    fn send_telemetry(&mut self) {
+        let now = self.clock.now().uptime;
+        for site in &mut self.sites {
+            if site.session.up().is_some()
+                && let Some(link) = &site.link
+            {
+                // It may have been broken for so short a time that the session has not noticed.
+                let connections = link.connections();
+                if site.connections != connections {
+                    site.connections = connections;
+                    Outbox::lost(now, &mut site.told);
+                }
+                if let Some(telemetry) = self.outbox.take(now, &mut site.told) {
+                    link.send(subject::telemetry(&self.id), telemetry);
+                }
+            }
         }
     }
 
@@ -485,7 +520,8 @@ impl<D> Sessions<D> {
             Done::Report(report) => self.send_to_sites(&subject::report(&self.id), &report),
             Done::Shown(mut shown) => {
                 self.id.as_str().clone_into(&mut shown.field_processor_id);
-                self.send_to_sites(&subject::telemetry(&self.id), &shown);
+                self.outbox.push(self.clock.now().uptime, &shown);
+                self.send_telemetry();
             }
             Done::GaveUp(event) => {
                 warn!(field_processor = %self.id, ?event, "no site can be reached");

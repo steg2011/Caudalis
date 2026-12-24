@@ -621,6 +621,7 @@ impl Lab {
             sites: ["a", "b"].map(|site| (site.into(), servers(site))).into(),
             tls: Some(self.pki.of(&format!("field-{field}"))),
             state: self.dir.join(format!("{field}.state")),
+            buffer: Duration::from_secs(3_600),
         };
         let (record, field) = (self.record.clone(), field.clone());
         let driver = Signs(record.clone());

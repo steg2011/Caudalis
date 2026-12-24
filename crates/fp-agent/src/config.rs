@@ -17,6 +17,8 @@ use crate::{
 const NONE: Duration = Duration::ZERO;
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
+/// PROVISIONAL (spec 015, A5). No document says how long.
+const BUFFER: Duration = Duration::from_secs(3_600);
 /// How long a field processor may take to find a site after a restart.
 const RECONNECT: Duration = Duration::from_secs(10);
 
@@ -29,6 +31,8 @@ pub struct Program {
     pub drivers: DriversConfig,
     /// Where to answer who asks whether the program is well.
     pub health: SocketAddr,
+    /// The socket for somebody at the cabinet.
+    pub cabinet: PathBuf,
 }
 
 /// Reads the configuration file. `deploy/config/fp-agent.conf` explains each line.
@@ -37,6 +41,7 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
     let mut id = "".into();
     let mut state = PathBuf::new();
     let mut health = SocketAddr::from(([127, 0, 0, 1], 8_082));
+    let mut cabinet = PathBuf::from("/run/caudalis-fp-agent/cabinet");
     let mut sites: BTreeMap<SiteId, Vec<String>> = BTreeMap::new();
     let mut all_servers = BTreeSet::new();
     let mut devices = BTreeMap::new();
@@ -44,6 +49,7 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
     let mut drivers = DriversConfig::default();
     let mut driven = BTreeSet::new();
     let mut tls = None;
+    let mut buffer = BUFFER;
     let mut agent = AgentConfig {
         id: "".into(),
         devices: BTreeMap::new(),
@@ -60,6 +66,8 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             "field-processor" => id = identifier(&line, line.exactly::<1>()?[0])?.into(),
             "state" => state = line.path()?,
             "health" => health = line.address()?,
+            "cabinet-socket" => cabinet = line.path()?,
+            "buffer" => buffer = line.time_within(RECONNECT, 1_440 * MINUTE)?,
             "tls" => tls = Some(Tls::from_line(&line)?),
             "cabinet-tls" => drivers.tls = Some(Tls::from_line(&line)?),
             "no-tls" => line.exactly::<0>().map(|_| ())?,
@@ -152,9 +160,11 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             sites,
             tls,
             state,
+            buffer,
         },
         drivers,
         health,
+        cabinet,
     })
 }
 
@@ -173,30 +183,36 @@ fn device(line: &Line) -> Result<(DeviceId, DeviceConfig), BadSettings> {
     };
     let fallback = match rest {
         [] => None,
-        [word] => Some(value(line, kind, word)?),
+        [word] => Some(kind.value(word).map_err(|error| line.wrong(error))?),
         _ => return Err(line.wrong("too many words")),
     };
     let config = DeviceConfig {
         kind,
-        default: value(line, kind, default)?,
+        default: kind.value(default).map_err(|error| line.wrong(error))?,
         fallback,
     };
     Ok((identifier(line, id)?.into(), config))
 }
 
-fn value(line: &Line, kind: DeviceKind, word: &str) -> Result<OutputValue, BadSettings> {
-    let value = match kind {
-        DeviceKind::Speed => Value::SpeedKmh(line.parse(word)?),
-        DeviceKind::Message => Value::Text(word.to_owned()),
-        DeviceKind::Lane => Value::Lane(match word {
-            "open" => LaneState::Open.into(),
-            "merge-left" => LaneState::MergeLeft.into(),
-            "merge-right" => LaneState::MergeRight.into(),
-            "closed" => LaneState::Closed.into(),
-            _ => return Err(line.wrong("a lane is open, merge-left, merge-right or closed")),
-        }),
-    };
-    Ok(value.into())
+impl DeviceKind {
+    /// Reads a value as people write it. The error is for them.
+    pub fn value(self, word: &str) -> Result<OutputValue, String> {
+        let value = match self {
+            Self::Speed => {
+                let kmh = word.parse();
+                Value::SpeedKmh(kmh.map_err(|_| format!("{word:?} is not a speed in km/h"))?)
+            }
+            Self::Message => Value::Text(word.to_owned()),
+            Self::Lane => Value::Lane(match word {
+                "open" => LaneState::Open.into(),
+                "merge-left" => LaneState::MergeLeft.into(),
+                "merge-right" => LaneState::MergeRight.into(),
+                "closed" => LaneState::Closed.into(),
+                _ => return Err("a lane is open, merge-left, merge-right or closed".into()),
+            }),
+        };
+        Ok(value.into())
+    }
 }
 
 #[cfg(test)]
@@ -256,6 +272,7 @@ mod tests {
             ("algorithm-timeout 0s", "from 10s"),
             ("expiry-tolerance 6s", "from 0ns to 5s"),
             ("snapshot-every 0s", "from 1s to 10s"),
+            ("buffer 1441min", "from 10s"),
             ("site b x:1", "x:1 is there already"),
             ("site b y:1 y:1", "y:1 is there already"),
         ] {

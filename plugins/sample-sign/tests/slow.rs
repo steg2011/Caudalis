@@ -303,6 +303,7 @@ fn a_slow_driver_costs_no_session() {
         sites: [("a".into(), vec![rig.server.clone()])].into(),
         tls: None,
         state: rig.dir.join("state"),
+        buffer: Duration::from_secs(3_600),
     };
     let signs = RemoteSigns::start(drivers, rig.clock.clone()).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
