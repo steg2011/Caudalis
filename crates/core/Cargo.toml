@@ -16,3 +16,6 @@ caudalis-lease.workspace = true
 caudalis-proto.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

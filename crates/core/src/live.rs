@@ -51,6 +51,17 @@ impl LiveState {
         self.devices.get(device).map(|live| &live.report)
     }
 
+    /// Has this device been reported on lately?
+    pub fn heard(&self, now: Uptime, device: &DeviceId) -> bool {
+        let live = self.devices.get(device);
+        live.is_some_and(|live| now.since(live.heard_at) < STALE_AFTER)
+    }
+
+    /// Every device ever reported on.
+    pub fn devices(&self) -> impl Iterator<Item = (&DeviceId, &DeviceReport)> {
+        self.devices.iter().map(|(id, live)| (id, &live.report))
+    }
+
     /// Can a plan count on this device? Not if it is silent, faulty, or in the hands of
     /// somebody at the cabinet, since no command from here would show on it (ADR 0006).
     pub fn available(&self, now: Uptime, device: &DeviceId) -> bool {

@@ -1,181 +1,18 @@
 //! Response plans in the core: INV-14, INV-18, INV-19, INV-21 and INV-32.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+mod common;
 
-use caudalis_control::{Conflict, Incident, IncidentKind, PlanState, Proposal, RoadModel, fixture};
+use std::collections::BTreeSet;
+
+use caudalis_control::{Conflict, fixture};
 use caudalis_core::{
-    Alarm, ClearError, CommandStatus, Commander, ConfirmError, DEFAULT_VALIDITY, Dispatch,
-    PlanStatus, ProposalId, SiteConfig, SiteCore,
+    Alarm, ClearError, CommandStatus, ConfirmError, DEFAULT_VALIDITY, Dispatch, PlanStatus,
 };
-use caudalis_lease::{LeaseConfig, LeaseManager, MemoryStore, Scope, StoreReply};
+use caudalis_proto::DeviceId;
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{
-    AckResult, CommandAction, DeviceReport, PlanClaim, PlanValue, Slots, StateReport,
-};
-use caudalis_proto::{DeviceId, Now, PlanId, Timestamp, Uptime};
-
-const PLAN_TIMEOUT: u64 = 3_000;
-
-fn up(millis: u64) -> Uptime {
-    Uptime::from_millis(millis)
-}
-
-fn at(millis: u64) -> Now {
-    Now {
-        wall: Timestamp::from_millis(1_000_000 + millis),
-        uptime: up(millis),
-    }
-}
-
-fn road_devices(road: &RoadModel) -> BTreeSet<DeviceId> {
-    road.corridors[fixture::CORRIDOR]
-        .gantries
-        .iter()
-        .flat_map(|g| g.speed.iter().chain(g.lanes.values()).chain(&g.message))
-        .cloned()
-        .collect()
-}
-
-/// Every device of the fixture road, on one obedient field processor.
-struct Road {
-    revision: u64,
-    claims: BTreeMap<DeviceId, BTreeMap<String, PlanValue>>,
-    faulty: BTreeSet<DeviceId>,
-}
-
-impl Road {
-    fn new() -> Self {
-        let devices = road_devices(&fixture::road());
-        Self {
-            revision: 0,
-            claims: devices.into_iter().map(|d| (d, BTreeMap::new())).collect(),
-            faulty: BTreeSet::new(),
-        }
-    }
-
-    fn apply(&mut self, dispatch: &Dispatch) {
-        let command = &dispatch.command;
-        let claims = self.claims.get_mut(command.device_id.as_str()).unwrap();
-        let plan: PlanClaim = command.plan.clone().unwrap();
-        self.revision += 1;
-        if command.action() == CommandAction::Release {
-            claims.remove(&plan.plan_id);
-        } else {
-            let value = PlanValue {
-                claim: Some(plan.clone()),
-                value: command.value.clone(),
-            };
-            claims.insert(plan.plan_id, value);
-        }
-    }
-
-    fn report(&self) -> StateReport {
-        let devices = self.claims.iter().map(|(device, claims)| DeviceReport {
-            device_id: device.as_str().into(),
-            output: None,
-            slots: Some(Slots {
-                plans: claims.values().cloned().collect(),
-                ..Slots::default()
-            }),
-            faulty: self.faulty.contains(device),
-        });
-        StateReport {
-            field_processor_id: "fp1".into(),
-            revision: self.revision,
-            snapshot: true,
-            devices: devices.collect(),
-        }
-    }
-}
-
-struct Bench {
-    now: u64,
-    store: MemoryStore,
-    core: SiteCore,
-    road: Road,
-}
-
-impl Bench {
-    /// A node in control that has heard from every device.
-    fn new() -> Self {
-        let mut bench = Self {
-            now: 0,
-            store: MemoryStore::default(),
-            core: core("a1", 100),
-            road: Road::new(),
-        };
-        bench.wait(5);
-        bench.core.on_report(up(bench.now), &bench.road.report());
-        bench
-    }
-
-    /// Lets time pass with a tick every millisecond.
-    fn wait(&mut self, millis: u64) {
-        for _ in 0..millis {
-            self.now += 1;
-            self.tick();
-        }
-    }
-
-    fn tick(&mut self) {
-        let now = at(self.now);
-        if let Some(request) = self.core.on_tick(now) {
-            let outcome = self.store.apply(now.uptime, &request.scope, &request.op);
-            let id = request.id;
-            self.core
-                .on_store_reply(now.uptime, &StoreReply { id, outcome });
-        }
-    }
-
-    fn propose(&mut self, incident: Incident) -> (ProposalId, Proposal) {
-        let (id, proposal) = self.core.propose(at(self.now), incident).unwrap();
-        (id, proposal.clone())
-    }
-
-    fn confirm(&mut self, id: ProposalId) -> Result<(PlanId, Vec<Dispatch>), ConfirmError> {
-        self.core.confirm(at(self.now), id, false)
-    }
-
-    /// The signs do as they are told, answer, and report.
-    fn obey(&mut self, dispatches: &[Dispatch]) {
-        for dispatch in dispatches {
-            self.road.apply(dispatch);
-            let ack = dispatch.command.ack(AckResult::Applied, "");
-            self.core.on_ack(&ack);
-        }
-        self.report();
-    }
-
-    fn report(&mut self) {
-        self.core.on_report(up(self.now), &self.road.report());
-    }
-}
-
-fn core(node: &str, boot: u64) -> SiteCore {
-    let config = LeaseConfig::new(Scope("all".into()), node.into(), "a".into(), 3);
-    let lease = LeaseManager::new(config, boot, up(0));
-    let commander = Commander::new(lease, vec!["a1".into(), "b1".into()], DEFAULT_VALIDITY);
-    let planner = PlanState {
-        road: fixture::road(),
-        ..PlanState::default()
-    };
-    let config = SiteConfig {
-        plan_timeout: Duration::from_millis(PLAN_TIMEOUT),
-    };
-    SiteCore::new(config, commander, planner)
-}
-
-fn incident(id: &str, position_m: u32, lane: u8) -> Incident {
-    Incident {
-        id: id.into(),
-        kind: IncidentKind::Accident,
-        corridor: fixture::CORRIDOR.into(),
-        position_m,
-        blocked_lanes: [lane].into(),
-    }
-}
+use caudalis_proto::field::{AckResult, CommandAction};
+use common::{Bench, Disk, PLAN_TIMEOUT, at, core, incident, up};
 
 fn speed_on(dispatches: &[Dispatch], device: &str) -> Option<Value> {
     let command = dispatches.iter().find(|d| d.command.device_id == device);
@@ -339,7 +176,7 @@ fn inv_21_another_node_learns_the_plans_from_reports_and_can_clear_them() {
     bench.obey(&sent);
 
     // The node dies. Another starts with nothing but the lease store.
-    bench.core = core("a2", 200);
+    bench.core = core("a2", 200, Disk::default());
     bench.now += 10_000;
     bench.wait(5);
     assert!(bench.core.active_plans(up(bench.now)).is_empty());

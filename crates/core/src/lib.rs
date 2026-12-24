@@ -8,10 +8,20 @@
 
 mod commander;
 mod commands;
+mod journal;
 mod live;
+mod log;
+mod projection;
+mod replica;
 mod site;
 
 pub use commander::{Commander, Dispatch, NotInControl};
 pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order};
 pub use live::{LiveState, STALE_AFTER};
-pub use site::{Alarm, ClearError, ConfirmError, PlanStatus, ProposalId, SiteConfig, SiteCore};
+pub use log::{Extent, LogStore, LogStoreError, StoredLog};
+pub use projection::Projection;
+pub use replica::{Replica, ReplicaConfig};
+pub use site::{
+    Alarm, ClearError, ConfirmError, HandoverError, PlanStatus, ProposalId, ProposeError,
+    SiteConfig, SiteCore,
+};

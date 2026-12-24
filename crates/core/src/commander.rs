@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use caudalis_lease::{LeaseEvent, LeaseManager, StoreReply, StoreRequest};
 use caudalis_proto::field::{Command, CommandAck};
-use caudalis_proto::{DeviceId, NodeId, Now, Uptime};
+use caudalis_proto::{DeviceId, NodeId, Now, SiteId, Uptime};
 
 use crate::{CommandDesk, CommandStatus, Order};
 
@@ -76,12 +76,19 @@ impl Commander {
         })
     }
 
-    /// Does what is due. Returns the next request for the lease store.
-    pub fn on_tick(&mut self, now: Now) -> Option<StoreRequest> {
+    /// Gives up control in favour of a site, at once (INV-02). Returns the desk of the
+    /// tenure that this ends.
+    pub fn release(&mut self, now: Uptime, to: SiteId) -> Option<CommandDesk> {
+        self.lease.release(now, to).then(|| self.desk.take())?
+    }
+
+    /// Does what is due. Returns the next request for the lease store. A node that is not
+    /// `ready` does not compete for the lease (INV-24).
+    pub fn on_tick(&mut self, now: Now, ready: bool) -> Option<StoreRequest> {
         if let Some(desk) = &mut self.desk {
             desk.on_tick(now.wall);
         }
-        self.lease.poll(now.uptime)
+        self.lease.poll(now.uptime, ready)
     }
 
     /// Takes a reply from the lease store.
@@ -129,7 +136,7 @@ mod tests {
     }
 
     fn drive(commander: &mut Commander, store: &mut MemoryStore, now: u64) {
-        if let Some(request) = commander.on_tick(both(now)) {
+        if let Some(request) = commander.on_tick(both(now), true) {
             let outcome = store.apply(at(now), &request.scope, &request.op);
             let reply = StoreReply {
                 id: request.id,

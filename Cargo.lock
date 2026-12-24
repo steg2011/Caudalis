@@ -93,6 +93,7 @@ dependencies = [
  "caudalis-control",
  "caudalis-lease",
  "caudalis-proto",
+ "proptest",
  "thiserror",
  "tracing",
 ]
