@@ -19,7 +19,8 @@ pub struct StoredLog {
     pub tries: BTreeMap<EventId, u32>,
 }
 
-/// Where a node keeps its copy of the event log. Everything is on disk when a call returns.
+/// Where a node keeps its copy of the event log. An event is on disk when a call returns. The
+/// notes about it must outlive the process, but need not outlive a power failure.
 pub trait LogStore {
     /// Reads all of it.
     fn load(&self) -> Result<StoredLog, LogStoreError>;

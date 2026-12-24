@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +15,11 @@ pub enum Event {
         node: String,
         epoch: u64,
         until: Uptime,
+    },
+    /// A node gave up control before it had to.
+    Ended {
+        node: String,
+        epoch: u64,
     },
     Alarm {
         node: String,
@@ -122,6 +127,13 @@ impl Record {
                     }
                     last = Some((node, *epoch, *until));
                 }
+                Event::Ended { node, epoch } => {
+                    if let Some((holder, held, end)) = &mut last
+                        && (*holder, *held) == (node.as_str(), *epoch)
+                    {
+                        *end = *at.min(end);
+                    }
+                }
                 Event::Decided {
                     field,
                     command,
@@ -187,13 +199,18 @@ impl Record {
     /// The end of the record, for a failure message.
     pub fn tail(&self) -> String {
         let entries = self.entries();
-        let interesting = |entry: &&Entry| !matches!(entry.event, Event::Showed { .. });
-        let mut lines = BTreeSet::new();
-        for (n, entry) in entries.iter().filter(interesting).enumerate() {
-            if !matches!(entry.event, Event::Decided { .. } | Event::Authority { .. }) {
-                lines.insert((n, format!("{} {:?}", entry.at, entry.event)));
+        let interesting =
+            |entry: &&Entry| !matches!(entry.event, Event::Showed { .. } | Event::Decided { .. });
+        let mut lines = Vec::new();
+        let mut authority = None;
+        for entry in entries.iter().filter(interesting) {
+            if let Event::Authority { node, epoch, .. } = &entry.event
+                && authority.replace((node.clone(), *epoch)) == Some((node.clone(), *epoch))
+            {
+                continue;
             }
+            lines.push(format!("{} {:?}", entry.at, entry.event));
         }
-        lines.into_iter().map(|(_, l)| l + "\n").collect()
+        lines.join("\n")
     }
 }

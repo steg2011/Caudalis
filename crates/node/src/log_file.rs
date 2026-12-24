@@ -61,7 +61,8 @@ impl LogFile {
         })
     }
 
-    fn write(&self, entry: Entry) -> Result<(), LogStoreError> {
+    /// Without `sync` the entry outlives this process, but not a power failure.
+    fn write(&self, entry: Entry, sync: bool) -> Result<(), LogStoreError> {
         let entry = JournalEntry { entry: Some(entry) }.encode_to_vec();
         let mut bytes = Vec::with_capacity(HEADER + entry.len());
         bytes.extend((entry.len() as u32).to_le_bytes());
@@ -70,7 +71,8 @@ impl LogFile {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let end = open.end;
         let written = open.file.write_all_at(&bytes, end);
-        match written.and_then(|()| open.file.sync_data()) {
+        let sync = |()| if sync { open.file.sync_data() } else { Ok(()) };
+        match written.and_then(sync) {
             Ok(()) => {
                 open.end += bytes.len() as u64;
                 Ok(())
@@ -116,16 +118,17 @@ impl LogStore for LogFile {
     }
 
     fn append(&self, record: &LogRecord) -> Result<(), LogStoreError> {
-        self.write(Entry::Record(record.clone()))
+        self.write(Entry::Record(record.clone()), true)
     }
 
     fn trying(&self, event: EventId, attempt: u32) -> Result<(), LogStoreError> {
         let event = Some(event.into());
-        self.write(Entry::Trying(Try { event, attempt }))
+        // The count is there to survive an event that kills the process, and no more.
+        self.write(Entry::Trying(Try { event, attempt }), false)
     }
 
     fn processed(&self, event: EventId) -> Result<(), LogStoreError> {
-        self.write(Entry::Processed(event.into()))
+        self.write(Entry::Processed(event.into()), false)
     }
 }
 

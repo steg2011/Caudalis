@@ -315,6 +315,7 @@ impl Lab {
                         Ok(NodeEvent::Authority { epoch, until }) => {
                             record.add(Event::Authority { node, epoch, until });
                         }
+                        Ok(NodeEvent::Ended { epoch }) => record.add(Event::Ended { node, epoch }),
                         Ok(NodeEvent::Alarm(alarm)) => record.add(Event::Alarm { node, alarm }),
                         Err(broadcast::error::RecvError::Lagged(n)) => panic!("lost {n} events"),
                         Err(broadcast::error::RecvError::Closed) => return,

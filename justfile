@@ -13,7 +13,7 @@ _fmt:
     cargo fmt --all --check
 
 _clippy:
-    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy --workspace --all-targets --locked --features caudalis-integration/docker -- -D warnings
 
 # The field processor target. Type-checking needs no cross linker.
 _check-arm:
@@ -30,9 +30,14 @@ sim seeds="5000":
 sim-replay seed scenario="random":
     cargo run --release --locked -p caudalis-sim -- replay {{seed}} {{scenario}}
 
-# Slow tier against real etcd, NATS and Postgres.
+# Slow tier against real etcd and NATS. Needs Docker.
 integration:
-    @echo "not implemented yet"; exit 1
+    cargo nextest run --locked --no-fail-fast -p caudalis-integration --features docker
+
+# Removes what a run of `just integration` left behind that was killed.
+integration-clean:
+    docker ps --all --quiet --filter label=caudalis-lab | xargs --no-run-if-empty docker rm --force --volumes
+    docker network prune --force --filter label=caudalis-lab
 
 _hooks:
     scripts/test-claude-hooks.sh

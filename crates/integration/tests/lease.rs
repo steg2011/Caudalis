@@ -179,10 +179,16 @@ fn compete(node: &'static str, members: &[String], record: &Record, stop: &Atomi
             if let Some(epoch) = lease.authority(now) {
                 let until = lease.fence_at().unwrap();
                 let node = node.to_owned();
+                let ended = Event::Ended {
+                    node: node.clone(),
+                    epoch,
+                };
                 record.add(Event::Authority { node, epoch, until });
                 if rng.chance(5) {
                     let to = if rng.chance(500) { "a" } else { "b" };
-                    lease.release(record.now(), to.into());
+                    if lease.release(record.now(), to.into()) {
+                        record.add(ended);
+                    }
                 }
             }
         }

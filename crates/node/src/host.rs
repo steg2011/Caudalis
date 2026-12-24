@@ -94,6 +94,12 @@ pub enum NodeEvent {
         /// When that ends.
         until: Uptime,
     },
+    /// This node has given up control, or has found that it lost it. After a release that is
+    /// earlier than the last `Authority` said.
+    Ended {
+        /// The epoch.
+        epoch: u64,
+    },
     /// Something an operator must be told.
     Alarm(Alarm),
 }
@@ -357,7 +363,10 @@ impl Node {
             self.send(&to, subject::node_peer(&to), &message);
         }
         // Their commands have been reported by alarms.
-        self.core.take_ended();
+        for desk in self.core.take_ended() {
+            let epoch = desk.epoch();
+            self.tell(NodeEvent::Ended { epoch });
+        }
     }
 
     fn tell(&self, event: NodeEvent) {

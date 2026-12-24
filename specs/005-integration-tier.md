@@ -31,7 +31,7 @@ Crates:
   `crates/integration` has the harness and the scenarios. `lease` and `control` gain no
   dependency.
 - A2. New dependencies: `etcd-client` in `etcd`; `async-nats` and `tokio` in `host`, `node`
-  and `fp-agent`.
+  and `fp-agent`; `futures-util` in `host`, which `async-nats` brings along in any case.
 
 Clocks:
 
@@ -44,8 +44,9 @@ Lease store:
 - A4. The epoch is a counter beside the lease key, incremented in the transaction that takes
   the lease, as `crates/lease/src/store.rs` says.
 - A5. etcd counts a TTL in whole seconds, and the smallest it grants follows from its election
-  timeout. The adapter asks for the TTL rounded up and reports what etcd granted, less the
-  fraction of a second that etcd may have rounded away.
+  timeout. The adapter asks for the TTL rounded up and reports what etcd says is left. etcd
+  rounds that down, and the lease manager counts it from before it asked, so the node always
+  believes that it has less time than it has.
 - A6. etcd 3.5.10 or later is needed. From then on a deposed leader no longer answers a
   keep-alive.
 
@@ -72,7 +73,8 @@ Files:
 - A12. The event log is one file of records, each with its length and a checksum. A record
   that was cut short by a crash is dropped at the start. If a checksum is wrong the damaged
   file is kept beside the new one, the records before the damage are used, and the rest is
-  fetched from the other nodes.
+  fetched from the other nodes. Events are synced to the disk. The count of tries is only
+  written: it must outlive a process that an event kills, not a power failure.
 - A13. The disk is written from the node's only task. A disk that hangs for longer than the
   fence therefore costs the node the lease, which is what should happen.
 
@@ -84,6 +86,9 @@ Harness:
   can cut it without closing it, as a dead link does. That includes the links between etcd
   members.
 - A15. etcd's election timeout is 500 ms, as spec 002 A7 assumes.
+- A16. The leader of etcd is moved to the node in control before each fault, so that what
+  takes the node takes the leader too. That is the worst case for the interruption.
+- A17. Messages between sites take 5 ms each way.
 
 ## Invariants touched
 
