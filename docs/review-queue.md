@@ -1,0 +1,73 @@
+# Review queue
+
+Every milestone merged into `main` without a human review, oldest first. For each: what it
+added, the assumptions that need a yes or no, and what to read first. The full list of
+assumptions is under the Assumptions heading of each spec; the ones here are those that would
+cost most to change later, or that affect what drivers see.
+
+Delete an entry once you have reviewed it.
+
+## Open questions, with provisional defaults
+
+`docs/architecture.md` leaves these open. The code does not decide them. Where it needs a
+value it takes one from the configuration.
+
+| Question | What the code does now |
+| --- | --- |
+| Break-glass procedure to force one site active | Nothing. A site without the other site and the witness stays passive. |
+| Claim hold time when both sites are unreachable | `hold_time` must be configured; there is no default. The simulator uses 60 s. |
+| Plan acknowledgement timeout | `plan_timeout` must be configured; there is no default. The simulator uses 3 s. |
+| Who may sign plugins | Not reached yet. |
+| Operator identity and sessions | Not reached yet. |
+| Operator UI stack | Out of scope of this run. |
+
+## M0 Scaffold: pull request 1, merged 2026-12-24 as f8f53a1
+
+- **Added:** the workspace, toolchain pin, `just` recipes, lints that enforce CLAUDE.md, CI,
+  and the Claude hooks. Edited CLAUDE.md (setup line, read the Handoff first) and README.md.
+- **Confirm:** 000 A2 (tools are built from crates.io, not downloaded as binaries).
+- **Read first:** `justfile`, `clippy.toml`, `.github/workflows/check.yml`.
+
+## M1 One command end to end: pull request 2, merged 2026-12-24 as c9dc5d2
+
+- **Added:** the field protocol, command acceptance by epoch, sequence and expiry in the
+  field processor agent, the gateway, the core's command tracking, and the simulator.
+- **Confirm:** 001 A9 (a command nobody acknowledged is not repeated by itself), A10 (a
+  restart finishes a command that was interrupted between saving and showing), A3 and A4
+  (what counts as an epoch seen).
+- **Read first:** `crates/fp-agent/src/acceptance.rs`, then `crates/sim/src/checks.rs`.
+
+## M2 Lease and fencing: pull request 3, merged 2026-12-24 as a6de8c9
+
+- **Added:** the lease manager with self-fencing, a model of a five-member etcd, and the
+  outage scenarios.
+- **Confirm:** 002 A2 (TTL 2 s, fence 300 ms earlier), A3 (needs `CLOCK_BOOTTIME`), A5 (a
+  holder may resume under the same epoch), A7 (assumed etcd tuning).
+- **Read first:** `crates/lease/src/manager.rs` and `crates/lease/src/store.rs`.
+- **Known limit:** the timings are modelled, not measured. M5 is to measure them.
+
+## M3 Slots, claims and plans: pull request 4, merged 2026-12-24 as 98cbd21
+
+- **Added:** priority slots and claims in the field processor, response plans as pure
+  functions over a road model, operator confirmation, and alarms for signs that stop
+  following a plan.
+- **Confirm:** 003 A16 (a skipped sign that returns can break the INV-13 speed step; the
+  system raises an alarm, and the docs do not cover it), A12 and A13 (sign choice and speed
+  steps), A18 (priorities, speeds and texts are placeholders until the road authority gives a
+  table), A5 to A9 (fallback behaviour), A25 (reading state saved by M2).
+- **Read first:** `crates/control/src/plan.rs`, then `crates/fp-agent/src/slots.rs`.
+
+## M4 Replication and handover: pull request 5
+
+- **Added:** the operator event log at all four nodes, projections with final deletion, drift
+  detection and repair, the readiness gate, setting aside bad events, planned handover, and
+  runs in which some machines play another release.
+- **Confirm:** 004 A5 (a deletion beats every later edit, and entity IDs are never reused),
+  A7 (an operator's action waits for neither the disk nor another node, so losing a node can
+  lose its last events), A8 (the road corrects the log), A9 (a node alone starts after 10 s),
+  A14 (a handover is called off after 500 ms).
+- **Not met in full:** INV-29 asks for the previous release's binaries. There are none yet, so
+  the harness changes messages on the wire (A16).
+- **Read first:** `crates/core/src/replica.rs`, `crates/core/src/projection.rs`, then
+  `crates/sim/tests/replication.rs`.
+- **Known limit:** a node keeps the state of every command of its tenure in memory.
