@@ -53,14 +53,14 @@ the design hopes for, and tests keep the two together.
 
 ## Handoff
 
-- **Open** as pull request 18, on 17.
+- **Merged** as pull request 18, 2026-12-24, 1ea15d8.
 - **Done:** both steps, and what the review by a fresh agent found in the procedures: adding members back
   after `ETCD_FORCE_NEW_CLUSTER`, a diagnosis that works without a quorum, the loss of both sites, a change
   of authority that would have stopped the lease store, and "Tried by" lines that claimed too much.
 - **Next:** play the procedures that say "nobody has tried this" on a test installation, first "Three
   members are lost for good" and "Change an authority".
 - **Failing:** nothing.
-- **Blocked:** the merge, until GitHub Actions runs.
+- **Blocked:** nothing.
 - **Known limits of the test** (`crates/cli/tests/runbooks.rs`): it compares names, not arguments, times or
   quoted messages, and does not look at the options of `etcdctl`, `podman` and `systemctl`. AC3 was checked by
   reading. AC4 covers setting the key, not the restarts around it.

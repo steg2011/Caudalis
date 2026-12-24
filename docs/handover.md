@@ -1,18 +1,18 @@
 # Handover
 
 For somebody, or a session of Claude Code, who takes this repository over and has seen nothing of how it
-was made. Written on 2026-12-24, when the first unattended run was ended by its owner.
+was made. First written on 2026-12-24 at the end of the first unattended run, and kept up to date since by the
+second.
 
 Read in this order: `CLAUDE.md`, this file, `docs/review-queue.md`, and the Handoff at the end of the
 spec that you work on.
 
 ## In one minute
 
-- `main` has milestones 0 to 11 and is green.
-- Milestones 12 to 17 are finished and tested on the development machine, and are **open as a stack of pull
-  requests**, each on the one before. They wait for one thing: GitHub Actions does not start, because of the
-  billing of the account. Nothing was merged without CI, on purpose.
-- Milestone 18, strengthening, has its spec and the first of five steps, on a branch.
+- `main` has milestones 0 to 17. GitHub Actions runs again, and is the gate: a pull request is merged when its
+  checks are green.
+- Milestone 18, strengthening, is under way: `specs/018-strengthening.md`. With it goes an audit of the
+  test of every invariant.
 - Everything has been tried in simulation and in Docker. **Nothing has ever run on real machines, with
   systemd, or with a real sign.**
 - No person has reviewed any of it yet.
@@ -33,50 +33,32 @@ spec that you work on.
 | M9 Deployment, lab | 009 | 10 | Merged as c2d13f2 |
 | M10 Identities, TLS | 010 | 11 | Merged as 6f6819c |
 | M11 Versioned road | 011 | 12 | Merged as 9ebbdc2 |
-| M12 History, audit log | 012 | 13, `m12/history` | Open. **Blocked by CI** |
-| M13 Availability probe | 013 | 14, `m13/probe` | Open on 13. Blocked by CI |
-| M14 Admin CLI | 014 | 15, `m14/admin-cli` | Open on 14. Blocked by CI |
-| M15 Field hardening | 015 | 16, `m15/field-hardening` | Open on 15. Blocked by CI |
-| M16 Metrics, logs | 016 | 17, `m16/observability` | Open on 16. Blocked by CI |
-| M17 Runbooks | 017 | 18, `m17/runbooks` | Open on 17. Blocked by CI |
-| This handover | | 19, `workspace/handover` | Open on 18. Blocked by CI |
-| M18 Strengthening | 018 | none, `m18/strengthen` | Step 1 of 5 done, **not reviewed**. Steps 2 to 5 not started |
+| M12 History, audit log | 012 | 13 | Merged as bcd7044 |
+| M13 Availability probe | 013 | 14 | Merged as 3a4613d |
+| M14 Admin CLI | 014 | 15 | Merged as ebd22d9 |
+| M15 Field hardening | 015 | 16 | Merged as 28a87f2 |
+| M16 Metrics, logs | 016 | 17 | Merged as 4838ad7 |
+| M17 Runbooks | 017 | 18 | Merged as 1ea15d8 |
+| M18 Strengthening | 018 | 21, 22 | Step 1 of 5 |
 
-### How to merge the stack
-
-1. The owner of the account fixes "Billing & plans" on GitHub. Until then every job ends at once with "The
-   job was not started because recent account payments have failed or your spending limit needs to be
-   increased".
-2. Start the checks of pull request 13 again (Re-run all jobs). When they are green, merge it with a merge
-   commit, not squashed, because the next ones contain its commits.
-3. Change the base of pull request 14 to `main`, wait for green, merge. And so on to 19.
-4. Log each merge in `docs/review-queue.md`.
+`docs/review-queue.md` says what each brought, what to confirm, and lists the pull requests that belong to no
+milestone.
 
 ## Tests
 
-Last runs, all on the development machine (4 cores), as CI does not start:
-
-| Branch | `just check` | `just integration` | `just lab-test` | Simulation |
-| --- | --- | --- | --- | --- |
-| `m14/admin-cli` | 457 passed | 36 passed | 4 passed | 1,500 seeds, 3,960 runs, none failed |
-| `m15/field-hardening` | 473 passed | 38 passed | 4 passed | 1,500 seeds, 3,960 runs, none failed |
-| `m16/observability` | 483 passed | as `m17` | as `m17` | |
-| `m17/runbooks` | 487 passed | 40 passed | 4 passed | |
-| `m18/strengthen` | 491 passed | 40 passed | not run | not run beyond `just check` |
-
-`just arm` on `m17/runbooks`: 113 passed. That was at the last commit of the branch; the other runs were one
-commit earlier, before a change to a single test of the agent. `just check` ran again on `m12` (419 passed), `m13`
-(438) and `m14` (457) at their last commits, but `just integration` and `just lab-test` did not. They had passed there
-before the first status of the history was corrected in `crates/noded`.
+CI runs `just check`, `just integration`, `just lab-test` and `just arm` for every pull request and for `main`.
+It is green for every merge in the table. The simulation with many seeds is run by hand.
 
 **Failing:** nothing known.
 
-**Were flaky, and have been put right on the last day.** Look here first if they come back:
+**Were flaky, and have been put right.** Look here first if they come back:
 
 - `inv_18_26_the_history_tells_what_happened` (lab). It believed a node that had just started and said that its
   history was well, before the database had been asked. The node was wrong, and is corrected.
 - `an_agent_without_a_site_lives_and_is_not_ready`. It expected telemetry to wait for exactly 0 seconds, and failed in
   the ARM emulator. The test was wrong.
+- `inv_28_30_an_upgrade_goes_from_one_site_to_the_other` (lab). The database was called healthy before it took
+  connections. The health check of the lab was wrong.
 
 **Sensitive to a slow machine.** All of the slow tier measures time. The lab allows 10 s for a takeover, because it
 shares its machine; the limit of 5 s (INV-26) is asserted in the scenarios of `just integration`. If one of these fails
@@ -105,17 +87,16 @@ messages cut down to an earlier schema, because there is no previous release (00
 
 ## What to do next, in this order
 
-1. Fix the billing, and merge the stack as above.
-2. Have a person read what decides about safety: `crates/lease/src/manager.rs`,
-   `crates/fp-agent/src/acceptance.rs`, `crates/fp-agent/src/slots.rs`, `crates/core/src/site.rs`,
-   `crates/control/src/plan.rs`. `docs/review-queue.md` says for each milestone what to read first.
-3. Decide the [provisional defaults](#provisional-defaults) and confirm the assumptions in bold below.
-4. Review and merge step 1 of milestone 18: a lease store that has lost its data can then no longer lock
-   every cabinet out. It changes `crates/lease`, which needs sign-off.
-5. Play the untried runbooks on test machines, and install the units on one.
-6. Give the driver contract a message for measurements. Without it there is no automatic control.
-7. Steps 2 to 5 of milestone 18: the matrix of invariants and tests, the storm of 5,000 field processors,
-   profiling, 20,000 seeds.
+For the owner:
+
+1. Have a person read the changes at the top of `docs/review-queue.md`, and then what decides about safety:
+   `crates/lease/src/manager.rs`, `crates/fp-agent/src/acceptance.rs`, `crates/fp-agent/src/slots.rs`,
+   `crates/core/src/site.rs`, `crates/control/src/plan.rs`.
+2. Decide the [provisional defaults](#provisional-defaults) and confirm the assumptions in bold below.
+3. Play the untried runbooks on test machines, and install the units on one.
+4. Give the driver contract a message for measurements. Without it there is no automatic control.
+
+For a session: the Handoff of `specs/018-strengthening.md`.
 
 ## Provisional defaults
 
@@ -189,7 +170,7 @@ messages cut down to an earlier schema, because there is no previous release (00
 
 Everything that the documents did not decide, in the first sentence of each. The rest is in the spec that is
 named, under Assumptions. **None has been confirmed.** Those in bold cost most to change later, or change what
-drivers see: look at them first. Those of spec 018 are on `m18/strengthen`.
+drivers see: look at them first.
 
 ### Spec 000: Workspace scaffold (`specs/000-scaffold.md`)
 

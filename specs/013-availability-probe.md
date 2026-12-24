@@ -95,8 +95,8 @@ published. The same measurement tells how long every outage, handover and upgrad
 
 ## Handoff
 
-- **Open** as pull request 14, on 13.
+- **Merged** as pull request 14, 2026-12-24, 3a4613d.
 - **Done:** all of the plan, and what a review by a fresh agent found.
-- **Next:** merge. Confirm A4 and A5, what counts as an interruption.
+- **Next:** Confirm A4 and A5, what counts as an interruption.
 - **Failing:** nothing.
-- **Blocked:** the merge. GitHub Actions does not start because of the billing of the account.
+- **Blocked:** nothing.
