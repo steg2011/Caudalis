@@ -311,6 +311,8 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
     site.admin(&["stage", "1"]).unwrap();
     let refused = site.admin(&["finish"]);
     assert!(refused.unwrap_err().contains("was not given a new version"));
+    // A node that has control before it has read the version waits with it (A9).
+    site.wait_for(&nodes(new), 1);
     site.hand_over(new);
     lab.wait_until("the version is finished", 30, || {
         site.admin(&["finish"]).is_ok()

@@ -510,6 +510,24 @@ async fn alarms_reach_watchers_and_the_last_are_kept() {
     assert_eq!(view.alarms[0].kind, "bus_lost");
 }
 
+/// A node may have something to say as soon as it starts.
+#[tokio::test]
+async fn an_alarm_right_after_the_start_is_not_missed() {
+    let servers = [(); 20].map(|()| {
+        let server = Server::new();
+        server.node.with(|node| {
+            let alarm = caudalis_node::NodeEvent::Alarm(Alarm::BusLost);
+            node.events.send(alarm).unwrap();
+        });
+        server
+    });
+    servers[0].settle().await;
+    for server in &servers {
+        let view: View = server.client("viewer").get("/v1/view").await.unwrap();
+        assert_eq!(view.alarms.len(), 1);
+    }
+}
+
 /// The API ends with the node, and leaves no thread behind.
 #[tokio::test]
 async fn it_stops_with_the_node() {
