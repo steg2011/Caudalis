@@ -14,7 +14,7 @@ mod time;
 
 pub use bytes::Bytes;
 pub use check::{CommandHeader, MissingField};
-pub use ids::{DeviceId, FieldProcessorId};
+pub use ids::{DeviceId, FieldProcessorId, NodeId, SiteId};
 pub use prost::{DecodeError, Message};
 pub use time::Timestamp;
 

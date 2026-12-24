@@ -113,6 +113,11 @@ dependencies = [
 [[package]]
 name = "caudalis-lease"
 version = "0.1.0"
+dependencies = [
+ "caudalis-proto",
+ "proptest",
+ "tracing",
+]
 
 [[package]]
 name = "caudalis-proto"

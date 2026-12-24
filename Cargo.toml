@@ -13,6 +13,7 @@ publish = false
 caudalis-core = { path = "crates/core" }
 caudalis-fp-agent = { path = "crates/fp-agent" }
 caudalis-gateway = { path = "crates/gateway" }
+caudalis-lease = { path = "crates/lease" }
 caudalis-proto = { path = "crates/proto" }
 
 bytes = "1"

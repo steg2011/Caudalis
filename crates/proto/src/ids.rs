@@ -54,3 +54,11 @@ id! {
     /// Names one field processor.
     FieldProcessorId
 }
+id! {
+    /// Names one node of a site.
+    NodeId
+}
+id! {
+    /// Names one site.
+    SiteId
+}
