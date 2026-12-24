@@ -14,7 +14,7 @@ use axum::routing::{MethodFilter, MethodRouter, on};
 use caudalis_control::{Conflict, ConflictingSigns, Incident, IncidentKind, Proposal};
 use caudalis_core::{
     ClearError, CommandError, CommandId, CommandStatus, ConfirmError, Dispatch, HandoverError,
-    LogStore, NotInControl, ProposalId, ProposeError, SiteCore, incident_event,
+    LogStore, NotInControl, ProbeError, ProposalId, ProposeError, SiteCore, incident_event,
 };
 use caudalis_host::random;
 use caudalis_node::NodeEvent;
@@ -63,7 +63,7 @@ impl<S> Clone for Shared<S> {
 
 /// Every route there is, and who may use it.
 fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
-    use Role::{Operator, Supervisor, Viewer};
+    use Role::{Operator, Probe, Supervisor, Viewer};
     vec![
         (Method::GET, STATUS, Viewer, on(MethodFilter::GET, status)),
         (Method::GET, "/v1/view", Viewer, on(MethodFilter::GET, view)),
@@ -78,6 +78,12 @@ fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
             "/v1/devices/{device}/commands/{epoch}/{sequence}",
             Viewer,
             on(MethodFilter::GET, command_state),
+        ),
+        (
+            Method::POST,
+            "/v1/probe",
+            Probe,
+            on(MethodFilter::POST, probe),
         ),
         (
             Method::POST,
@@ -616,6 +622,56 @@ async fn command_state<S: Site>(
     };
     state.set_progress(progress);
     Ok(Json(state))
+}
+
+/// How long to wait for the answers of the canary, and how often to look.
+const PROBED: Duration = Duration::from_millis(500);
+const LOOK: Duration = Duration::from_millis(20);
+
+/// Sends a probe and waits for what becomes of it (spec 013).
+async fn probe<S: Site>(
+    State(shared): State<Shared<S>>,
+    Asked(..): Asked<api::Done>,
+) -> Answer<api::Probed> {
+    let since = tokio::time::Instant::now();
+    let sent = shared.app.site.act(move |core, now| {
+        // Whoever asked has given up by now, and has asked again.
+        if since.elapsed() >= PROBED {
+            return (Err(Failure::late()), Vec::new());
+        }
+        match core.probe(now) {
+            Ok(sent) => (Ok(CommandId::of(&sent.command)), vec![sent]),
+            Err(error) => {
+                let failure = match error {
+                    ProbeError::NotInControl(_) => Failure::not_in_control(core),
+                    ProbeError::NoCanary => Failure::conflict("no_canary", error),
+                };
+                (Err(failure), Vec::new())
+            }
+        }
+    });
+    let id = sent.await.map_err(|_| Failure::timeout())??;
+    loop {
+        tokio::time::sleep(LOOK).await;
+        let asked = id.clone();
+        let known = shared.app.site.act(move |core, _| {
+            let known = core.probed(&asked);
+            (known.map(|(probe, all)| (probe.clone(), all)), Vec::new())
+        });
+        let known = known.await.map_err(|_| Failure::timeout())?;
+        // The tenure may have ended in the meantime, and then nobody hears of the answer.
+        let done = known.as_ref().is_none_or(|(_, all)| *all);
+        if done || since.elapsed() >= PROBED {
+            let probe = known.map(|(probe, _)| probe);
+            let ways = probe.iter().flat_map(|probe| &probe.ways);
+            return Ok(Json(api::Probed {
+                epoch: id.epoch,
+                sequence: id.sequence,
+                applied: probe.as_ref().is_some_and(|probe| probe.applied),
+                sites: ways.map(|site| site.as_str().to_owned()).collect(),
+            }));
+        }
+    }
 }
 
 async fn hand_over<S: Site>(

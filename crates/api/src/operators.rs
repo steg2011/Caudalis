@@ -8,6 +8,8 @@ use ring::digest::{SHA256, digest};
 pub enum Role {
     /// See everything.
     Viewer,
+    /// Send the commands that change nothing, by which a probe measures (spec 013).
+    Probe,
     /// Act on the road.
     Operator,
     /// Hand control over to another site.
@@ -20,6 +22,7 @@ impl FromStr for Role {
     fn from_str(role: &str) -> Result<Self, OperatorsError> {
         match role {
             "viewer" => Ok(Self::Viewer),
+            "probe" => Ok(Self::Probe),
             "operator" => Ok(Self::Operator),
             "supervisor" => Ok(Self::Supervisor),
             _ => Err(OperatorsError::Role(role.to_owned())),
@@ -40,7 +43,7 @@ pub struct Operator {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OperatorsError {
     /// There is no such role.
-    #[error("no role {0:?}: use viewer, operator or supervisor")]
+    #[error("no role {0:?}: use viewer, probe, operator or supervisor")]
     Role(String),
     /// A line is not `name role hash`.
     #[error("line {0} is not a name, a role and the SHA-256 of a token in hexadecimal")]

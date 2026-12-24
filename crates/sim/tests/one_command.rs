@@ -175,8 +175,7 @@ fn a_forged_reply_does_not_reach_the_core() {
         epoch: 1,
         sequence: 1,
         result: AckResult::Applied.into(),
-        detail: String::new(),
-        plan_id: String::new(),
+        ..CommandAck::default()
     };
     world.send_from_field(&"fp2".into(), &forged);
     world.run_for(seconds(11));

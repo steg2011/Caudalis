@@ -65,6 +65,10 @@ pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
     // Short enough for a long outage to reach both within the run.
     config.algorithm_timeout = Duration::from_secs(5);
     config.claim_hold = Duration::from_secs(12);
+    let probes = rng.chance(250);
+    if probes {
+        config = config.with_canary();
+    }
     let mut world = World::new(config, rng.bits());
     let mut clock = || NodeClock {
         offset_ms: rng.between(0, 1_000) as i64 - 500,
@@ -85,6 +89,12 @@ pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
     while at < Duration::from_secs(60) {
         at += Duration::from_millis(rng.between(0, 1_500));
         world.after(at, random_step);
+    }
+    if probes {
+        for second in 0..100 {
+            let at = Duration::from_millis(second * 1_000 + world.rng.between(0, 999));
+            world.after(at, |world| drop(world.probe()));
+        }
     }
     world.after(Duration::from_secs(90), World::mend_links);
     // Long enough for every message to arrive and every command to expire.

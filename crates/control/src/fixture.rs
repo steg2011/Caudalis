@@ -34,5 +34,6 @@ pub fn road() -> RoadModel {
     RoadModel {
         version: 1,
         corridors: BTreeMap::from([(CORRIDOR.into(), corridor)]),
+        canary: None,
     }
 }

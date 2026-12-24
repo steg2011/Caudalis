@@ -698,6 +698,7 @@ fn catches_a_step_that_is_too_steep() {
         Event::Road(RoadModel {
             version: 1,
             corridors: [("c".into(), corridor)].into(),
+            canary: None,
         })
     };
     let other = || {

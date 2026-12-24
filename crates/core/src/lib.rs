@@ -19,7 +19,7 @@ mod shadow;
 mod site;
 
 pub use commander::{Commander, Dispatch, NotInControl};
-pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order};
+pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order, Probe};
 pub use course::{Course, Setting, Source};
 pub use journal::incident_event;
 pub use live::{FORGET_AFTER, LiveState, STALE_AFTER};
@@ -29,5 +29,5 @@ pub use replica::{Replica, ReplicaConfig};
 pub use shadow::ShadowCounts;
 pub use site::{
     Alarm, ClearError, CommandError, ConfirmError, HandoverError, PROVISIONAL_PLAN_TIMEOUT,
-    PlanStatus, ProposalId, ProposeError, RoadSource, SiteConfig, SiteCore, Staged,
+    PlanStatus, ProbeError, ProposalId, ProposeError, RoadSource, SiteConfig, SiteCore, Staged,
 };

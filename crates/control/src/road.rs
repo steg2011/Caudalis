@@ -11,6 +11,8 @@ pub struct RoadModel {
     pub version: u64,
     /// The corridors.
     pub corridors: BTreeMap<CorridorId, Corridor>,
+    /// A sign that stands on no road, to which probes go (spec 013).
+    pub canary: Option<DeviceId>,
 }
 
 /// One direction of travel on one road.

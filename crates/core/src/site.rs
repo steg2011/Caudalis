@@ -7,6 +7,7 @@ use caudalis_control::{
 };
 use caudalis_lease::{StoreReply, StoreRequest};
 use caudalis_proto::control::SpeedLimit;
+use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{CommandAck, OutputValue, PlanClaim, StateReport, Telemetry};
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::peer_message::Body;
@@ -21,7 +22,7 @@ use crate::projection::{incident_entity, override_entity, plan_entity};
 use crate::shadow::Shadow;
 use crate::{
     CommandDesk, CommandId, CommandStatus, Commander, Dispatch, FORGET_AFTER, LiveState, LogStore,
-    NotInControl, Order, Projection, Replica, STALE_AFTER, ShadowCounts,
+    NotInControl, Order, Probe, Projection, Replica, STALE_AFTER, ShadowCounts,
 };
 
 /// PROVISIONAL. The default of `plan_timeout` is an open question in `docs/architecture.md`,
@@ -141,6 +142,20 @@ pub enum CommandError {
     #[error("this sign has left the road or moves to another cabinet: it can only be released")]
     OffTheRoad,
 }
+
+/// The probe was not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProbeError {
+    /// This node may not command.
+    #[error(transparent)]
+    NotInControl(#[from] NotInControl),
+    /// The road model names no canary.
+    #[error("this version of the road has no canary")]
+    NoCanary,
+}
+
+/// What the canary always shows.
+const CANARY: &str = "CANARY";
 
 /// Where a node has its road model from (spec 011).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -546,7 +561,9 @@ impl<S: LogStore> SiteCore<S> {
     pub fn may_set(&self, device: &DeviceId) -> bool {
         let source = &self.road_source;
         let signs = source.signs.as_ref();
-        signs.is_none_or(|signs| signs.contains(device)) && !source.kept.contains(device)
+        signs.is_none_or(|signs| signs.contains(device))
+            && !source.kept.contains(device)
+            && self.planner.road.canary.as_ref() != Some(device)
     }
 
     /// Passes on an operator's command for one device. No value empties the operator slot.
@@ -585,6 +602,27 @@ impl<S: LogStore> SiteCore<S> {
     ) -> Result<Dispatch, NotInControl> {
         self.authority(now.uptime)?;
         self.commander.issue(now, device, Order::algorithm(value))
+    }
+
+    /// Sends the canary a command that changes nothing (spec 013). No operator event, so it is not
+    /// logged. The desk knows the answers.
+    pub fn probe(&mut self, now: Now) -> Result<Dispatch, ProbeError> {
+        self.authority(now.uptime)?;
+        let canary = self.planner.road.canary.as_ref();
+        let canary = canary.ok_or(ProbeError::NoCanary)?;
+        let order = Order::algorithm(Some(Value::Text(CANARY.to_owned()).into()));
+        Ok(self.commander.probe(now, canary, order)?)
+    }
+
+    /// What is known of a probe, and whether that is all: the canary has answered through every
+    /// site.
+    pub fn probed(&self, id: &CommandId) -> Option<(&Probe, bool)> {
+        let probes = self.commander.desk()?.probes();
+        let probe = probes.iter().find(|probe| probe.id == *id)?;
+        let mut sites = self.replica.roads().map(|(site, _)| site);
+        let ours = self.commander.lease().site();
+        let all = probe.ways.contains(ours) && sites.all(|site| probe.ways.contains(site));
+        Some((probe, probe.applied && all))
     }
 
     /// Replaces the road model. Plans already confirmed are not touched (INV-18). Proposals

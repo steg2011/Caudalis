@@ -11,7 +11,8 @@ use caudalis_lease::{LeaseId, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_proto::EventId;
 use caudalis_proto::api::{
     CommandProgress, CommandSent, CommandState, Confirm, Confirmed, Done, HandOver, NodeStatus,
-    Plan, PlanProgress, Proposal, ReportIncident, SetOverride, View, watch_message::Message,
+    Plan, PlanProgress, Probed, Proposal, ReportIncident, SetOverride, View,
+    watch_message::Message,
 };
 use caudalis_proto::field::AckResult;
 use caudalis_proto::field::output_value::Value;
@@ -55,11 +56,12 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
 
 /// Every route that there is, with the role that it needs. Written out here, so that a mistake
 /// in the list of the server is found.
-const ROUTES: [(&str, &str, Role); 11] = [
+const ROUTES: [(&str, &str, Role); 12] = [
     ("GET", "/v1/status", Role::Viewer),
     ("GET", "/v1/view", Role::Viewer),
     ("GET", "/v1/watch", Role::Viewer),
     ("GET", "/v1/devices/s1/commands/1/1", Role::Viewer),
+    ("POST", "/v1/probe", Role::Probe),
     ("POST", "/v1/incidents", Role::Operator),
     ("DELETE", "/v1/incidents/i1", Role::Operator),
     ("POST", "/v1/proposals/p1/confirm", Role::Operator),
@@ -69,8 +71,9 @@ const ROUTES: [(&str, &str, Role); 11] = [
     ("POST", "/v1/handover", Role::Supervisor),
 ];
 
-const ROLES: [(&str, Role); 3] = [
+const ROLES: [(&str, Role); 4] = [
     ("viewer", Role::Viewer),
+    ("probe", Role::Probe),
     ("operator", Role::Operator),
     ("supervisor", Role::Supervisor),
 ];
@@ -483,6 +486,78 @@ async fn what_became_of_a_command_can_be_asked() {
     server.node.obey();
     let state: CommandState = kim.get(&path).await.unwrap();
     assert_eq!(state.progress(), CommandProgress::Applied);
+}
+
+/// Spec 013, AC1 and AC5.
+#[tokio::test]
+async fn a_probe_says_which_ways_work() {
+    let server = Server::new();
+    server.settle().await;
+    let robot = server.client("probe");
+    let probe = async || robot.post::<Probed>("/v1/probe", &Done {}).await;
+    assert_eq!(refused(probe().await), (409, "no_canary".into()));
+    let core = |node: &mut common::Node| {
+        let mut road = node.bench.core.road().clone();
+        road.canary = Some("canary".into());
+        node.bench.core.load_road(road);
+    };
+    server.node.with(core);
+    // The canary answers through these sites, as soon as it is asked.
+    let answers = |result: AckResult, sites: &'static [&str]| {
+        let node = server.node.clone();
+        std::thread::spawn(move || {
+            while !node.with(move |node| {
+                let sent = std::mem::take(&mut node.sent);
+                for (dispatch, site) in sent.iter().flat_map(|d| sites.iter().map(move |s| (d, s)))
+                {
+                    let mut ack = dispatch.command.ack(result, "");
+                    (*site).clone_into(&mut ack.via_site);
+                    node.bench.core.on_ack(&ack);
+                }
+                !sent.is_empty()
+            }) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        })
+    };
+    for (result, sites, applied, ways) in [
+        (AckResult::Applied, &["a", "b"][..], true, &["a", "b"][..]),
+        (AckResult::AlreadyApplied, &["b"], true, &["b"]),
+        // From an older release, which does not say where it is.
+        (AckResult::Applied, &[""], true, &[]),
+        (AckResult::StorageFailed, &["a", "b"], false, &[]),
+        (AckResult::UnknownDevice, &["a", "b"], false, &[]),
+    ] {
+        let thread = answers(result, sites);
+        let since = std::time::Instant::now();
+        let probed = probe().await.unwrap();
+        thread.join().unwrap();
+        assert_eq!(
+            (probed.applied, &probed.sites[..]),
+            (
+                applied,
+                &ways.iter().map(|w| w.to_string()).collect::<Vec<_>>()[..]
+            )
+        );
+        // It waits only while there is something to wait for.
+        assert_eq!(
+            since.elapsed().as_millis() >= 500,
+            ways.len() < 2,
+            "{probed:?}"
+        );
+    }
+    // None of it is an operator's command, and nobody can set the canary by hand.
+    server.node.with(|node| {
+        let desk = node.bench.core.commander().desk().unwrap();
+        assert!(desk.sent().is_empty() && desk.probes().len() == 5);
+        assert_eq!(node.bench.core.take_alarms(), []);
+    });
+    let kim = server.client("operator");
+    let set = SetOverride {
+        value: Some(Value::Text("FOG".into()).into()),
+    };
+    let asked = kim.put::<CommandSent>("/v1/devices/canary/override", &set);
+    assert_eq!(refused(asked.await).0, 404);
 }
 
 /// A10, and what becomes of alarms on their way to a console.
