@@ -15,6 +15,17 @@ pub struct LeaseId(pub u64);
 ///
 /// In etcd terms the lease is a key per scope, attached to an etcd lease, and beside it a
 /// counter that holds the epoch. Every operation needs a quorum, reads included.
+///
+/// etcd has no single call for some of these. An adapter must keep to the following, or the
+/// fence can come too late:
+///
+/// - **Acquire** is a lease grant, then a transaction that writes the key only if it is
+///   absent. If the grant answers that the ID exists, the adapter asks how much time that
+///   lease has left and reports that, never the full TTL. If the key turns out to be taken,
+///   it revokes the lease it was granted.
+/// - **Renew** is a keep-alive, which does not check anything, and after it a linearizable
+///   read of the key. The adapter answers `Renewed` only if the key still has this lease ID
+///   and this epoch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoreOp {
     /// Who holds the lease?

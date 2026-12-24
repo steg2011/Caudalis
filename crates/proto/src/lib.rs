@@ -16,7 +16,7 @@ pub use bytes::Bytes;
 pub use check::{CommandHeader, MissingField};
 pub use ids::{DeviceId, FieldProcessorId, NodeId, SiteId};
 pub use prost::{DecodeError, Message};
-pub use time::Timestamp;
+pub use time::{Now, Timestamp, Uptime};
 
 /// The field protocol, version 1.
 #[allow(missing_docs, clippy::all)]

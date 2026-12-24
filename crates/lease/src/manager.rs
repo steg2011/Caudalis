@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use caudalis_proto::{NodeId, SiteId, Timestamp};
+use caudalis_proto::{NodeId, SiteId, Uptime};
 use tracing::{debug, info, warn};
 
 use crate::{LeaseId, Scope, StoreOp, StoreOutcome, StoreReply, StoreRequest};
@@ -44,8 +44,8 @@ impl LeaseConfig {
             renew_every: Duration::from_millis(400),
             request_timeout: Duration::from_millis(250),
             fence_margin: Duration::from_millis(300),
-            read_every: Duration::from_millis(250),
-            remote_delay: Duration::from_millis(500),
+            read_every: Duration::from_millis(150),
+            remote_delay: Duration::from_millis(300),
         }
     }
 }
@@ -66,22 +66,26 @@ pub enum LeaseEvent {
 enum Role {
     Standby {
         /// When this node first saw the lease free, if it is.
-        free_since: Option<Timestamp>,
+        free_since: Option<Uptime>,
     },
     Holder {
         epoch: u64,
         /// From this moment the node may not command, unless a renewal moves it.
-        fence_at: Timestamp,
+        fence_at: Uptime,
     },
 }
 
 #[derive(Clone, Debug)]
 struct InFlight {
     id: u64,
-    sent_at: Timestamp,
+    sent_at: Uptime,
+    /// It asked for the lease.
+    acquires: bool,
 }
 
 /// Acquires, renews and fences the control lease for one node.
+///
+/// It takes only [`Uptime`], so setting the machine's clock cannot move the fence.
 ///
 /// It does no I/O. Call [`poll`](Self::poll) often and pass on the request it returns; give
 /// the answer to [`on_reply`](Self::on_reply). Before every command, ask
@@ -95,14 +99,14 @@ pub struct LeaseManager {
     last_site: Option<SiteId>,
     endpoint: usize,
     next_id: u64,
-    next_send: Timestamp,
+    next_send: Uptime,
     in_flight: Option<InFlight>,
 }
 
 impl LeaseManager {
     /// Starts as a standby. `boot` must be random, and new each time the process starts, so
     /// that a restarted node cannot mistake its earlier tenure for its own.
-    pub fn new(config: LeaseConfig, boot: u64, now: Timestamp) -> Self {
+    pub fn new(config: LeaseConfig, boot: u64, now: Uptime) -> Self {
         Self {
             config,
             lease: LeaseId(boot),
@@ -119,7 +123,7 @@ impl LeaseManager {
     ///
     /// Read the clock immediately before the call and send immediately after it. The answer
     /// must not be kept.
-    pub fn authority(&self, now: Timestamp) -> Option<u64> {
+    pub fn authority(&self, now: Uptime) -> Option<u64> {
         match self.role {
             Role::Holder { epoch, fence_at } if now < fence_at => Some(epoch),
             _ => None,
@@ -127,7 +131,7 @@ impl LeaseManager {
     }
 
     /// When this node's authority ends unless it is renewed.
-    pub fn fence_at(&self) -> Option<Timestamp> {
+    pub fn fence_at(&self) -> Option<Uptime> {
         match self.role {
             Role::Holder { fence_at, .. } => Some(fence_at),
             Role::Standby { .. } => None,
@@ -135,7 +139,7 @@ impl LeaseManager {
     }
 
     /// The next request for the store, if one is due.
-    pub fn poll(&mut self, now: Timestamp) -> Option<StoreRequest> {
+    pub fn poll(&mut self, now: Uptime) -> Option<StoreRequest> {
         if let Some(in_flight) = &self.in_flight {
             if now.since(in_flight.sent_at) < self.config.request_timeout {
                 return None;
@@ -167,6 +171,7 @@ impl LeaseManager {
         self.in_flight = Some(InFlight {
             id: self.next_id,
             sent_at: now,
+            acquires: matches!(op, StoreOp::Acquire { .. }),
         });
         Some(StoreRequest {
             id: self.next_id,
@@ -178,13 +183,13 @@ impl LeaseManager {
 
     /// Takes the store's answer. A reply to a request that has timed out is ignored; the
     /// next request finds out the same thing.
-    pub fn on_reply(&mut self, now: Timestamp, reply: &StoreReply) -> Option<LeaseEvent> {
-        let sent_at = match &self.in_flight {
+    pub fn on_reply(&mut self, now: Uptime, reply: &StoreReply) -> Option<LeaseEvent> {
+        let (sent_at, acquires) = match &self.in_flight {
             Some(in_flight)
                 if in_flight.id == reply.id
                     && now.since(in_flight.sent_at) < self.config.request_timeout =>
             {
-                in_flight.sent_at
+                (in_flight.sent_at, in_flight.acquires)
             }
             // After a pause this can be news of a tenure that is long over.
             _ => return None,
@@ -207,13 +212,18 @@ impl LeaseManager {
                 // An acquire succeeded but its reply never arrived. Ask again to learn the
                 // epoch and the time left.
                 self.role = Role::Standby {
-                    free_since: Some(Timestamp::default()),
+                    free_since: Some(Uptime::default()),
                 };
                 self.next_send = now;
                 None
             }
             StoreOutcome::Held { site, .. } => {
                 self.last_site = Some(site.clone());
+                if acquires {
+                    // etcd may have started a lease under this ID before it found the key
+                    // taken. That lease is already running out, so it must not be used.
+                    self.new_lease_id();
+                }
                 self.stand_by(None, now + self.config.read_every)
             }
             StoreOutcome::Free => {
@@ -238,7 +248,7 @@ impl LeaseManager {
         }
     }
 
-    fn hold(&mut self, epoch: u64, sent_at: Timestamp, remaining: Duration) {
+    fn hold(&mut self, epoch: u64, sent_at: Uptime, remaining: Duration) {
         // The store counted `remaining` from some moment after `sent_at`, so counting from
         // `sent_at` can only end sooner.
         let fence_at = sent_at + remaining.saturating_sub(self.config.fence_margin);
@@ -246,19 +256,19 @@ impl LeaseManager {
         self.next_send = sent_at + self.config.renew_every.min(remaining / 4);
     }
 
-    fn stand_by(
-        &mut self,
-        free_since: Option<Timestamp>,
-        next_send: Timestamp,
-    ) -> Option<LeaseEvent> {
+    fn stand_by(&mut self, free_since: Option<Uptime>, next_send: Uptime) -> Option<LeaseEvent> {
         let held = matches!(self.role, Role::Holder { .. });
         self.role = Role::Standby { free_since };
         self.next_send = next_send;
         if held {
             warn!(node = %self.config.node, "lease lost");
             // That tenure is over for good. The next one needs its own ID.
-            self.lease = LeaseId(self.lease.0.wrapping_add(1));
+            self.new_lease_id();
         }
         held.then_some(LeaseEvent::Lost)
+    }
+
+    fn new_lease_id(&mut self) {
+        self.lease = LeaseId(self.lease.0.wrapping_add(1));
     }
 }

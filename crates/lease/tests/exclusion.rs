@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use caudalis_lease::{
-    LeaseConfig, LeaseEvent, LeaseManager, MemoryStore, Scope, StoreOutcome, StoreReply,
+    LeaseConfig, LeaseEvent, LeaseManager, MemoryStore, Scope, StoreOp, StoreOutcome, StoreReply,
     StoreRequest,
 };
-use caudalis_proto::{SiteId, Timestamp};
+use caudalis_proto::{SiteId, Uptime};
 use proptest::prelude::*;
 
 const STEP: u64 = 10;
@@ -27,8 +27,8 @@ struct Luck {
 }
 
 impl Luck {
-    fn clock(&self, truth: u64) -> Timestamp {
-        Timestamp::from_millis(self.offset + truth * self.rate / 100)
+    fn clock(&self, truth: u64) -> Uptime {
+        Uptime::from_millis(self.offset + truth * self.rate / 100)
     }
 
     fn paused(&self, truth: u64) -> bool {
@@ -100,7 +100,7 @@ proptest! {
                         }
                     }
                     Message::Request(request) => {
-                        let outcome = store.apply(Timestamp::from_millis(now), &request.scope, &request.op);
+                        let outcome = store.apply(Uptime::from_millis(now), &request.scope, &request.op);
                         if let StoreOutcome::Granted { epoch, .. } = outcome {
                             // INV-02: every earlier holder has already stopped.
                             for (other, manager) in nodes.iter().enumerate() {
@@ -136,11 +136,7 @@ proptest! {
 }
 
 /// Runs one manager against a store that answers at once.
-fn drive(
-    manager: &mut LeaseManager,
-    store: &mut MemoryStore,
-    now: Timestamp,
-) -> Option<LeaseEvent> {
+fn drive(manager: &mut LeaseManager, store: &mut MemoryStore, now: Uptime) -> Option<LeaseEvent> {
     let request = manager.poll(now)?;
     let outcome = store.apply(now, &request.scope, &request.op);
     manager.on_reply(
@@ -161,8 +157,8 @@ fn steady() -> Luck {
     }
 }
 
-fn at(millis: u64) -> Timestamp {
-    Timestamp::from_millis(millis)
+fn at(millis: u64) -> Uptime {
+    Uptime::from_millis(millis)
 }
 
 #[test]
@@ -194,7 +190,7 @@ fn holder_resumes_under_the_same_epoch_if_it_still_has_the_lease() {
         drive(&mut holder, &mut store, at(now));
     }
     // A new store leader restarts the TTL while the holder cannot reach it.
-    store.extend_all(at(1_500));
+    store.extend_all(at(1_500), Duration::ZERO);
     assert_eq!(holder.authority(at(2_500)), None);
     assert_eq!(drive(&mut holder, &mut store, at(2_500)), None);
     assert_eq!(holder.authority(at(2_501)), Some(1));
@@ -255,4 +251,100 @@ fn a_node_at_the_last_holders_site_goes_first() {
         }
     }
     assert_eq!(winner, Some("peer"));
+}
+
+/// The store counts from some moment after the request was sent. The holder does not know
+/// which, so it must assume the earliest.
+#[test]
+fn inv_02_the_fence_counts_from_sending_not_from_the_reply() {
+    let mut store = MemoryStore::default();
+    let mut node = manager(0, &steady());
+    drive(&mut node, &mut store, at(0));
+    let mut slowly = |node: &mut LeaseManager, now: u64| {
+        let request = node.poll(at(now)).unwrap();
+        let outcome = store.apply(at(now), &request.scope, &request.op);
+        let id = request.id;
+        node.on_reply(at(now + 200), &StoreReply { id, outcome });
+    };
+    // Two seconds, less the margin of 300 ms.
+    slowly(&mut node, 0);
+    assert_eq!(node.fence_at(), Some(at(1_700)));
+    slowly(&mut node, 400);
+    assert_eq!(node.fence_at(), Some(at(2_100)));
+}
+
+/// The reply to an acquire is lost, and by the time the node asks again it only reads.
+#[test]
+fn a_node_that_finds_it_holds_the_lease_already_takes_it_up() {
+    let mut store = MemoryStore::default();
+    let mut node = manager(0, &steady());
+    drive(&mut node, &mut store, at(0));
+    let acquire = node.poll(at(0)).unwrap();
+    // The request is slow. The node gives up on it and hears that the lease is still free.
+    let retry = node.poll(at(250)).unwrap();
+    node.on_reply(
+        at(250),
+        &StoreReply {
+            id: retry.id,
+            outcome: StoreOutcome::Free,
+        },
+    );
+    // Now the slow request arrives.
+    store.apply(at(260), &acquire.scope, &acquire.op);
+    let held = store.apply(at(300), &acquire.scope, &StoreOp::Read);
+    let request = node.poll(at(500)).unwrap();
+    let id = request.id;
+    node.on_reply(at(500), &StoreReply { id, outcome: held });
+    let event = drive(&mut node, &mut store, at(510));
+    assert_eq!(event, Some(LeaseEvent::Acquired { epoch: 1 }));
+    // Counted from when the store granted it, at 260.
+    assert_eq!(node.fence_at(), Some(at(260 + 1_700)));
+}
+
+fn lease_id(op: &StoreOp) -> Option<caudalis_lease::LeaseId> {
+    match op {
+        StoreOp::Acquire { lease, .. } => Some(*lease),
+        _ => None,
+    }
+}
+
+#[test]
+fn every_tenure_and_every_lost_race_uses_up_a_lease_id() {
+    let mut node = manager(0, &steady());
+    let mut ids = Vec::new();
+    let mut now = 0;
+    // The node asks until it tries to acquire, and gets this answer.
+    let mut answer = |node: &mut LeaseManager, outcome: StoreOutcome| {
+        loop {
+            now += 10;
+            let Some(request) = node.poll(at(now)) else {
+                continue;
+            };
+            let id = request.id;
+            if let Some(lease) = lease_id(&request.op) {
+                ids.push(lease);
+                node.on_reply(at(now), &StoreReply { id, outcome });
+                return;
+            }
+            let outcome = match request.op {
+                StoreOp::Renew { .. } => StoreOutcome::NotHeld,
+                _ => StoreOutcome::Free,
+            };
+            node.on_reply(at(now), &StoreReply { id, outcome });
+        }
+    };
+    let taken = StoreOutcome::Held {
+        lease: caudalis_lease::LeaseId(7),
+        site: "a".into(),
+    };
+    answer(&mut node, taken);
+    let granted = StoreOutcome::Granted {
+        epoch: 5,
+        remaining: Duration::from_secs(2),
+    };
+    answer(&mut node, granted.clone());
+    // It is told that it lost the lease, and tries again.
+    answer(&mut node, granted);
+    ids.dedup();
+    assert_eq!(ids.len(), 3);
 }

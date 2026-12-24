@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use caudalis_lease::{LeaseEvent, LeaseManager, StoreReply, StoreRequest};
 use caudalis_proto::field::{Command, CommandAck, OutputValue, SourceClass};
-use caudalis_proto::{DeviceId, NodeId, Timestamp};
+use caudalis_proto::{DeviceId, NodeId, Now, Uptime};
 
 use crate::CommandDesk;
 
@@ -46,7 +46,7 @@ impl Commander {
     }
 
     /// The epoch this node may command under right now, if any.
-    pub fn authority(&self, now: Timestamp) -> Option<u64> {
+    pub fn authority(&self, now: Uptime) -> Option<u64> {
         self.lease.authority(now)
     }
 
@@ -63,14 +63,16 @@ impl Commander {
     /// Stamps a command, if this node is in control at this moment.
     pub fn issue(
         &mut self,
-        now: Timestamp,
+        now: Now,
         device: &DeviceId,
         source: SourceClass,
         value: OutputValue,
     ) -> Result<Dispatch, NotInControl> {
-        let epoch = self.lease.authority(now).ok_or(NotInControl)?;
+        let epoch = self.lease.authority(now.uptime).ok_or(NotInControl)?;
         let desk = self.desk.as_mut().filter(|desk| desk.epoch() == epoch);
-        let command = desk.ok_or(NotInControl)?.issue(now, device, source, value);
+        let command = desk
+            .ok_or(NotInControl)?
+            .issue(now.wall, device, source, value);
         Ok(Dispatch {
             command,
             gateways: self.gateways.clone(),
@@ -78,17 +80,17 @@ impl Commander {
     }
 
     /// Does what is due. Returns the next request for the lease store.
-    pub fn on_tick(&mut self, now: Timestamp) -> Option<StoreRequest> {
+    pub fn on_tick(&mut self, now: Now) -> Option<StoreRequest> {
         if let Some(desk) = &mut self.desk {
-            desk.on_tick(now);
+            desk.on_tick(now.wall);
         }
-        self.lease.poll(now)
+        self.lease.poll(now.uptime)
     }
 
     /// Takes a reply from the lease store.
     ///
     /// Returns the desk of a tenure that has ended, with what was known of its commands.
-    pub fn on_store_reply(&mut self, now: Timestamp, reply: &StoreReply) -> Option<CommandDesk> {
+    pub fn on_store_reply(&mut self, now: Uptime, reply: &StoreReply) -> Option<CommandDesk> {
         match self.lease.on_reply(now, reply)? {
             LeaseEvent::Acquired { epoch } => {
                 self.desk.replace(CommandDesk::new(epoch, self.validity))
@@ -110,10 +112,17 @@ mod tests {
     use super::*;
     use crate::DEFAULT_VALIDITY;
     use caudalis_lease::{LeaseConfig, MemoryStore, Scope};
+    use caudalis_proto::Timestamp;
     use caudalis_proto::field::output_value::Value;
 
-    fn at(millis: u64) -> Timestamp {
-        Timestamp::from_millis(millis)
+    fn at(millis: u64) -> Uptime {
+        Uptime::from_millis(millis)
+    }
+
+    fn both(millis: u64) -> Now {
+        let wall = Timestamp::from_millis(1_000_000 + millis);
+        let uptime = at(millis);
+        Now { wall, uptime }
     }
 
     fn commander(node: &str, boot: u64) -> Commander {
@@ -123,7 +132,7 @@ mod tests {
     }
 
     fn drive(commander: &mut Commander, store: &mut MemoryStore, now: u64) {
-        if let Some(request) = commander.on_tick(at(now)) {
+        if let Some(request) = commander.on_tick(both(now)) {
             let outcome = store.apply(at(now), &request.scope, &request.op);
             let reply = StoreReply {
                 id: request.id,
@@ -135,7 +144,7 @@ mod tests {
 
     fn issue(commander: &mut Commander, now: u64) -> Result<Dispatch, NotInControl> {
         let value = Value::SpeedKmh(80).into();
-        commander.issue(at(now), &"s1".into(), SourceClass::Operator, value)
+        commander.issue(both(now), &"s1".into(), SourceClass::Operator, value)
     }
 
     #[test]
@@ -156,6 +165,12 @@ mod tests {
         assert!(issue(&mut node, fence - 1).is_ok());
         assert_eq!(issue(&mut node, fence), Err(NotInControl));
         assert!(node.desk().is_some());
+        // Setting the machine's clock back does not bring the right back.
+        let mut now = both(fence);
+        now.wall = Timestamp::from_millis(0);
+        let value = Value::SpeedKmh(80).into();
+        let issued = node.issue(now, &"s1".into(), SourceClass::Operator, value);
+        assert_eq!(issued, Err(NotInControl));
     }
 
     #[test]
