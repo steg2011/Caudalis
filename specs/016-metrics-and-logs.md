@@ -1,7 +1,7 @@
 # Spec 016: Metrics, logs and trace fields
 
 - Branch: `m16/observability`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0002, 0003, 0010, 0011
 
 ## Goal
@@ -58,20 +58,20 @@ way.
 
 ## Acceptance criteria
 
-- [ ] AC1: Every page is valid: names, one type for each, escaped labels, no line twice. A page can be
+- [x] AC1: Every page is valid: names, one type for each, escaped labels, no line twice. A page can be
   read while the loop hangs, and says so.
-- [ ] AC2 (INV-26): A node says whether it is in control, its epoch and how long that lasts, how many
+- [x] AC2 (INV-26): A node says whether it is in control, its epoch and how long that lasts, how many
   commands were sent, confirmed, refused and not confirmed, and how long they took.
-- [ ] AC3 (INV-14, INV-19, INV-30): A node counts alarms by kind, and says how many field processors
+- [x] AC3 (INV-14, INV-19, INV-30): A node counts alarms by kind, and says how many field processors
   and signs it hears, how far the other nodes have its events, how the comparison in shadow
   stands, and how the history goes.
-- [ ] AC4: An agent says which sites it reaches, what became of commands, how many signs are faulty or
+- [x] AC4: An agent says which sites it reaches, what became of commands, how many signs are faulty or
   under local maintenance, which drivers run, and what waits for a site.
-- [ ] AC5: When a certificate expires is a metric of every node and agent that has one, and a warning
+- [x] AC5: When a certificate expires is a metric of every node and agent that has one, and a warning
   in the log before.
-- [ ] AC6: In the lab the way of one command can be read from the logs of the node and the agent by its
+- [x] AC6: In the lab the way of one command can be read from the logs of the node and the agent by its
   device, epoch and sequence, with the operator who gave it.
-- [ ] AC7: Metrics do not depend on how many signs or field processors there are, apart from their
+- [x] AC7: Metrics do not depend on how many signs or field processors there are, apart from their
   values.
 
 ## Plan
@@ -83,7 +83,9 @@ way.
 
 ## Handoff
 
-- **Done:** steps 1 to 3.
-- **Next:** step 4.
+- **Open** as pull request 17, on 16.
+- **Done:** all steps, and what the review by a fresh agent found, mostly metrics that counted wrongly.
+- **Next:** merge. Watch a real installation, and set the limits for alerts by what it shows.
 - **Failing:** nothing.
-- **Blocked:** nothing.
+- **Blocked:** the merge. GitHub Actions does not start because of the billing of the account.
+- Not done: the pages were not checked with `promtool`, only by our own test of the format.

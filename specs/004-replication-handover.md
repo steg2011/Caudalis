@@ -1,7 +1,7 @@
 # Spec 004: Replication and handover
 
 - Branch: `m4/replication-handover`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0002, 0005, 0008, 0011
 
 ## Goal
@@ -170,9 +170,10 @@ cannot stop a node, and control moves between sites on request in under a second
 
 ## Handoff
 
+- **Merged** into `main` with pull request 5, as 71d18b4.
 - **Done:** all plan steps, and the fixes from the review by a fresh agent. `just check` and
   `just sim` pass.
-- **Next:** milestone M5, spec 005.
+- **Next:** a run against the binaries of the previous release (A16), once there is one.
 - **Left open by the review:** every tick of the active node looks at all plans, deleted ones
   included, and the log is never trimmed. Both are for the profiling after M17.
 - **Failing:** nothing.

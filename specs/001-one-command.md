@@ -1,7 +1,7 @@
 # Spec 001: One command end to end
 
 - Branch: `m1/one-command`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0003, 0004, 0005, 0012
 
 ## Goal
@@ -105,9 +105,10 @@ fallback (spec 003). Real NATS, TLS and southbound drivers.
 
 ## Handoff
 
+- **Merged** into `main` with pull request 2, as c9dc5d2.
 - **Done:** all plan steps, and the review by a fresh agent with its findings fixed.
   `just check` passes, and `just sim` passes 20,000 seeds.
-- **Next:** milestone M2, spec 002.
+- **Next:** nothing here.
 - **Failing:** nothing.
 - **Blocked:** nothing.
 - **Found by the simulator and review:** a duplicate of a refused command was answered

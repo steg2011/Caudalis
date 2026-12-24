@@ -1,7 +1,7 @@
 # Spec 006: One control algorithm in shadow
 
 - Branch: `m6/shadow-algorithm`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0005, 0006, 0008, 0011, 0012
 
 ## Goal
@@ -122,9 +122,10 @@ and every other node takes the same step and compares the results.
 
 ## Handoff
 
+- **Merged** into `main` with pull request 7, as 4d91657.
 - **Done:** all plan steps. `just check` and `just integration` pass.
 - **Reviewed** by a fresh agent. What it found is fixed; most of it was about a gate that opened
   too easily (A8, A9, A11, A14).
-- **Next:** milestone M7, spec 007.
+- **Next:** decide A1 and A2, and how a deliberate change of the algorithm can go live, which the gate never lets through.
 - **Failing:** nothing.
 - **Blocked:** nothing.

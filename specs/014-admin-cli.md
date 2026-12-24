@@ -102,7 +102,8 @@ every time that control goes to something newer, and there is no way around it i
 
 ## Handoff
 
+- **Open** as pull request 15, on 14.
 - **Done:** all steps, and what the review by a fresh agent found.
-- **Next:** its pull request can be merged after that of M13, once CI runs.
+- **Next:** merge. Decide `shadow-steps` (A4).
 - **Failing:** nothing.
-- **Blocked:** nothing.
+- **Blocked:** the merge. GitHub Actions does not start because of the billing of the account.
