@@ -7,3 +7,19 @@
 //! What does not: behaviour. How a command is sequenced, accepted or displayed belongs to
 //! `core`, `fp-agent` and the drivers. Changes must stay backward compatible with the
 //! previous release (ADR 0011).
+
+mod check;
+mod ids;
+mod time;
+
+pub use bytes::Bytes;
+pub use check::{CommandHeader, MissingField};
+pub use ids::{DeviceId, FieldProcessorId};
+pub use prost::{DecodeError, Message};
+pub use time::Timestamp;
+
+/// The field protocol, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod field {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.field.v1.rs"));
+}

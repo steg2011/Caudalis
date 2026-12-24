@@ -1,0 +1,98 @@
+syntax = "proto3";
+
+// Messages between a site and its field processors, and the state a field processor keeps.
+//
+// Fields are only ever added. Never renumber or reuse one (ADR 0011).
+package caudalis.field.v1;
+
+// Who wants an output changed. Listed in priority order, highest first (ADR 0006).
+enum SourceClass {
+  SOURCE_CLASS_UNSPECIFIED = 0;
+  SOURCE_CLASS_LOCAL_MAINTENANCE = 1;
+  SOURCE_CLASS_OPERATOR = 2;
+  SOURCE_CLASS_RESPONSE_PLAN = 3;
+  SOURCE_CLASS_ALGORITHM = 4;
+  SOURCE_CLASS_LOCAL_FALLBACK = 5;
+}
+
+// What a lane-use sign shows.
+enum LaneState {
+  LANE_STATE_UNSPECIFIED = 0;
+  LANE_STATE_OPEN = 1;
+  LANE_STATE_MERGE_LEFT = 2;
+  LANE_STATE_MERGE_RIGHT = 3;
+  LANE_STATE_CLOSED = 4;
+}
+
+// One displayable value. The variant must match the kind of device.
+message OutputValue {
+  oneof value {
+    // Variable speed sign: the limit in km/h.
+    uint32 speed_kmh = 1;
+    // Lane-use sign.
+    LaneState lane = 2;
+    // Variable message sign.
+    string text = 3;
+  }
+}
+
+// An instruction for one device. Epoch, sequence, expiry and source class are always
+// present (INV-03); they are `optional` so that a receiver can tell when one is missing.
+message Command {
+  string device_id = 1;
+  // Number of the lease takeover under which the command was issued.
+  optional uint64 epoch = 2;
+  // Per device, increasing within an epoch.
+  optional uint64 sequence = 3;
+  // Milliseconds since the Unix epoch.
+  optional uint64 expires_at_ms = 4;
+  optional SourceClass source_class = 5;
+  OutputValue value = 6;
+}
+
+// What became of a command.
+enum AckResult {
+  ACK_RESULT_UNSPECIFIED = 0;
+  // Applied now, by this copy.
+  ACK_RESULT_APPLIED = 1;
+  // A repeat of the last command applied to this device.
+  ACK_RESULT_ALREADY_APPLIED = 2;
+  // The epoch is below the highest seen.
+  ACK_RESULT_STALE_EPOCH = 3;
+  // A later command has already been applied to this device.
+  ACK_RESULT_STALE_SEQUENCE = 4;
+  ACK_RESULT_EXPIRED = 5;
+  // A required field is missing or the value does not suit the device.
+  ACK_RESULT_MALFORMED = 6;
+  ACK_RESULT_UNKNOWN_DEVICE = 7;
+  // The sign controller refused the value.
+  ACK_RESULT_CONTROLLER_REJECTED = 8;
+  // The field processor could not save its state, so it did not act.
+  ACK_RESULT_STORAGE_FAILED = 9;
+}
+
+// Reply to a command, sent by the field processor or by a gateway that refused it.
+message CommandAck {
+  string device_id = 1;
+  // Copied from the command. Zero if the command did not carry one.
+  uint64 epoch = 2;
+  uint64 sequence = 3;
+  AckResult result = 4;
+  // Why, for people. Never parsed.
+  string detail = 5;
+}
+
+// What a field processor saves to disk.
+message AgentState {
+  uint64 highest_epoch = 1;
+  repeated DeviceState devices = 2;
+}
+
+// The saved state of one device.
+message DeviceState {
+  string device_id = 1;
+  // Epoch and sequence of the last command applied. Absent if there has been none.
+  optional uint64 applied_epoch = 2;
+  optional uint64 applied_sequence = 3;
+  OutputValue output = 4;
+}
