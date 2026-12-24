@@ -116,6 +116,7 @@ pub fn operators() -> Operators {
     let mut operators = Operators::default();
     for (token, role) in [
         ("viewer", Role::Viewer),
+        ("probe", Role::Probe),
         ("operator", Role::Operator),
         ("supervisor", Role::Supervisor),
     ] {

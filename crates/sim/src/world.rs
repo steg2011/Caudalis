@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use caudalis_control::{Incident, PlanState, Proposal, RoadModel, SpeedRules, fixture};
 use caudalis_core::{
-    Alarm, ClearError, CommandDesk, Commander, ConfirmError, Course, DEFAULT_VALIDITY, Dispatch,
-    HandoverError, NotInControl, PROVISIONAL_PLAN_TIMEOUT, ProposalId, ProposeError, Replica,
-    ReplicaConfig, RoadSource, Setting, SiteConfig, SiteCore, Source,
+    Alarm, ClearError, CommandDesk, CommandId, Commander, ConfirmError, Course, DEFAULT_VALIDITY,
+    Dispatch, HandoverError, NotInControl, PROVISIONAL_PLAN_TIMEOUT, Probe, ProposalId,
+    ProposeError, Replica, ReplicaConfig, RoadSource, Setting, SiteConfig, SiteCore, Source,
 };
 use caudalis_fp_agent::{
     Agent, AgentConfig, DeviceConfig, DeviceKind, PROVISIONAL_ALGORITHM_TIMEOUT,
@@ -116,6 +116,20 @@ impl WorldConfig {
             corridor.stations = [("det1".into(), 750), ("det2".into(), 1_000)].into();
         }
         Self::on_road(road, 500, field_links)
+    }
+
+    /// Adds a canary for probes, on a field processor of its own (spec 013).
+    pub fn with_canary(mut self) -> Self {
+        let canary = DeviceId::new("canary");
+        let config = DeviceConfig {
+            kind: DeviceKind::Message,
+            default: Value::Text(String::new()).into(),
+            fallback: None,
+        };
+        let field = FieldProcessorId::new("fp-canary");
+        self.fields.insert(field, [(canary.clone(), config)].into());
+        self.road.canary = Some(canary);
+        self
     }
 
     /// The road of [`fixture::road`], with a field processor for every kilometre.
@@ -505,6 +519,29 @@ impl World {
         let issued = dispatch.is_some();
         self.dispatch(node, dispatch);
         issued
+    }
+
+    /// The probe of a site asks every node that its site can reach, as `caudalis-probe` does.
+    /// Returns the node that took it.
+    pub fn probe(&mut self, site: &str) -> Option<(Endpoint, CommandId)> {
+        let beside = NODES.iter().filter(|(_, at)| *at == site);
+        let beside: Vec<_> = beside.map(|(node, _)| Endpoint::new(*node)).collect();
+        NODES.iter().find_map(|(node, _)| {
+            let node = Endpoint::new(*node);
+            if !beside.iter().any(|from| self.net.connected(from, &node)) {
+                return None;
+            }
+            self.issue(&node, |core, now| core.probe(now))
+                .then_some(())?;
+            let desk = self.core(&node)?.commander().desk()?;
+            Some((node, desk.probes().back()?.id.clone()))
+        })
+    }
+
+    /// What a node knows of a probe.
+    pub fn probed(&self, node: &Endpoint, id: &CommandId) -> Option<&Probe> {
+        let desk = self.core(node)?.commander().desk()?;
+        desk.probes().iter().find(|probe| probe.id == *id)
     }
 
     /// Calls a node's core, if the node runs.
@@ -1607,6 +1644,11 @@ impl World {
             return;
         };
         if node.gateway.authorises(&field, &ack.device_id) {
+            let site = NODES.iter().find(|(node, _)| *node == gateway.as_str());
+            let ack = &CommandAck {
+                via_site: site.map_or("", |(_, site)| site).to_owned(),
+                ..ack.clone()
+            };
             for (core, _) in NODES {
                 self.send(gateway, &core.into(), Channel::GatewayToCore, ack);
             }

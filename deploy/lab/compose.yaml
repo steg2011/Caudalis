@@ -50,6 +50,18 @@ x-agent: &agent
     timeout: 3s
     retries: 30
 
+x-probe: &probe
+  image: ${CAUDALIS_LAB_IMAGE:-caudalis-lab}
+  pull_policy: never
+  init: true
+  networks: [sites]
+  command: [caudalis-probe, /lab/probe.conf]
+  healthcheck:
+    test: [CMD, caudalis-probe, health, "127.0.0.1:8083", readyz]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
 x-etcd-environment: &etcd-environment
   ETCD_INITIAL_CLUSTER: a1=https://a1:2380,a2=https://a2:2380,w=https://w:2380,b1=https://b1:2380,b2=https://b2:2380
   ETCD_INITIAL_CLUSTER_STATE: new
@@ -241,6 +253,19 @@ services:
       - ./database:/lab/database:ro
       - ../config/database:/config:ro
       - ./run/db-b:/tls:ro
+  # They stand on no machine with a node, so that they see it fail.
+  probe-a:
+    <<: *probe
+    volumes:
+      - ./probe-a.conf:/lab/probe.conf:ro
+      - ./probe-token:/lab/probe-token:ro
+      - ./run/admin/ca.pem:/tls/ca.pem:ro
+  probe-b:
+    <<: *probe
+    volumes:
+      - ./probe-b.conf:/lab/probe.conf:ro
+      - ./probe-token:/lab/probe-token:ro
+      - ./run/admin/ca.pem:/tls/ca.pem:ro
   # `docker compose run --rm admin config list`
   admin:
     image: ${CAUDALIS_LAB_IMAGE:-caudalis-lab}
@@ -271,7 +296,7 @@ services:
     environment:
       CAUDALIS_DRIVER: sample
       CAUDALIS_BUS: 127.0.0.1:4222
-      CAUDALIS_DEVICES: speed1,lane1a,lane1b,message1
+      CAUDALIS_DEVICES: speed1,lane1a,lane1b,message1,canary1
       CAUDALIS_SIGNS: /signs
       CAUDALIS_TLS_AUTHORITIES: /tls/ca.pem
       CAUDALIS_TLS_CERTIFICATE: /tls/certificate.pem

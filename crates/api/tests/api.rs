@@ -12,7 +12,8 @@ use caudalis_node::NodeEvent;
 use caudalis_proto::EventId;
 use caudalis_proto::api::{
     CommandProgress, CommandSent, CommandState, Confirm, Confirmed, Done, HandOver, NodeStatus,
-    Plan, PlanProgress, Proposal, ReportIncident, SetOverride, View, watch_message::Message,
+    Plan, PlanProgress, Probed, Proposal, ReportIncident, SetOverride, View,
+    watch_message::Message,
 };
 use caudalis_proto::field::AckResult;
 use caudalis_proto::field::output_value::Value;
@@ -56,11 +57,12 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
 
 /// Every route that there is, with the role that it needs. Written out here, so that a mistake
 /// in the list of the server is found.
-const ROUTES: [(&str, &str, Role); 11] = [
+const ROUTES: [(&str, &str, Role); 12] = [
     ("GET", "/v1/status", Role::Viewer),
     ("GET", "/v1/view", Role::Viewer),
     ("GET", "/v1/watch", Role::Viewer),
     ("GET", "/v1/devices/s1/commands/1/1", Role::Viewer),
+    ("POST", "/v1/probe", Role::Probe),
     ("POST", "/v1/incidents", Role::Operator),
     ("DELETE", "/v1/incidents/i1", Role::Operator),
     ("POST", "/v1/proposals/p1/confirm", Role::Operator),
@@ -70,8 +72,9 @@ const ROUTES: [(&str, &str, Role); 11] = [
     ("POST", "/v1/handover", Role::Supervisor),
 ];
 
-const ROLES: [(&str, Role); 3] = [
+const ROLES: [(&str, Role); 4] = [
     ("viewer", Role::Viewer),
+    ("probe", Role::Probe),
     ("operator", Role::Operator),
     ("supervisor", Role::Supervisor),
 ];
@@ -485,6 +488,100 @@ async fn what_became_of_a_command_can_be_asked() {
     server.node.obey();
     let state: CommandState = kim.get(&path).await.unwrap();
     assert_eq!(state.progress(), CommandProgress::Applied);
+}
+
+/// Spec 013, AC1 and AC5.
+#[tokio::test]
+async fn a_probe_says_which_ways_work() {
+    let server = Server::new();
+    server.settle().await;
+    let robot = server.client("probe");
+    let probe = async || robot.post::<Probed>("/v1/probe", &Done {}).await;
+    assert_eq!(refused(probe().await), (409, "no_canary".into()));
+    let core = |node: &mut common::Node| {
+        let mut road = node.bench.core.road().clone();
+        road.canary = Some("canary".into());
+        node.bench.core.load_road(road);
+    };
+    server.node.with(core);
+    // The canary answers through these sites, so long after it is asked.
+    let answers = |result: AckResult, sites: &'static [&str], after: u64| {
+        let node = server.node.clone();
+        std::thread::spawn(move || {
+            let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+            while node.with(|node| node.sent.is_empty()) {
+                pause(1);
+            }
+            pause(after);
+            node.with(move |node| {
+                let sent = std::mem::take(&mut node.sent);
+                for (dispatch, site) in sent.iter().flat_map(|d| sites.iter().map(move |s| (d, s)))
+                {
+                    let mut ack = dispatch.command.ack(result, "");
+                    (*site).clone_into(&mut ack.via_site);
+                    node.bench.core.on_ack(&ack);
+                }
+            });
+        })
+    };
+    for (result, sites, after, applied, ways, waited) in [
+        (
+            AckResult::Applied,
+            &["a", "b"][..],
+            0,
+            true,
+            &["a", "b"][..],
+            0..500,
+        ),
+        (AckResult::AlreadyApplied, &["b"], 0, true, &["b"], 500..800),
+        // From an older release, which does not say where it is.
+        (AckResult::Applied, &[""], 0, true, &[], 500..800),
+        // Slow, but still in time for whoever asked.
+        (AckResult::Applied, &["b"], 600, true, &["b"], 600..800),
+        (
+            AckResult::StorageFailed,
+            &["a", "b"],
+            0,
+            false,
+            &[],
+            800..900,
+        ),
+        (
+            AckResult::UnknownDevice,
+            &["a", "b"],
+            0,
+            false,
+            &[],
+            800..900,
+        ),
+    ] {
+        let thread = answers(result, sites, after);
+        let since = tokio::time::Instant::now();
+        let probed = probe().await.unwrap();
+        thread.join().unwrap();
+        assert_eq!(
+            (probed.applied, &probed.sites[..]),
+            (
+                applied,
+                &ways.iter().map(|w| w.to_string()).collect::<Vec<_>>()[..]
+            )
+        );
+        // It waits only while there is something to wait for.
+        let elapsed = since.elapsed().as_millis();
+        assert!(waited.contains(&elapsed), "{elapsed} ms: {probed:?}");
+    }
+    // None of it is an operator's command, and nobody can set the canary by hand.
+    server.node.with(|node| {
+        let desk = node.bench.core.commander().desk().unwrap();
+        assert!(desk.sent().is_empty() && desk.probes().len() == 6);
+        assert_eq!(node.bench.core.take_alarms(), []);
+    });
+    let kim = server.client("operator");
+    let set = SetOverride {
+        value: Some(Value::Text("FOG".into()).into()),
+    };
+    let asked = kim.put::<CommandSent>("/v1/devices/canary/override", &set);
+    assert_eq!(refused(asked.await).0, 404);
 }
 
 /// A10, and what becomes of alarms on their way to a console.

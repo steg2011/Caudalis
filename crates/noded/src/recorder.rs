@@ -212,7 +212,7 @@ impl Waiting {
         for shown in &telemetry.shown {
             let id = (field.clone(), telemetry.boot, shown.index);
             if self.seen_displays.is_new(id) {
-                let display = Display::new(field, telemetry.boot, shown, now);
+                let display = Display::new(telemetry, shown, now);
                 self.displays.push_back(display);
             }
         }
@@ -498,6 +498,7 @@ mod tests {
         Telemetry {
             field_processor_id: "fp1".into(),
             boot: 5,
+            sent_at_ms: NOW.as_millis(),
             shown: vec![Shown {
                 index,
                 device_id: "s1".into(),

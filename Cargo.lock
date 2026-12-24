@@ -417,6 +417,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "caudalis-probe"
+version = "0.1.0"
+dependencies = [
+ "caudalis-api",
+ "caudalis-host",
+ "caudalis-proto",
+ "proptest",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "caudalis-proto"
 version = "0.1.0"
 dependencies = [

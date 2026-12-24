@@ -246,6 +246,16 @@ message CommandState {
   caudalis.field.v1.AckResult result = 2;
 }
 
+// POST /v1/probe, with `Done`, sends the canary a command that changes nothing (spec 013). This is
+// the answer, once the canary has answered through both sites or after half a second.
+message Probed {
+  uint64 epoch = 1;
+  uint64 sequence = 2;
+  bool applied = 3;
+  // The sites through whose gateways it answered.
+  repeated string sites = 4;
+}
+
 // POST /v1/handover. Watch the status to see it happen.
 message HandOver {
   string to_site = 1;

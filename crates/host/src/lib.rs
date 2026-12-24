@@ -8,6 +8,7 @@
 //! processor, so its dependencies are kept to a minimum.
 
 mod bus;
+mod calendar;
 mod clock;
 mod files;
 mod health;
@@ -21,6 +22,7 @@ pub use bus::{
     BadServer, BusUser, Incoming, Link, LinkConfig, NotAToken, bus_users, check_server, subject,
     token,
 };
+pub use calendar::{date, utc};
 pub use clock::{Clock, END_OF_TIME, SystemClock};
 pub use files::write_atomically;
 pub use health::{HANGS_AFTER, Health, probe};

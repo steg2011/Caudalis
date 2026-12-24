@@ -93,6 +93,7 @@ impl Command {
                 .as_ref()
                 .map(|p| p.plan_id.clone())
                 .unwrap_or_default(),
+            via_site: String::new(),
         }
     }
 }

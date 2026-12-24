@@ -105,6 +105,9 @@ message CommandAck {
   string detail = 5;
   // The plan the command belonged to. Empty if none.
   string plan_id = 6;
+  // The site whose gateway passed this on. The gateway says so, not the field processor. Empty
+  // if a gateway refused the command, or is of an older release.
+  string via_site = 7;
 }
 
 // The slots of one device, highest priority first. An absent slot is empty.
@@ -216,6 +219,9 @@ message Telemetry {
   repeated Shown shown = 3;
   // Names the start of the field processor from which `shown` counts.
   uint64 boot = 4;
+  // What the clock of the field processor said when it sent this. What it shows may be from long
+  // ago. Zero from a release before this field.
+  uint64 sent_at_ms = 5;
 }
 
 // From here on a sign showed this. A field processor says so for each change, and again for each

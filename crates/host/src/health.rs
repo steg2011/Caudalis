@@ -18,11 +18,14 @@ const ASK_WITHIN: Duration = Duration::from_millis(500);
 /// The longest question. Nobody needs more.
 const LONGEST: usize = 4_096;
 
+type Text = dyn Fn() -> String + Send + Sync;
+
 /// What a program says of itself. Its loop writes, others read.
 #[derive(Clone)]
 pub struct Health {
     clock: Arc<dyn Clock>,
     state: Arc<State>,
+    pages: Vec<(&'static str, Arc<Text>)>,
 }
 
 #[derive(Default)]
@@ -37,9 +40,21 @@ impl Health {
         let health = Self {
             clock,
             state: Arc::default(),
+            pages: Vec::new(),
         };
         health.turned(false);
         health
+    }
+
+    /// Something else to read beside `/healthz`, for instance at `/availability`. `text` must
+    /// not wait for anything: whoever asks whether the program is well waits meanwhile.
+    pub fn with_page(
+        mut self,
+        path: &'static str,
+        text: impl Fn() -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.pages.push((path, Arc::new(text)));
+        self
     }
 
     /// The loop has turned. `ready` says whether the program can do its work.
@@ -61,7 +76,7 @@ impl Health {
         self.healthy() && self.state.ready.load(Ordering::Relaxed)
     }
 
-    /// Answers `GET /healthz` and `GET /readyz` for as long as the program runs, on a thread
+    /// Answers `GET /healthz`, `GET /readyz` and the other pages for as long as the program runs, on a thread
     /// of its own, so that it can answer when everything else hangs. Returns the address.
     pub fn serve(&self, listen: SocketAddr) -> io::Result<SocketAddr> {
         let listener = TcpListener::bind(listen)?;
@@ -94,18 +109,27 @@ impl Health {
             }
             asked.extend(part.iter().take(read));
         }
-        let line = asked.split(|byte| *byte == b'\r').next();
-        let (status, body) = match line.unwrap_or_default() {
-            b"GET /healthz HTTP/1.1" | b"GET /healthz HTTP/1.0" => yes_or_no(self.healthy()),
-            b"GET /readyz HTTP/1.1" | b"GET /readyz HTTP/1.0" => yes_or_no(self.ready()),
-            _ => ("404 Not Found", "there is /healthz and /readyz\n"),
+        let (status, body) = match asked_for(&asked) {
+            Some("/healthz") => yes_or_no(self.healthy()),
+            Some("/readyz") => yes_or_no(self.ready()),
+            path => match self.pages.iter().find(|(page, _)| Some(*page) == path) {
+                Some((_, text)) => ("200 OK", text()),
+                None => {
+                    let pages = self.pages.iter().map(|(page, _)| format!(" {page}"));
+                    let pages: String = pages.collect();
+                    (
+                        "404 Not Found",
+                        format!("there is /healthz /readyz{pages}\n"),
+                    )
+                }
+            },
         };
         let length = body.len();
-        write!(
-            stream,
-            "HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {length}\r\n\
-             connection: close\r\n\r\n{body}"
-        )
+        let answer = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: text/plain; charset=utf-8\r\n\
+             content-length: {length}\r\nconnection: close\r\n\r\n{body}"
+        );
+        stream.write_all(answer.as_bytes())
     }
 
     /// Tells systemd that the program has started, and then again and again that its loop
@@ -154,12 +178,21 @@ fn notify_address(name: &std::ffi::OsStr) -> io::Result<std::os::unix::net::Sock
     }
 }
 
-fn yes_or_no(yes: bool) -> (&'static str, &'static str) {
-    if yes {
+/// The path of a request that only reads.
+fn asked_for(request: &[u8]) -> Option<&str> {
+    let line = request.split(|byte| *byte == b'\r').next()?;
+    let path = str::from_utf8(line).ok()?.strip_prefix("GET ")?;
+    let (path, version) = path.split_once(' ')?;
+    matches!(version, "HTTP/1.0" | "HTTP/1.1").then_some(path)
+}
+
+fn yes_or_no(yes: bool) -> (&'static str, String) {
+    let (status, body) = if yes {
         ("200 OK", "ok\n")
     } else {
         ("503 Service Unavailable", "no\n")
-    }
+    };
+    (status, body.to_owned())
 }
 
 /// Asks a program for `healthz` or `readyz`. True if it said yes.
@@ -216,6 +249,30 @@ mod tests {
         let mut endless = TcpStream::connect(address).unwrap();
         let _ = endless.write_all(&[b'x'; 2 * LONGEST]);
         assert!(ask("healthz"));
+    }
+
+    #[test]
+    fn a_program_can_have_more_to_read() {
+        let (_, health) = health();
+        let text = "\u{e9} is long\n".repeat(10_000);
+        let page = text.clone();
+        let health = health.with_page("/more", move || page.clone());
+        let address = health.serve(([127, 0, 0, 1], 0).into()).unwrap();
+        let ask = |request: &str| {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).unwrap();
+            answer
+        };
+        let answer = ask("GET /more HTTP/1.1\r\n\r\n");
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert_eq!(answer.split_once("\r\n\r\n").unwrap().1, text);
+        for wrong in ["GET /less HTTP/1.1", "POST /more HTTP/1.1", "GET /more"] {
+            let answer = ask(&format!("{wrong}\r\n\r\n"));
+            assert!(answer.starts_with("HTTP/1.1 404 "), "{wrong}");
+            assert!(answer.ends_with("there is /healthz /readyz /more\n"));
+        }
     }
 
     /// Somebody who says nothing, or too little at a time, does not keep others from an answer.

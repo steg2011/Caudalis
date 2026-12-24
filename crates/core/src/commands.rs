@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use caudalis_proto::field::{
     AckResult, Command, CommandAck, CommandAction, OutputValue, PlanClaim, SourceClass,
 };
-use caudalis_proto::{DeviceId, Timestamp};
+use caudalis_proto::{DeviceId, SiteId, Timestamp};
 use tracing::{info, warn};
 
 /// How long a command stays valid unless the site is configured otherwise (INV-07).
@@ -94,6 +94,22 @@ pub struct CommandDesk {
     validity: Duration,
     last_sequence: BTreeMap<DeviceId, u64>,
     sent: BTreeMap<CommandId, CommandStatus>,
+    /// The latest probes, oldest first.
+    probes: VecDeque<Probe>,
+}
+
+/// How many probes to remember. Each asks for its result within a second.
+const PROBES: usize = 20;
+
+/// A command that only shows that commands arrive (spec 013).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Probe {
+    /// The command.
+    pub id: CommandId,
+    /// The canary has applied it.
+    pub applied: bool,
+    /// The sites through whose gateways it came and was answered.
+    pub ways: BTreeSet<SiteId>,
 }
 
 impl CommandDesk {
@@ -104,11 +120,42 @@ impl CommandDesk {
             validity,
             last_sequence: BTreeMap::new(),
             sent: BTreeMap::new(),
+            probes: VecDeque::new(),
         }
     }
 
     /// Stamps a command for one device and records it as pending.
     pub fn issue(&mut self, now: Timestamp, device: &DeviceId, order: Order) -> Command {
+        let command = self.stamp(now, device, order);
+        let id = CommandId::of(&command);
+        let plan = command.plan.as_ref().map_or("", |p| p.plan_id.as_str());
+        let source = command.source_class();
+        info!(%device, epoch = id.epoch, plan, sequence = id.sequence, ?source, "command issued");
+        let expires_at = now + self.validity;
+        self.sent.insert(id, CommandStatus::Pending { expires_at });
+        command
+    }
+
+    /// The same for a probe, which comes every second. It is soon forgotten.
+    pub fn probe(&mut self, now: Timestamp, canary: &DeviceId, order: Order) -> Command {
+        let command = self.stamp(now, canary, order);
+        if self.probes.len() == PROBES {
+            self.probes.pop_front();
+        }
+        self.probes.push_back(Probe {
+            id: CommandId::of(&command),
+            applied: false,
+            ways: BTreeSet::new(),
+        });
+        command
+    }
+
+    /// The latest probes, oldest first.
+    pub fn probes(&self) -> &VecDeque<Probe> {
+        &self.probes
+    }
+
+    fn stamp(&mut self, now: Timestamp, device: &DeviceId, order: Order) -> Command {
         let Order {
             source,
             plan,
@@ -118,18 +165,10 @@ impl CommandDesk {
         *last += 1;
         let sequence = *last;
         let expires_at = now + self.validity;
-        let id = CommandId {
-            device: device.clone(),
-            epoch: self.epoch,
-            sequence,
-        };
-        let plan_id = plan.as_ref().map_or("", |p| p.plan_id.as_str());
-        info!(%device, epoch = self.epoch, plan = plan_id, sequence, ?source, "command issued");
         let action = match value {
             Some(_) => CommandAction::Set,
             None => CommandAction::Release,
         };
-        self.sent.insert(id, CommandStatus::Pending { expires_at });
         Command {
             device_id: device.as_str().to_owned(),
             epoch: Some(self.epoch),
@@ -151,6 +190,16 @@ impl CommandDesk {
             epoch: ack.epoch,
             sequence: ack.sequence,
         };
+        if let Some(probe) = self.probes.iter_mut().find(|probe| probe.id == id) {
+            use AckResult::{AlreadyApplied, Applied, StaleSequence};
+            // Another probe may have overtaken this one on the other way.
+            if matches!(ack.result(), Applied | AlreadyApplied | StaleSequence) {
+                probe.applied |= ack.result() != StaleSequence;
+                let way = Some(&ack.via_site).filter(|site| !site.is_empty());
+                probe.ways.extend(way.map(SiteId::new));
+            }
+            return None;
+        }
         // An unknown command belongs to an earlier epoch or another node.
         let status = self.sent.get_mut(&id)?;
         let settled = match ack.result() {
@@ -213,6 +262,33 @@ mod tests {
 
     fn status(desk: &CommandDesk) -> &CommandStatus {
         desk.sent().values().next().unwrap()
+    }
+
+    /// Two probes ask at once, and on the slower way the second overtakes the first.
+    #[test]
+    fn a_probe_that_was_overtaken_still_shows_that_its_way_works() {
+        let mut desk = CommandDesk::new(7, DEFAULT_VALIDITY);
+        let order = || Order::algorithm(Some(Value::Text("CANARY".into()).into()));
+        let [first, second] = [(); 2].map(|()| desk.probe(NOW, &"canary".into(), order()));
+        let mut answer = |command: &Command, result, site: &str| {
+            let mut ack = command.ack(result, "");
+            ack.via_site = site.into();
+            assert_eq!(desk.on_ack(&ack), None);
+        };
+        answer(&first, AckResult::Applied, "a");
+        answer(&second, AckResult::Applied, "b");
+        answer(&first, AckResult::StaleSequence, "b");
+        // Being overtaken proves the way, but not that it was carried out.
+        answer(&second, AckResult::StaleSequence, "a");
+        let third = desk.probe(NOW, &"canary".into(), order());
+        let ack = third.ack(AckResult::StaleSequence, "");
+        assert_eq!(desk.on_ack(&ack), None);
+        let both: BTreeSet<SiteId> = ["a".into(), "b".into()].into();
+        let found: Vec<_> = desk.probes().iter().map(|p| (p.applied, &p.ways)).collect();
+        assert_eq!(
+            found,
+            [(true, &both), (true, &both), (false, &BTreeSet::new())]
+        );
     }
 
     #[test]

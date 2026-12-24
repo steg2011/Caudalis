@@ -710,6 +710,10 @@ impl Node {
 
     fn ack_from(&self, field: &FieldProcessorId, ack: &CommandAck) {
         if self.gateway.authorises(field, &ack.device_id) {
+            let ack = &CommandAck {
+                via_site: self.site.as_str().to_owned(),
+                ..ack.clone()
+            };
             // Only the node that sent the command recognises it (spec 002, A11).
             for node in self.nodes.keys() {
                 self.send(node, subject::node_ack(node), ack);

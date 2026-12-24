@@ -72,13 +72,32 @@ impl Commander {
         device: &DeviceId,
         order: Order,
     ) -> Result<Dispatch, NotInControl> {
+        let command = self.open_desk(now)?.issue(now.wall, device, order);
+        Ok(self.to_all(command))
+    }
+
+    /// The same for a probe.
+    pub fn probe(
+        &mut self,
+        now: Now,
+        canary: &DeviceId,
+        order: Order,
+    ) -> Result<Dispatch, NotInControl> {
+        let command = self.open_desk(now)?.probe(now.wall, canary, order);
+        Ok(self.to_all(command))
+    }
+
+    fn open_desk(&mut self, now: Now) -> Result<&mut CommandDesk, NotInControl> {
         let epoch = self.lease.authority(now.uptime).ok_or(NotInControl)?;
         let desk = self.desk.as_mut().filter(|desk| desk.epoch() == epoch);
-        let command = desk.ok_or(NotInControl)?.issue(now.wall, device, order);
-        Ok(Dispatch {
+        desk.ok_or(NotInControl)
+    }
+
+    fn to_all(&self, command: Command) -> Dispatch {
+        Dispatch {
             command,
             gateways: self.gateways.clone(),
-        })
+        }
     }
 
     /// Gives up control in favour of a site, at once (INV-02). Returns the desk of the
