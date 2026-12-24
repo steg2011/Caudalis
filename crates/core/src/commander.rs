@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use caudalis_lease::{LeaseEvent, LeaseManager, StoreReply, StoreRequest};
-use caudalis_proto::field::{Command, CommandAck, OutputValue, SourceClass};
+use caudalis_proto::field::{Command, CommandAck};
 use caudalis_proto::{DeviceId, NodeId, Now, Uptime};
 
-use crate::CommandDesk;
+use crate::{CommandDesk, CommandStatus, Order};
 
 /// This node does not hold the lease, so it may not command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -65,14 +65,11 @@ impl Commander {
         &mut self,
         now: Now,
         device: &DeviceId,
-        source: SourceClass,
-        value: OutputValue,
+        order: Order,
     ) -> Result<Dispatch, NotInControl> {
         let epoch = self.lease.authority(now.uptime).ok_or(NotInControl)?;
         let desk = self.desk.as_mut().filter(|desk| desk.epoch() == epoch);
-        let command = desk
-            .ok_or(NotInControl)?
-            .issue(now.wall, device, source, value);
+        let command = desk.ok_or(NotInControl)?.issue(now.wall, device, order);
         Ok(Dispatch {
             command,
             gateways: self.gateways.clone(),
@@ -100,10 +97,10 @@ impl Commander {
     }
 
     /// Takes a reply to a command. Replies to other nodes' commands come here too.
-    pub fn on_ack(&mut self, ack: &CommandAck) {
-        if let Some(desk) = &mut self.desk {
-            desk.on_ack(ack);
-        }
+    ///
+    /// Returns the command's new status if this changed it.
+    pub fn on_ack(&mut self, ack: &CommandAck) -> Option<&CommandStatus> {
+        self.desk.as_mut()?.on_ack(ack)
     }
 }
 
@@ -143,8 +140,8 @@ mod tests {
     }
 
     fn issue(commander: &mut Commander, now: u64) -> Result<Dispatch, NotInControl> {
-        let value = Value::SpeedKmh(80).into();
-        commander.issue(both(now), &"s1".into(), SourceClass::Operator, value)
+        let order = Order::operator(Some(Value::SpeedKmh(80).into()));
+        commander.issue(both(now), &"s1".into(), order)
     }
 
     #[test]
@@ -168,8 +165,8 @@ mod tests {
         // Setting the machine's clock back does not bring the right back.
         let mut now = both(fence);
         now.wall = Timestamp::from_millis(0);
-        let value = Value::SpeedKmh(80).into();
-        let issued = node.issue(now, &"s1".into(), SourceClass::Operator, value);
+        let order = Order::operator(Some(Value::SpeedKmh(80).into()));
+        let issued = node.issue(now, &"s1".into(), order);
         assert_eq!(issued, Err(NotInControl));
     }
 

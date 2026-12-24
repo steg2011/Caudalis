@@ -11,9 +11,11 @@
 
 mod checks;
 mod clock;
+mod displays;
 mod etcd;
 mod history;
 mod net;
+mod outcome;
 mod rng;
 mod scenarios;
 mod sessions;

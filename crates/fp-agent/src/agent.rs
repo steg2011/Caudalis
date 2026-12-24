@@ -1,13 +1,23 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{AckResult, AgentState, Command, CommandAck, DeviceState, OutputValue};
-use caudalis_proto::{DecodeError, DeviceId, Message, Timestamp};
+use caudalis_proto::field::{
+    self, AckResult, AgentState, Command, CommandAck, DeviceReport, DeviceState, OutputValue,
+    SourceClass, StateReport,
+};
+use caudalis_proto::{
+    CommandHeader, DecodeError, DeviceId, FieldProcessorId, Instruction, Message, PlanId, SiteId,
+    Timestamp, Uptime,
+};
 use tracing::{debug, error, info, warn};
 
 use crate::acceptance::{Applied, Refusal, accept};
-use crate::ports::{SignDriver, StateStore, StoreError};
+use crate::ports::{ControllerRejection, SignDriver, StateStore, StoreError};
+use crate::slots::{Claim, Slots};
+
+/// How often to ask a controller again to show what it has refused.
+const RETRY_EVERY: Duration = Duration::from_secs(1);
 
 /// What a device can display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +31,8 @@ pub enum DeviceKind {
 }
 
 impl DeviceKind {
-    fn suits(self, value: &OutputValue) -> bool {
+    /// Can a device of this kind show this value?
+    pub fn suits(self, value: &OutputValue) -> bool {
         matches!(
             (self, &value.value),
             (Self::Speed, Some(Value::SpeedKmh(_)))
@@ -31,13 +42,33 @@ impl DeviceKind {
     }
 }
 
+/// Settings of one device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceConfig {
+    /// What it can display.
+    pub kind: DeviceKind,
+    /// What it shows when nobody wants anything else.
+    pub default: OutputValue,
+    /// What takes the place of a control algorithm while both sites are unreachable.
+    /// `None` leaves the default display.
+    pub fallback: Option<OutputValue>,
+}
+
 /// Settings of one field processor.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AgentConfig {
+    /// This field processor.
+    pub id: FieldProcessorId,
     /// The devices wired to it.
-    pub devices: BTreeMap<DeviceId, DeviceKind>,
+    pub devices: BTreeMap<DeviceId, DeviceConfig>,
     /// How far past its expiry a command is still accepted, to allow for clock error.
     pub expiry_tolerance: Duration,
+    /// With both sites unreachable, how long to keep the algorithm slot (INV-16).
+    pub algorithm_timeout: Duration,
+    /// With both sites unreachable, how long to keep operator and plan claims (INV-16).
+    pub claim_hold: Duration,
+    /// How often to report every device, changed or not.
+    pub snapshot_every: Duration,
 }
 
 /// The agent could not start.
@@ -51,32 +82,80 @@ pub enum StartError {
     Corrupt(#[from] DecodeError),
 }
 
+/// A request at the cabinet could not be carried out.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MaintenanceError {
+    /// There is no such device here, or it cannot show the value.
+    #[error("no device here can show that")]
+    Unsuitable,
+    /// The state could not be saved, so nothing was changed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The slot is set, but the controller would not show it.
+    #[error(transparent)]
+    Controller(#[from] ControllerRejection),
+}
+
+/// Something the agent did by itself because both sites were unreachable (INV-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentEvent {
+    /// The algorithm slots were moved to local fallback.
+    AlgorithmTimedOut,
+    /// Every claim from the centre was cleared.
+    HoldExpired,
+}
+
 #[derive(Clone, Debug, Default)]
 struct Device {
     /// The last command accepted, whether or not the controller then showed it.
     applied: Option<Applied>,
     /// Why the controller refused that command, if it did.
     rejection: Option<String>,
+    slots: Slots,
     /// What the device is known to show.
-    output: Option<OutputValue>,
-    /// The value of the last command while the controller has not yet answered. It matters
-    /// only on disk: it tells a restarted agent to finish the job.
-    pending: Option<OutputValue>,
+    shown: Option<OutputValue>,
+    /// What its slots call for but the controller refuses, and why.
+    refused: Option<(OutputValue, String)>,
+    faulty: bool,
 }
 
-/// The field processor agent: decides which commands to apply and drives the signs.
+/// The field processor agent: decides which commands to apply, settles what each device
+/// should show, and drives the signs.
 pub struct Agent<D, S> {
     config: AgentConfig,
     driver: D,
     store: S,
     highest_epoch: u64,
+    revision: u64,
     devices: BTreeMap<DeviceId, Device>,
+    /// Saved state of devices that are no longer in the configuration, kept as it was.
+    strangers: Vec<DeviceState>,
+    /// The disk is behind what is in memory.
+    unsaved: bool,
+    /// The command that was accepted in the last save. If the agent stops now, a restart
+    /// carries it out.
+    unfinished: Option<(DeviceId, Applied)>,
+    connected: BTreeSet<SiteId>,
+    /// When the last site was lost. `None` while one is connected.
+    cut_off_since: Option<Uptime>,
+    algorithm_timed_out: bool,
+    hold_expired: bool,
+    retry_at: Uptime,
+    snapshot_at: Uptime,
+    changed: BTreeSet<DeviceId>,
+    /// How many reports this process has made.
+    reports: u64,
 }
 
 impl<D: SignDriver, S: StateStore> Agent<D, S> {
     /// Starts from the saved state and shows every saved output again, so that a restart
     /// changes nothing on the road (INV-15).
-    pub fn start(config: AgentConfig, driver: D, store: S) -> Result<Self, StartError> {
+    pub fn start(
+        config: AgentConfig,
+        driver: D,
+        store: S,
+        now: Uptime,
+    ) -> Result<Self, StartError> {
         let saved = match store.load()? {
             Some(bytes) => AgentState::decode(bytes)?,
             None => AgentState::default(),
@@ -86,47 +165,108 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             driver,
             store,
             highest_epoch: saved.highest_epoch,
+            revision: saved.revision,
             devices: BTreeMap::new(),
+            strangers: Vec::new(),
+            unsaved: false,
+            unfinished: None,
+            connected: BTreeSet::new(),
+            cut_off_since: Some(now),
+            algorithm_timed_out: false,
+            hold_expired: false,
+            retry_at: now,
+            snapshot_at: now,
+            changed: BTreeSet::new(),
+            reports: 0,
         };
+        let mut saved_devices = BTreeMap::new();
         for device in saved.devices {
             let id = DeviceId::new(&device.device_id);
-            let applied = match (device.applied_epoch, device.applied_sequence) {
-                (Some(epoch), Some(sequence)) => Some(Applied { epoch, sequence }),
-                _ => None,
-            };
-            let mut restored = Device {
-                applied,
-                rejection: device.controller_rejection,
-                output: device.output,
-                pending: None,
-            };
-            let suits = |value: &OutputValue| {
-                let kind = agent.config.devices.get(&id);
-                kind.is_some_and(|kind| kind.suits(value))
-            };
-            // Finish a command that was saved but perhaps not shown.
-            if let Some(value) = device.pending_output.filter(suits) {
-                match agent.driver.show(&id, &value) {
-                    Ok(()) => restored.output = Some(value),
-                    Err(rejection) => {
-                        warn!(device = %id, %rejection, "controller refused the last command");
-                        restored.rejection = Some(rejection.to_string());
-                    }
-                }
+            if agent.config.devices.contains_key(&id) {
+                saved_devices.insert(id, device);
+            } else {
+                warn!(device = %id, "saved state is for a device no longer here");
+                agent.strangers.push(device);
             }
-            match &restored.output {
-                Some(value) if suits(value) => {
-                    if let Err(rejection) = agent.driver.show(&id, value) {
-                        // Keep it. The controller showed it before and holds its own frame.
-                        warn!(device = %id, %rejection, "saved output refused at start");
-                    }
-                }
-                Some(_) => warn!(device = %id, "saved output is for a device no longer here"),
-                None => {}
-            }
-            agent.devices.insert(id, restored);
         }
+        for id in agent.config.devices.keys().cloned().collect::<Vec<_>>() {
+            let saved = saved_devices.remove(&id).unwrap_or_default();
+            agent.restore(id, saved);
+        }
+        // Settles a command that was pending, and puts this process's reports after those of
+        // the last one.
+        agent.save_or_mark();
         Ok(agent)
+    }
+
+    fn restore(&mut self, id: DeviceId, mut saved: DeviceState) {
+        if saved.slots.is_none() && saved.applied_epoch.is_some() {
+            // Saved before there were slots, when every command came from an operator.
+            let by_operator = |value| field::Slots {
+                operator: Some(value),
+                ..field::Slots::default()
+            };
+            saved.slots = saved.output.clone().map(by_operator);
+            saved.pending_slots = saved.pending_output.map(by_operator);
+        }
+        let applied = match (saved.applied_epoch, saved.applied_sequence) {
+            (Some(epoch), Some(sequence)) => Some(Applied { epoch, sequence }),
+            _ => None,
+        };
+        let mut device = Device {
+            applied,
+            rejection: saved.controller_rejection,
+            slots: self.usable(&id, saved.slots),
+            shown: saved.output,
+            refused: None,
+            faulty: false,
+        };
+        // Finish a command that was saved but perhaps not shown.
+        if let Some(pending) = saved.pending_slots {
+            self.unfinished = applied.map(|applied| (id.clone(), applied));
+            let pending = self.usable(&id, Some(pending));
+            let value = self.wanted(&id, &pending);
+            match self.driver.show(&id, &value) {
+                Ok(()) => {
+                    device.slots = pending;
+                    device.shown = Some(value);
+                }
+                Err(rejection) => {
+                    warn!(device = %id, %rejection, "controller refused the last command");
+                    device.rejection = Some(rejection.to_string());
+                }
+            }
+        }
+        let value = self.wanted(&id, &device.slots);
+        match self.driver.show(&id, &value) {
+            Ok(()) => device.shown = Some(value),
+            // Leave it for the retry. The controller holds its own frame meanwhile.
+            Err(rejection) => {
+                warn!(device = %id, %rejection, "saved output refused at start");
+                device.refused = Some((value, rejection.to_string()));
+            }
+        }
+        self.devices.insert(id, device);
+    }
+
+    /// Reads saved slots, leaving out any value the device cannot show. That happens only
+    /// if a device was replaced by one of another kind.
+    fn usable(&self, id: &DeviceId, slots: Option<field::Slots>) -> Slots {
+        let mut slots = slots.map(Slots::from_proto).unwrap_or_default();
+        let kind = self.config.devices.get(id).map(|c| c.kind);
+        let suits = |value: &OutputValue| kind.is_some_and(|kind| kind.suits(value));
+        slots.local_maintenance = slots.local_maintenance.filter(suits);
+        slots.operator = slots.operator.filter(suits);
+        slots.plans.retain(|_, claim| suits(&claim.value));
+        slots.algorithm = slots.algorithm.filter(suits);
+        slots.local_fallback = slots.local_fallback.filter(suits);
+        slots
+    }
+
+    /// What a device should show, given its slots.
+    fn wanted(&self, id: &DeviceId, slots: &Slots) -> OutputValue {
+        let default = || self.config.devices.get(id).map(|c| c.default.clone());
+        slots.resolve().or_else(default).unwrap_or_default()
     }
 
     /// Decides on a command from either site and applies it if it is current.
@@ -138,24 +278,28 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 return command.ack(AckResult::Malformed, missing.to_string());
             }
         };
-        let (device, epoch) = (header.device.clone(), header.epoch);
+        let (id, epoch) = (header.device.clone(), header.epoch);
+        let plan = header.plan.as_ref().map_or("", |p| p.plan_id.as_str());
 
-        let Some(kind) = self.config.devices.get(&device) else {
-            warn!(%device, epoch, "command for a device this field processor does not have");
+        let Some(kind) = self.config.devices.get(&id).map(|c| c.kind) else {
+            warn!(device = %id, epoch, plan, "command for a device this field processor does not have");
             return command.ack(AckResult::UnknownDevice, "");
         };
-        let value = match &command.value {
-            Some(value) if kind.suits(value) => value.clone(),
-            _ => {
-                warn!(%device, epoch, ?kind, "command value does not suit the device");
-                return command.ack(AckResult::Malformed, format!("not a {kind:?} value"));
-            }
+        if let Instruction::Set(value) = &header.instruction
+            && !kind.suits(value)
+        {
+            warn!(device = %id, epoch, plan, ?kind, "command value does not suit the device");
+            return command.ack(AckResult::Malformed, format!("not a {kind:?} value"));
+        }
+        let before = self.devices.get(&id).cloned().unwrap_or_default();
+        let Some(slots) = change(&before.slots, &header) else {
+            warn!(device = %id, epoch, source = ?header.source, "command for a slot that is not the centre's");
+            return command.ack(AckResult::Malformed, "that slot is set at the cabinet");
         };
 
         // Nothing counts as seen until it is on disk, or a restart would forget the fence.
         let highest_before = self.highest_epoch;
         self.highest_epoch = highest_before.max(epoch);
-        let before = self.devices.get(&device).cloned().unwrap_or_default();
         let applied = match accept(
             &header,
             self.highest_epoch,
@@ -165,15 +309,18 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         ) {
             Ok(applied) => applied,
             Err(refusal) => {
-                debug!(%device, epoch, sequence = header.sequence, %refusal, "command not applied");
+                debug!(device = %id, epoch, plan, sequence = header.sequence, %refusal, "command not applied");
                 if self.highest_epoch > highest_before
-                    && let Err(error) = self.save()
+                    && let Err(error) = self.save(None)
                 {
-                    error!(%device, epoch, %error, "could not save the new epoch");
+                    error!(device = %id, epoch, %error, "could not save the new epoch");
                     self.highest_epoch = highest_before;
                     return command.ack(AckResult::StorageFailed, error.to_string());
                 }
                 if let (Refusal::AlreadyApplied, Some(rejection)) = (refusal, before.rejection) {
+                    if self.in_doubt(command) {
+                        return command.ack(AckResult::StorageFailed, rejection);
+                    }
                     return command.ack(AckResult::ControllerRejected, rejection);
                 }
                 return command.ack(refusal.into(), refusal.to_string());
@@ -181,48 +328,224 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         };
 
         // Save first. If we stop between saving and showing, the restart shows the new
-        // value; the other way round it would put the old one back.
-        self.devices.insert(
-            device.clone(),
-            Device {
-                applied: Some(applied),
-                rejection: None,
-                output: before.output.clone(),
-                pending: Some(value.clone()),
+        // value; the other way round it would put the old one back. A new value is saved
+        // as pending, because the controller may yet refuse it. A release is not: it
+        // stands whatever the controller says.
+        let release = header.instruction == Instruction::Release;
+        let accepted = Device {
+            applied: Some(applied),
+            rejection: None,
+            slots: if release {
+                slots.clone()
+            } else {
+                before.slots.clone()
             },
-        );
-        if let Err(error) = self.save() {
-            error!(%device, epoch, %error, "command not applied");
-            self.devices.insert(device, before);
+            shown: before.shown.clone(),
+            refused: before.refused.clone(),
+            faulty: before.faulty,
+        };
+        self.devices.insert(id.clone(), accepted);
+        if let Err(error) = self.save((!release).then_some((&id, &slots))) {
+            error!(device = %id, epoch, plan, %error, "command not applied");
+            self.devices.insert(id, before);
             self.highest_epoch = highest_before;
             return command.ack(AckResult::StorageFailed, error.to_string());
         }
-        let shown = self.driver.show(&device, &value);
-        let mut settled = Device {
-            applied: Some(applied),
-            ..before
+        self.unfinished = Some((id.clone(), applied));
+        self.changed.insert(id.clone());
+        let value = self.wanted(&id, &slots);
+        let shown = self.show_if_new(&id, &value);
+        let Some(device) = self.devices.get_mut(&id) else {
+            return command.ack(AckResult::UnknownDevice, "");
         };
         if let Err(rejection) = shown {
-            warn!(%device, epoch, %rejection, "controller refused the command");
+            warn!(device = %id, epoch, plan, %rejection, "controller refused the command");
             // The sequence stays used, and the sign keeps what it was showing.
-            settled.rejection = Some(rejection.to_string());
-            self.devices.insert(device.clone(), settled);
-            if let Err(error) = self.save() {
-                // The disk still says "pending", so a restart asks the controller again.
-                error!(%device, epoch, %error, "could not save the refusal");
+            device.rejection = Some(rejection.to_string());
+            if release {
+                device.refused = Some((value, rejection.to_string()));
+            }
+            self.save_or_mark();
+            if self.unsaved {
+                // The disk does not know of the refusal, so a restart will ask the controller
+                // again and may succeed. "Refused" could turn out to be wrong.
+                return command.ack(AckResult::StorageFailed, rejection.to_string());
             }
             return command.ack(AckResult::ControllerRejected, rejection.to_string());
         }
-        settled.rejection = None;
-        settled.output = Some(value);
-        self.devices.insert(device.clone(), settled);
-        info!(%device, epoch, sequence = applied.sequence, "command applied");
+        device.slots = slots;
+        device.refused = None;
+        info!(device = %id, epoch, plan, sequence = applied.sequence, "command applied");
         command.ack(AckResult::Applied, "")
     }
 
-    /// What a device is known to show, if anything has been commanded.
+    /// Sets or empties the local maintenance slot, from the cabinet. It outranks every
+    /// command from the centre.
+    pub fn set_maintenance(
+        &mut self,
+        id: &DeviceId,
+        value: Option<OutputValue>,
+    ) -> Result<(), MaintenanceError> {
+        let kind = self.config.devices.get(id).map(|c| c.kind);
+        let suitable = kind.is_some_and(|kind| value.as_ref().is_none_or(|v| kind.suits(v)));
+        let Some(device) = self.devices.get_mut(id).filter(|_| suitable) else {
+            return Err(MaintenanceError::Unsuitable);
+        };
+        let before = std::mem::replace(&mut device.slots.local_maintenance, value);
+        if let Err(error) = self.save(None) {
+            if let Some(device) = self.devices.get_mut(id) {
+                device.slots.local_maintenance = before;
+            }
+            return Err(error.into());
+        }
+        self.changed.insert(id.clone());
+        let value = self
+            .devices
+            .get(id)
+            .map(|d| self.wanted(id, &d.slots))
+            .unwrap_or_default();
+        self.drive(id, &value)?;
+        Ok(())
+    }
+
+    /// A session to a site has opened.
+    pub fn on_connect(&mut self, now: Uptime, site: SiteId) {
+        self.connected.insert(site);
+        self.cut_off_since = None;
+        self.algorithm_timed_out = false;
+        self.hold_expired = false;
+        self.snapshot_at = now;
+    }
+
+    /// A session to a site has closed.
+    pub fn on_disconnect(&mut self, now: Uptime, site: &SiteId) {
+        self.connected.remove(site);
+        if self.connected.is_empty() && self.cut_off_since.is_none() {
+            self.cut_off_since = Some(now);
+        }
+    }
+
+    /// Does what is due. Call it several times a second.
+    pub fn on_tick(&mut self, now: Uptime) -> Vec<AgentEvent> {
+        let events = self.check_outage(now);
+        if now >= self.retry_at {
+            self.retry_at = now + RETRY_EVERY;
+            self.drive_all();
+            for (id, device) in &mut self.devices {
+                let faulty = !self.driver.healthy(id);
+                if device.faulty != faulty {
+                    device.faulty = faulty;
+                    self.changed.insert(id.clone());
+                }
+            }
+            if self.unsaved {
+                self.save_or_mark();
+            }
+        }
+        events
+    }
+
+    /// INV-16: what to give up when nobody has been in touch for too long.
+    fn check_outage(&mut self, now: Uptime) -> Vec<AgentEvent> {
+        let Some(since) = self.cut_off_since else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        if !self.algorithm_timed_out && now.since(since) >= self.config.algorithm_timeout {
+            self.algorithm_timed_out = true;
+            events.push(AgentEvent::AlgorithmTimedOut);
+            for (id, device) in &mut self.devices {
+                if device.slots.algorithm.take().is_some() {
+                    let config = self.config.devices.get(id);
+                    device.slots.local_fallback = config.and_then(|c| c.fallback.clone());
+                    self.changed.insert(id.clone());
+                }
+            }
+        }
+        if !self.hold_expired && now.since(since) >= self.config.claim_hold {
+            self.hold_expired = true;
+            events.push(AgentEvent::HoldExpired);
+            for (id, device) in &mut self.devices {
+                let local_maintenance = device.slots.local_maintenance.take();
+                device.slots = Slots {
+                    local_maintenance,
+                    ..Slots::default()
+                };
+                self.changed.insert(id.clone());
+            }
+        }
+        if !events.is_empty() {
+            warn!(field_processor = %self.config.id, ?events, "both sites unreachable");
+            self.save_or_mark();
+            self.drive_all();
+        }
+        events
+    }
+
+    /// The report that is due to every connected site, if any (ADR 0005).
+    pub fn take_report(&mut self, now: Uptime) -> Option<StateReport> {
+        let snapshot = now >= self.snapshot_at;
+        if self.connected.is_empty() || !(snapshot || !self.changed.is_empty()) {
+            return None;
+        }
+        let changed = std::mem::take(&mut self.changed);
+        if snapshot {
+            self.snapshot_at = now + self.config.snapshot_every;
+        }
+        let included = self
+            .devices
+            .iter()
+            .filter(|(id, _)| snapshot || changed.contains(*id));
+        let devices = included.map(|(id, device)| DeviceReport {
+            device_id: id.as_str().to_owned(),
+            output: device.shown.clone(),
+            slots: Some(device.slots.to_proto()),
+            faulty: device.faulty,
+            refusal: device
+                .refused
+                .as_ref()
+                .map(|(value, reason)| field::Refusal {
+                    value: Some(value.clone()),
+                    reason: reason.clone(),
+                    plan_id: device
+                        .slots
+                        .deciding_plan()
+                        .map(|id| id.as_str().to_owned())
+                        .unwrap_or_default(),
+                }),
+        });
+        self.reports += 1;
+        Some(StateReport {
+            serial: self.reports,
+            field_processor_id: self.config.id.as_str().to_owned(),
+            revision: self.revision,
+            snapshot,
+            devices: devices.collect(),
+        })
+    }
+
+    /// What a device is known to show.
     pub fn output(&self, device: &str) -> Option<&OutputValue> {
-        self.devices.get(device)?.output.as_ref()
+        self.devices.get(device)?.shown.as_ref()
+    }
+
+    /// The slots of a device.
+    pub fn slots(&self, device: &str) -> Option<&Slots> {
+        self.devices.get(device).map(|d| &d.slots)
+    }
+
+    /// Was this command refused in a way that a restart may yet undo?
+    pub fn in_doubt(&self, command: &Command) -> bool {
+        self.unsaved
+            && self.unfinished.as_ref().is_some_and(|(id, applied)| {
+                id.as_str() == command.device_id
+                    && (applied.epoch, applied.sequence) == (command.epoch(), command.sequence())
+            })
+    }
+
+    /// Is the disk behind? A restart now would lose what the last events changed.
+    pub fn unsaved(&self) -> bool {
+        self.unsaved
     }
 
     /// The highest lease epoch seen.
@@ -230,28 +553,117 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         self.highest_epoch
     }
 
-    /// Stops the agent and hands back the driver and the disk.
-    pub fn into_parts(self) -> (D, S) {
-        (self.driver, self.store)
-    }
-
-    fn save(&mut self) -> Result<(), StoreError> {
-        let devices = self
+    /// Brings every device to what its slots say. A refusal waits for the next time.
+    fn drive_all(&mut self) {
+        let wanted: Vec<_> = self
             .devices
             .iter()
-            .map(|(id, device)| DeviceState {
-                device_id: id.as_str().to_owned(),
-                applied_epoch: device.applied.map(|a| a.epoch),
-                applied_sequence: device.applied.map(|a| a.sequence),
-                output: device.output.clone(),
-                controller_rejection: device.rejection.clone(),
-                pending_output: device.pending.clone(),
-            })
+            .map(|(id, d)| (id.clone(), self.wanted(id, &d.slots)))
             .collect();
+        for (id, value) in wanted {
+            if let Err(rejection) = self.drive(&id, &value) {
+                warn!(device = %id, %rejection, "controller refuses still");
+            }
+        }
+    }
+
+    /// Has a device show what its slots call for. A change is reported, and so is a refusal.
+    fn drive(&mut self, id: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection> {
+        let result = self.show_if_new(id, value);
+        let refused = result.as_ref().err();
+        let refused = refused.map(|rejection| (value.clone(), rejection.to_string()));
+        if let Some(device) = self.devices.get_mut(id)
+            && (device.refused != refused || matches!(result, Ok(true)))
+        {
+            device.refused = refused;
+            self.changed.insert(id.clone());
+        }
+        result.map(drop)
+    }
+
+    /// Has the device show a value, unless it does already. Returns whether it changed.
+    fn show_if_new(
+        &mut self,
+        id: &DeviceId,
+        value: &OutputValue,
+    ) -> Result<bool, ControllerRejection> {
+        let Some(device) = self.devices.get_mut(id) else {
+            return Ok(false);
+        };
+        if device.shown.as_ref() == Some(value) {
+            return Ok(false);
+        }
+        self.driver.show(id, value)?;
+        device.shown = Some(value.clone());
+        Ok(true)
+    }
+
+    /// Saves, or remembers to try again on a later tick.
+    fn save_or_mark(&mut self) {
+        if let Err(error) = self.save(None) {
+            error!(field_processor = %self.config.id, %error, "could not save; will try again");
+            self.unsaved = true;
+        }
+    }
+
+    /// Saves everything. `pending` is a device and the slots it will have if the controller
+    /// accepts the command in hand.
+    fn save(&mut self, pending: Option<(&DeviceId, &Slots)>) -> Result<(), StoreError> {
+        let devices = self.devices.iter().map(|(id, device)| DeviceState {
+            device_id: id.as_str().to_owned(),
+            applied_epoch: device.applied.map(|a| a.epoch),
+            applied_sequence: device.applied.map(|a| a.sequence),
+            output: device.shown.clone(),
+            controller_rejection: device.rejection.clone(),
+            slots: Some(device.slots.to_proto()),
+            pending_output: None,
+            pending_slots: pending
+                .filter(|(p, _)| *p == id)
+                .map(|(_, slots)| slots.to_proto()),
+        });
         let state = AgentState {
             highest_epoch: self.highest_epoch,
-            devices,
+            devices: devices.chain(self.strangers.iter().cloned()).collect(),
+            revision: self.revision + 1,
         };
-        self.store.save(state.encode_to_vec().into())
+        self.store.save(state.encode_to_vec().into())?;
+        self.revision += 1;
+        self.unsaved = false;
+        self.unfinished = None;
+        Ok(())
     }
+}
+
+/// The slots after a command. `None` if the command is for a slot the centre may not write.
+fn change(slots: &Slots, command: &CommandHeader) -> Option<Slots> {
+    let mut slots = slots.clone();
+    let value = match &command.instruction {
+        Instruction::Set(value) => Some(value.clone()),
+        Instruction::Release => None,
+    };
+    match (command.source, &command.plan) {
+        (SourceClass::Operator, _) => slots.operator = value,
+        (SourceClass::ResponsePlan, Some(plan)) => {
+            let id = PlanId::new(&plan.plan_id);
+            let (priority, distance_m) = (plan.priority, plan.distance_m);
+            match value {
+                Some(value) => slots.plans.insert(
+                    id,
+                    Claim {
+                        value,
+                        priority,
+                        distance_m,
+                    },
+                ),
+                None => slots.plans.remove(&id),
+            };
+        }
+        (SourceClass::Algorithm, _) => {
+            // An algorithm is back, so the stand-in for it goes.
+            slots.local_fallback = None;
+            slots.algorithm = value;
+        }
+        _ => return None,
+    }
+    Some(slots)
 }

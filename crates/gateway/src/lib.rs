@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use caudalis_proto::field::{AckResult, Command, CommandAck};
+use caudalis_proto::field::{AckResult, Command, CommandAck, StateReport};
 use caudalis_proto::{DeviceId, FieldProcessorId};
 use tracing::warn;
 
@@ -96,13 +96,22 @@ impl Gateway {
         }
         allowed
     }
+
+    /// Keeps the parts of a report that the sender may speak for.
+    pub fn filter_report(&self, from: &FieldProcessorId, mut report: StateReport) -> StateReport {
+        from.as_str().clone_into(&mut report.field_processor_id);
+        report
+            .devices
+            .retain(|device| self.authorises(from, &device.device_id));
+        report
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use caudalis_proto::field::SourceClass;
     use caudalis_proto::field::output_value::Value;
+    use caudalis_proto::field::{DeviceReport, SourceClass};
 
     fn gateway() -> Gateway {
         let routes = [("s1", "fp1"), ("s2", "fp2")];
@@ -128,6 +137,7 @@ mod tests {
             expires_at_ms: Some(10),
             source_class: Some(SourceClass::Operator.into()),
             value: Some(Value::SpeedKmh(80).into()),
+            ..Command::default()
         }
     }
 
@@ -180,5 +190,18 @@ mod tests {
         assert!(gateway().authorises(&"fp1".into(), "s1"));
         assert!(!gateway().authorises(&"fp1".into(), "s2"));
         assert!(!gateway().authorises(&"fp1".into(), "s3"));
+
+        let about = |device: &str| DeviceReport {
+            device_id: device.into(),
+            ..DeviceReport::default()
+        };
+        let report = StateReport {
+            field_processor_id: "fp2".into(),
+            devices: vec![about("s1"), about("s2")],
+            ..StateReport::default()
+        };
+        let kept = gateway().filter_report(&"fp1".into(), report);
+        assert_eq!(kept.field_processor_id, "fp1");
+        assert_eq!(kept.devices, [about("s1")]);
     }
 }

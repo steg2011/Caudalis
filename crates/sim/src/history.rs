@@ -1,9 +1,12 @@
+use std::collections::BTreeSet;
 use std::fmt;
 
-use caudalis_core::{CommandId, CommandStatus};
+use caudalis_control::RoadModel;
+use caudalis_core::{Alarm, CommandId, CommandStatus};
+use caudalis_fp_agent::{AgentConfig, AgentEvent};
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{AckResult, LaneState, OutputValue};
-use caudalis_proto::{DeviceId, Timestamp};
+use caudalis_proto::field::{AckResult, Command, CommandAction, LaneState, OutputValue};
+use caudalis_proto::{DeviceId, PlanId, SiteId, Timestamp};
 
 use crate::Endpoint;
 
@@ -15,9 +18,7 @@ pub enum Event {
         /// The node that sent it.
         node: Endpoint,
         /// The command.
-        id: CommandId,
-        /// What the device should show.
-        value: OutputValue,
+        command: Command,
     },
     /// The lease store started a new tenure.
     Granted {
@@ -42,13 +43,80 @@ pub enum Event {
         /// Its own clock at that moment.
         clock: Timestamp,
         /// The command.
-        id: CommandId,
-        /// The command's expiry.
-        expires_at: Timestamp,
-        /// What the device should show.
-        value: OutputValue,
+        command: Command,
         /// The decision.
         result: AckResult,
+        /// It was refused, but a restart will try it again.
+        in_doubt: bool,
+    },
+    /// Which devices a field processor has, and its settings. Comes before anything it does.
+    Configured(AgentConfig),
+    /// Somebody at the cabinet set or emptied the local maintenance slot.
+    Maintenance {
+        /// The device.
+        device: DeviceId,
+        /// What it should show. `None` empties the slot.
+        value: Option<OutputValue>,
+    },
+    /// A field processor's session with a site opened or closed.
+    Session {
+        /// The field processor.
+        field: Endpoint,
+        /// The site.
+        site: SiteId,
+        /// True if it opened.
+        up: bool,
+    },
+    /// A field processor gave up on the centre (INV-16).
+    GaveUp {
+        /// The field processor.
+        field: Endpoint,
+        /// What it gave up.
+        what: AgentEvent,
+    },
+    /// A field processor's disk fell behind what it has in memory, or caught up.
+    Unsaved {
+        /// The field processor.
+        field: Endpoint,
+        /// True if the disk is behind.
+        unsaved: bool,
+    },
+    /// An operator confirmed a plan. Its commands follow at the same moment.
+    Confirmed {
+        /// The node.
+        node: Endpoint,
+        /// The plan.
+        plan: PlanId,
+    },
+    /// An operator cleared a plan. Its commands follow at the same moment.
+    Cleared {
+        /// The node.
+        node: Endpoint,
+        /// The plan.
+        plan: PlanId,
+    },
+    /// A node raised an alarm.
+    Alarm {
+        /// The node.
+        node: Endpoint,
+        /// The alarm.
+        alarm: Alarm,
+    },
+    /// The road that every node knows from now on.
+    Road(RoadModel),
+    /// A sign went dark, or works again.
+    Dark {
+        /// The sign.
+        device: DeviceId,
+        /// True if it is dark.
+        dark: bool,
+    },
+    /// A sign controller refused a value.
+    Refused {
+        /// The sign.
+        device: DeviceId,
+        /// What it refused.
+        value: OutputValue,
     },
     /// A sign changed what it shows.
     Showed {
@@ -63,8 +131,8 @@ pub enum Event {
     Stopped {
         /// The field processor.
         field: Endpoint,
-        /// The device whose command it had accepted but not yet shown, if any.
-        during: Option<DeviceId>,
+        /// It crashed between saving something and showing it.
+        crashed: bool,
     },
     /// A field processor's agent is about to start.
     Starting {
@@ -77,6 +145,17 @@ pub enum Event {
         field: Endpoint,
         /// Why.
         reason: String,
+    },
+    /// What a node knew about a device at the end, from the reports it had.
+    Known {
+        /// The node.
+        node: Endpoint,
+        /// The device.
+        device: DeviceId,
+        /// What it was reported to show.
+        value: Option<OutputValue>,
+        /// The plans it was reported to follow.
+        plans: BTreeSet<PlanId>,
     },
     /// What the core believed about a command at the end.
     Settled {
@@ -130,6 +209,29 @@ impl fmt::Display for Shown<'_> {
     }
 }
 
+struct Order<'a>(&'a Command);
+
+impl fmt::Display for Order<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let command = self.0;
+        write!(
+            f,
+            "{} {:?}",
+            Id(&CommandId::of(command)),
+            command.source_class()
+        )?;
+        if let Some(plan) = &command.plan {
+            write!(f, " {}", plan.plan_id)?;
+        }
+        match &command.value {
+            Some(value) if command.action() != CommandAction::Release => {
+                write!(f, " = {}", Shown(value))
+            }
+            _ => f.write_str(" released"),
+        }
+    }
+}
+
 struct Id<'a>(&'a CommandId);
 
 impl fmt::Display for Id<'_> {
@@ -141,9 +243,7 @@ impl fmt::Display for Id<'_> {
 impl fmt::Display for Event {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Issued { node, id, value } => {
-                write!(f, "{node} issued {} = {}", Id(id), Shown(value))
-            }
+            Self::Issued { node, command } => write!(f, "{node} issued {}", Order(command)),
             Self::Granted { node, epoch } => write!(f, "etcd gave {node} the lease, epoch {epoch}"),
             Self::Authority { node, epoch, until } => {
                 write!(f, "{node} may command until {until}, epoch {epoch}")
@@ -151,16 +251,56 @@ impl fmt::Display for Event {
             Self::Decided {
                 field,
                 clock,
-                id,
-                expires_at,
-                value,
+                command,
                 result,
+                in_doubt,
             } => write!(
                 f,
-                "{field} decided {} = {}: {result:?} (clock {clock}, expiry {expires_at})",
-                Id(id),
-                Shown(value),
+                "{field} decided {}: {result:?}{} (clock {clock}, expiry {})",
+                Order(command),
+                if *in_doubt { ", in doubt" } else { "" },
+                Timestamp::from_millis(command.expires_at_ms()),
             ),
+            Self::Configured(config) => {
+                write!(f, "{} has {} devices", config.id, config.devices.len())
+            }
+            Self::Maintenance {
+                device,
+                value: Some(value),
+            } => write!(f, "{device} set at the cabinet to {}", Shown(value)),
+            Self::Maintenance {
+                device,
+                value: None,
+            } => write!(f, "{device} given back at the cabinet"),
+            Self::Session { field, site, up } => {
+                let what = if *up {
+                    "connected to"
+                } else {
+                    "disconnected from"
+                };
+                write!(f, "{field} {what} site {site}")
+            }
+            Self::GaveUp { field, what } => write!(f, "{field} is alone: {what:?}"),
+            Self::Unsaved { field, unsaved } => {
+                let what = if *unsaved { "is behind" } else { "caught up" };
+                write!(f, "{field} disk {what}")
+            }
+            Self::Confirmed { node, plan } => write!(f, "{node} confirmed plan {plan}"),
+            Self::Cleared { node, plan } => write!(f, "{node} cleared plan {plan}"),
+            Self::Alarm { node, alarm } => write!(f, "{node} alarm: {alarm:?}"),
+            Self::Road(road) => write!(f, "road model {}", road.version),
+            Self::Dark { device, dark: true } => write!(f, "{device} goes dark"),
+            Self::Dark { device, .. } => write!(f, "{device} works again"),
+            Self::Refused { device, value } => write!(f, "{device} refuses {}", Shown(value)),
+            Self::Known {
+                node,
+                device,
+                value,
+                ..
+            } => match value {
+                Some(value) => write!(f, "{node} knows {device} shows {}", Shown(value)),
+                None => write!(f, "{node} knows nothing of {device}"),
+            },
             Self::Showed {
                 field,
                 device,
@@ -170,14 +310,12 @@ impl fmt::Display for Event {
             }
             Self::Stopped {
                 field,
-                during: None,
+                crashed: false,
             } => write!(f, "{field} stopped"),
             Self::Stopped {
                 field,
-                during: Some(device),
-            } => {
-                write!(f, "{field} crashed before it could change {device}")
-            }
+                crashed: true,
+            } => write!(f, "{field} crashed before it could change a sign"),
             Self::Starting { field } => write!(f, "{field} starts"),
             Self::StartFailed { field, reason } => write!(f, "{field} did not start: {reason}"),
             Self::Settled { id, status } => write!(f, "core: {} is {status:?}", Id(id)),

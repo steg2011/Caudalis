@@ -4,7 +4,8 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use caudalis_core::CommandStatus;
+use caudalis_core::{Alarm, CommandStatus};
+use caudalis_fp_agent::AgentEvent;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, Command, CommandAck, LaneState, SourceClass};
 use caudalis_sim::{Event, History, LinkProfile, World, WorldConfig, check, run_seed};
@@ -64,12 +65,13 @@ fn inv_03_incomplete_command_never_reaches_a_field_processor() {
             expires_at_ms: None,
             source_class: Some(SourceClass::Operator.into()),
             value: Some(Value::SpeedKmh(60).into()),
+            ..Command::default()
         },
     );
     world.run_for(seconds(1));
     let decided = |e: &caudalis_sim::Entry| matches!(e.event, Event::Decided { .. });
     assert!(!world.history().entries.iter().any(decided));
-    assert_eq!(world.showing("speed1"), None);
+    assert_eq!(world.showing("speed1"), Some(Value::SpeedKmh(100).into()));
 }
 
 /// AC2, AC5: a command of the old epoch, still in flight when the new epoch begins.
@@ -83,6 +85,7 @@ fn inv_05_09_old_epoch_loses_to_the_new_one() {
         expires_at_ms: Some(u64::MAX),
         source_class: Some(SourceClass::Operator.into()),
         value: Some(value.into()),
+        ..Command::default()
     };
     world.send_from_core(
         &"a1".into(),
@@ -96,7 +99,7 @@ fn inv_05_09_old_epoch_loses_to_the_new_one() {
         world.showing("msg1"),
         Some(Value::Text("CLEAR".into()).into())
     );
-    assert_eq!(world.showing("speed1"), None);
+    assert_eq!(world.showing("speed1"), Some(Value::SpeedKmh(100).into()));
 }
 
 /// AC7: the agent comes back showing the same, and with its fence intact.
@@ -143,6 +146,7 @@ fn a_forged_reply_does_not_reach_the_core() {
         sequence: 1,
         result: AckResult::Applied.into(),
         detail: String::new(),
+        plan_id: String::new(),
     };
     world.send_from_field(&"fp2".into(), &forged);
     world.run_for(seconds(11));
@@ -180,21 +184,54 @@ fn random_runs_keep_every_invariant() {
     let mut results = BTreeSet::new();
     let mut unconfirmed = 0;
     let mut crashes = 0;
+    let mut seen = BTreeSet::new();
     for seed in 0..200 {
         let report = run_seed(seed);
         assert_eq!(report.violations, [], "just sim-replay {seed}");
+        let mut behind = BTreeSet::new();
         for entry in &report.history.entries {
             match &entry.event {
-                Event::Decided { result, .. } => {
+                Event::Decided {
+                    result, in_doubt, ..
+                } => {
+                    seen.extend(in_doubt.then_some("in doubt"));
                     results.insert(*result);
                 }
                 Event::Settled {
                     status: CommandStatus::Unconfirmed,
                     ..
                 } => unconfirmed += 1,
-                Event::Stopped {
-                    during: Some(_), ..
-                } => crashes += 1,
+                Event::Stopped { crashed: true, .. } => crashes += 1,
+                Event::Stopped { field, .. } if behind.contains(field) => {
+                    seen.insert("stopped with its disk behind");
+                }
+                Event::Unsaved { field, unsaved } => {
+                    behind.remove(field);
+                    behind.extend(unsaved.then_some(field));
+                }
+                Event::Issued { command, .. } if command.plan.is_some() => {
+                    let value = command.value.as_ref().and_then(|v| v.value.as_ref());
+                    if let Some(Value::Lane(lane)) = value
+                        && let Ok(LaneState::MergeLeft | LaneState::MergeRight) =
+                            LaneState::try_from(*lane)
+                    {
+                        seen.insert("merge arrow");
+                    }
+                }
+                Event::Confirmed { .. } => drop(seen.insert("confirmed")),
+                Event::Cleared { .. } => drop(seen.insert("cleared")),
+                Event::Refused { .. } => drop(seen.insert("refused")),
+                Event::Maintenance { .. } => drop(seen.insert("maintenance")),
+                Event::GaveUp { what, .. } => drop(seen.insert(match what {
+                    AgentEvent::AlgorithmTimedOut => "algorithm timed out",
+                    AgentEvent::HoldExpired => "hold expired",
+                })),
+                Event::Alarm { alarm, .. } => drop(seen.insert(match alarm {
+                    Alarm::NotAcknowledged { .. } => "not acknowledged",
+                    Alarm::Rejected { .. } => "rejected",
+                    Alarm::SignLost { .. } => "sign lost",
+                    Alarm::SkippedSignReturned { .. } => "returned",
+                })),
                 _ => {}
             }
         }
@@ -215,4 +252,5 @@ fn random_runs_keep_every_invariant() {
     ];
     assert_eq!(results, BTreeSet::from(expected));
     assert!(unconfirmed > 0 && crashes > 0);
+    assert_eq!(seen.len(), 13, "{seen:?}");
 }

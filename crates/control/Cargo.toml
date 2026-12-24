@@ -9,3 +9,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+caudalis-proto.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

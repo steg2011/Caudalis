@@ -10,7 +10,11 @@
 mod acceptance;
 mod agent;
 mod ports;
+mod slots;
 
 pub use acceptance::{Applied, Refusal, accept};
-pub use agent::{Agent, AgentConfig, DeviceKind, StartError};
+pub use agent::{
+    Agent, AgentConfig, AgentEvent, DeviceConfig, DeviceKind, MaintenanceError, StartError,
+};
 pub use ports::{ControllerRejection, SignDriver, StateStore, StoreError};
+pub use slots::{Claim, Slots};

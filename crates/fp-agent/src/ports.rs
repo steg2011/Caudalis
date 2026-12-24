@@ -10,6 +10,9 @@ pub struct ControllerRejection(pub String);
 pub trait SignDriver {
     /// Asks the controller to show a value. On an error the sign keeps its present frame.
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection>;
+
+    /// Is the device lit and answering?
+    fn healthy(&self, device: &DeviceId) -> bool;
 }
 
 /// Saved state could not be read or written.

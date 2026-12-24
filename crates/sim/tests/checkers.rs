@@ -1,9 +1,15 @@
 //! The checkers must catch what they claim to: each gets a history with one fault in it.
 
-use caudalis_core::{CommandId, CommandStatus};
-use caudalis_proto::Timestamp;
+use std::time::Duration;
+
+use caudalis_control::{Corridor, Gantry, RoadModel};
+use caudalis_core::{Alarm, CommandId, CommandStatus};
+use caudalis_fp_agent::{AgentConfig, AgentEvent, DeviceConfig, DeviceKind};
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{AckResult, OutputValue};
+use caudalis_proto::field::{
+    AckResult, Command, CommandAction, OutputValue, PlanClaim, SourceClass,
+};
+use caudalis_proto::{DeviceId, Timestamp};
 use caudalis_sim::{Event, History, check};
 
 fn speed(kmh: u32) -> OutputValue {
@@ -18,14 +24,26 @@ fn id(epoch: u64, sequence: u64) -> CommandId {
     }
 }
 
+/// An operator command that expires at 0.1 s.
+fn command(epoch: u64, sequence: u64, value: OutputValue) -> Command {
+    Command {
+        device_id: "s1".into(),
+        epoch: Some(epoch),
+        sequence: Some(sequence),
+        expires_at_ms: Some(100),
+        source_class: Some(SourceClass::Operator.into()),
+        value: Some(value),
+        ..Command::default()
+    }
+}
+
 fn decided(epoch: u64, sequence: u64, clock: u64, kmh: u32, result: AckResult) -> Event {
     Event::Decided {
         field: "fp1".into(),
         clock: Timestamp::from_millis(clock),
-        id: id(epoch, sequence),
-        expires_at: Timestamp::from_millis(100),
-        value: speed(kmh),
+        command: command(epoch, sequence, speed(kmh)),
         result,
+        in_doubt: false,
     }
 }
 
@@ -44,10 +62,10 @@ fn showed(kmh: u32) -> Event {
     }
 }
 
-fn stopped(during: Option<&str>) -> Event {
+fn stopped(crashed: bool) -> Event {
     Event::Stopped {
         field: "fp1".into(),
-        during: during.map(Into::into),
+        crashed,
     }
 }
 
@@ -57,12 +75,26 @@ fn starting() -> Event {
     }
 }
 
+/// A field processor with one speed sign, which shows 100 by default.
+fn configured() -> Event {
+    let device = DeviceConfig {
+        kind: DeviceKind::Speed,
+        default: speed(100),
+        fallback: Some(speed(90)),
+    };
+    Event::Configured(AgentConfig {
+        id: "fp1".into(),
+        devices: [("s1".into(), device)].into(),
+        expiry_tolerance: Duration::ZERO,
+        algorithm_timeout: Duration::from_secs(20),
+        claim_hold: Duration::from_secs(60),
+        snapshot_every: Duration::from_secs(5),
+    })
+}
+
+/// Runs the checkers over events that follow the start of a field processor.
 fn rules(events: impl IntoIterator<Item = Event>) -> Vec<&'static str> {
-    let mut history = History::default();
-    for event in events {
-        history.record(Timestamp::default(), event);
-    }
-    check(&history).into_iter().map(|v| v.rule).collect()
+    rules_at(events.into_iter().map(|event| (0, event)))
 }
 
 #[test]
@@ -74,7 +106,7 @@ fn a_good_history_passes() {
             decided(1, 2, 0, 80, AckResult::AlreadyApplied),
             decided(1, 1, 0, 60, AckResult::StaleSequence),
             decided(1, 3, 100, 60, AckResult::Expired),
-            stopped(None),
+            stopped(false),
             starting(),
             Event::Settled {
                 id: id(1, 2),
@@ -142,14 +174,15 @@ fn catches_a_current_command_refused() {
 
 #[test]
 fn catches_a_display_change_on_restart() {
-    let restart = [stopped(None), starting(), showed(80), showed(60)];
+    let restart = [stopped(false), starting(), showed(80), showed(60)];
     let found = rules(applied(1, 1, 60).into_iter().chain(restart));
-    assert_eq!(found, ["INV-15", "INV-15"]);
+    assert_eq!(found, ["INV-15"]);
 }
 
 #[test]
 fn catches_a_display_that_does_not_match() {
-    assert_eq!(rules([showed(60)]), ["display"]);
+    // When it changes, and again because it stays so.
+    assert_eq!(rules([showed(60)]), ["display"; 2]);
     assert_eq!(
         rules([decided(1, 1, 0, 60, AckResult::Applied)]),
         ["display"]
@@ -181,7 +214,7 @@ fn a_restart_may_only_finish_what_a_crash_interrupted() {
     let crash = || {
         [
             decided(1, 1, 0, 60, AckResult::Applied),
-            stopped(Some("s1")),
+            stopped(true),
             starting(),
         ]
     };
@@ -192,7 +225,7 @@ fn a_restart_may_only_finish_what_a_crash_interrupted() {
     assert_eq!(rules(crash()), ["display"]);
     let twice = crash()
         .into_iter()
-        .chain([showed(60), stopped(None), starting(), showed(80)]);
+        .chain([showed(60), stopped(false), starting(), showed(80)]);
     assert_eq!(rules(twice), ["INV-15", "display"]);
 }
 
@@ -202,7 +235,10 @@ fn catches_an_agent_that_does_not_start() {
         field: "fp1".into(),
         reason: "corrupt".into(),
     };
-    assert_eq!(rules([stopped(None), starting(), failed]), ["start-failed"]);
+    assert_eq!(
+        rules([stopped(false), starting(), failed]),
+        ["start-failed"]
+    );
 }
 
 fn granted(node: &str, epoch: u64) -> Event {
@@ -223,15 +259,15 @@ fn authority(node: &str, epoch: u64, until: u64) -> Event {
 fn issued(node: &str, epoch: u64) -> Event {
     Event::Issued {
         node: node.into(),
-        id: id(epoch, 1),
-        value: speed(60),
+        command: command(epoch, 1, speed(60)),
     }
 }
 
 /// Runs the checkers over events at given times.
 fn rules_at(events: impl IntoIterator<Item = (u64, Event)>) -> Vec<&'static str> {
     let mut history = History::default();
-    for (at, event) in events {
+    let start = [(0, configured()), (0, showed(100))];
+    for (at, event) in start.into_iter().chain(events) {
         history.record(Timestamp::from_millis(at), event);
     }
     check(&history).into_iter().map(|v| v.rule).collect()
@@ -290,4 +326,349 @@ fn catches_an_epoch_that_does_not_increase() {
         rules_at([(0, granted("a1", 2)), (1, granted("b1", 2))]),
         ["INV-04"]
     );
+}
+
+fn plan_command(sequence: u64, plan: &str, kmh: u32, priority: u32) -> Command {
+    Command {
+        source_class: Some(SourceClass::ResponsePlan.into()),
+        plan: Some(PlanClaim {
+            plan_id: plan.into(),
+            priority,
+            distance_m: 0,
+        }),
+        ..command(1, sequence, speed(kmh))
+    }
+}
+
+fn obeyed(command: Command) -> Event {
+    Event::Decided {
+        field: "fp1".into(),
+        clock: Timestamp::default(),
+        command,
+        result: AckResult::Applied,
+        in_doubt: false,
+    }
+}
+
+fn release(command: Command) -> Command {
+    Command {
+        value: None,
+        action: CommandAction::Release.into(),
+        ..command
+    }
+}
+
+#[test]
+fn catches_claims_combined_wrongly() {
+    let two = || {
+        [
+            obeyed(plan_command(1, "p1", 60, 0)),
+            showed(60),
+            obeyed(plan_command(2, "p2", 80, 9)),
+        ]
+    };
+    // The lower speed stays, whatever the priority.
+    assert_eq!(rules(two()), Vec::<&str>::new());
+    let wrong = rules(two().into_iter().chain([showed(80)]));
+    assert_eq!(wrong, ["display"; 2]);
+    // Removing one claim leaves the other, not the default.
+    let removed = obeyed(release(plan_command(3, "p1", 60, 0)));
+    let after = |kmh| two().into_iter().chain([removed.clone(), showed(kmh)]);
+    assert_eq!(rules(after(80)), Vec::<&str>::new());
+    assert_eq!(rules(after(100)), ["display"; 2]);
+}
+
+#[test]
+fn catches_a_command_that_outranks_the_cabinet() {
+    let maintenance = |value| Event::Maintenance {
+        device: "s1".into(),
+        value,
+    };
+    let start = [maintenance(Some(speed(30))), showed(30)];
+    let command = decided(1, 1, 0, 60, AckResult::Applied);
+    let ignored = start.clone().into_iter().chain([command.clone()]);
+    assert_eq!(rules(ignored), Vec::<&str>::new());
+    let obeyed = start.into_iter().chain([command, showed(60)]);
+    assert_eq!(rules(obeyed), ["display"; 2]);
+}
+
+fn session(up: bool) -> Event {
+    Event::Session {
+        field: "fp1".into(),
+        site: "a".into(),
+        up,
+    }
+}
+
+fn gave_up(what: AgentEvent) -> Event {
+    Event::GaveUp {
+        field: "fp1".into(),
+        what,
+    }
+}
+
+#[test]
+fn catches_a_field_processor_that_gives_up_too_early_or_too_late() {
+    use AgentEvent::{AlgorithmTimedOut, HoldExpired};
+    let claim = || {
+        [
+            (0, decided(1, 1, 0, 60, AckResult::Applied)),
+            (0, showed(60)),
+        ]
+    };
+    let run = |outage: Vec<(u64, Event)>| {
+        let start = [(0, session(true)), (1_000, session(false))];
+        rules_at(claim().into_iter().chain(start).chain(outage))
+    };
+    let good = || {
+        vec![
+            (21_000, gave_up(AlgorithmTimedOut)),
+            (61_000, gave_up(HoldExpired)),
+            (61_000, showed(100)),
+        ]
+    };
+    assert_eq!(run(good()), Vec::<&str>::new());
+    let mut early = good();
+    early[0].0 = 15_000;
+    assert_eq!(run(early), ["INV-16"]);
+    let mut late = good();
+    late[1].0 = 63_000;
+    late[2].0 = 63_000;
+    assert_eq!(run(late), ["INV-16"]);
+    let note = Event::Note("much later".into());
+    let never = vec![(21_000, gave_up(AlgorithmTimedOut)), (70_000, note.clone())];
+    assert_eq!(run(never), ["INV-16"]);
+    // It gave up, but the sign still shows the claim.
+    let mut stuck = good();
+    stuck[2] = (62_000, note.clone());
+    assert_eq!(run(stuck), ["display"]);
+    // With a site there is nothing to give up.
+    let connected = vec![(5_000, session(true)), (90_000, note)];
+    assert_eq!(run(connected), Vec::<&str>::new());
+}
+
+#[test]
+fn catches_plan_commands_that_nobody_confirmed() {
+    let start = || [(0, granted("a1", 1)), (0, authority("a1", 1, 100))];
+    let confirmed = Event::Confirmed {
+        node: "a1".into(),
+        plan: "p1".into(),
+    };
+    let send = |command: Command| Event::Issued {
+        node: "a1".into(),
+        command,
+    };
+    let sent = send(plan_command(1, "p1", 60, 0));
+    let good = [(5, confirmed.clone()), (5, sent.clone())];
+    assert_eq!(
+        rules_at(start().into_iter().chain(good)),
+        Vec::<&str>::new()
+    );
+    for bad in [
+        vec![(5, sent.clone())],
+        // Later than the confirmation: not one dispatch.
+        vec![(5, confirmed.clone()), (6, sent)],
+        vec![
+            (5, confirmed.clone()),
+            (5, send(plan_command(1, "p2", 60, 0))),
+        ],
+        vec![
+            (5, confirmed),
+            (5, send(release(plan_command(1, "p1", 60, 0)))),
+        ],
+    ] {
+        assert_eq!(rules_at(start().into_iter().chain(bad)), ["INV-32"]);
+    }
+}
+
+#[test]
+fn catches_a_node_with_the_wrong_picture() {
+    let known = |value| Event::Known {
+        node: "a1".into(),
+        device: "s1".into(),
+        value,
+        plans: [].into(),
+    };
+    assert_eq!(rules([known(Some(speed(100)))]), Vec::<&str>::new());
+    let ghost = Event::Known {
+        node: "a1".into(),
+        device: "s1".into(),
+        value: Some(speed(100)),
+        plans: ["p1".into()].into(),
+    };
+    assert_eq!(rules([ghost]), ["INV-21"]);
+    assert_eq!(rules([known(Some(speed(60)))]), ["INV-21"]);
+    assert_eq!(rules([known(None)]), ["INV-21"]);
+}
+
+fn refused(kmh: u32) -> Event {
+    Event::Refused {
+        device: "s1".into(),
+        value: speed(kmh),
+    }
+}
+
+#[test]
+fn catches_an_agent_that_stops_asking_a_controller_that_refuses() {
+    let released = || {
+        let release = release(command(1, 2, speed(60)));
+        let [set, shown] = applied(1, 1, 60);
+        let release = Event::Decided {
+            field: "fp1".into(),
+            clock: Timestamp::from_millis(0),
+            command: release,
+            result: AckResult::ControllerRejected,
+            in_doubt: false,
+        };
+        [(0, set), (0, shown), (1, release), (1, refused(100))]
+    };
+    let asked = (1..10).map(|n| (1 + n * 1_000, refused(100)));
+    let good = released().into_iter().chain(asked);
+    assert_eq!(rules_at(good), Vec::<&str>::new());
+    let given_up = released().into_iter().chain([(9_000, starting())]);
+    assert!(rules_at(given_up).contains(&"display"));
+}
+
+#[test]
+fn a_command_is_no_longer_in_doubt_once_a_restart_has_settled_it() {
+    let doubtful = Event::Decided {
+        field: "fp1".into(),
+        clock: Timestamp::from_millis(0),
+        command: command(1, 1, speed(60)),
+        result: AckResult::StorageFailed,
+        in_doubt: true,
+    };
+    let unsaved = |unsaved| Event::Unsaved {
+        field: "fp1".into(),
+        unsaved,
+    };
+    let start = [
+        refused(60),
+        doubtful,
+        unsaved(true),
+        stopped(false),
+        starting(),
+    ];
+    let restart = [stopped(false), starting(), showed(60)];
+    // Refused again and saved. The next restart has nothing to finish.
+    let settled = [refused(60), unsaved(false)];
+    let bad = start
+        .clone()
+        .into_iter()
+        .chain(settled)
+        .chain(restart.clone());
+    assert_eq!(rules(bad), ["INV-15", "display"]);
+    // Refused again, but the disk is still behind.
+    let open = [refused(60), unsaved(true)];
+    let good = start.into_iter().chain(open).chain(restart);
+    assert_eq!(rules(good), Vec::<&str>::new());
+}
+
+/// A plan of node a1 on s1, and then twenty quiet seconds.
+fn planned(obeyed: bool, more: impl IntoIterator<Item = Event>) -> Vec<&'static str> {
+    let command = plan_command(1, "p1", 60, 0);
+    let mut events = vec![
+        (0, granted("a1", 1)),
+        (0, authority("a1", 1, 60_000)),
+        (5, confirmed("p1")),
+        (
+            5,
+            Event::Issued {
+                node: "a1".into(),
+                command: command.clone(),
+            },
+        ),
+    ];
+    if obeyed {
+        events.extend([(6, self::obeyed(command)), (6, showed(60))]);
+    }
+    events.extend(more.into_iter().map(|event| (7, event)));
+    events.push((20_100, Event::Note("the end".into())));
+    rules_at([(0, session(true))].into_iter().chain(events))
+}
+
+fn confirmed(plan: &str) -> Event {
+    Event::Confirmed {
+        node: "a1".into(),
+        plan: plan.into(),
+    }
+}
+
+fn alarm(alarm: Alarm) -> Event {
+    Event::Alarm {
+        node: "a1".into(),
+        alarm,
+    }
+}
+
+#[test]
+fn catches_a_sign_that_silently_fails_to_follow_its_plan() {
+    let dark = || Event::Dark {
+        device: "s1".into(),
+        dark: true,
+    };
+    let none = Vec::<&str>::new;
+    assert_eq!(planned(true, []), none());
+    assert_eq!(planned(false, []), ["INV-14"]);
+    assert_eq!(planned(true, [dark()]), ["INV-14"]);
+    let missing = alarm(Alarm::NotAcknowledged {
+        plan: "p1".into(),
+        devices: ["s1".into()].into(),
+    });
+    assert_eq!(planned(false, [missing]), none());
+    let lost = |plan: &str| {
+        alarm(Alarm::SignLost {
+            plan: plan.into(),
+            device: "s1".into(),
+        })
+    };
+    assert_eq!(planned(true, [dark(), lost("p1")]), none());
+    assert_eq!(planned(true, [dark(), lost("p2")]), ["INV-14"]);
+    // Cleared, but the claim is still there.
+    let cleared = Event::Cleared {
+        node: "a1".into(),
+        plan: "p1".into(),
+    };
+    assert_eq!(planned(true, [cleared]), ["INV-14"]);
+}
+
+#[test]
+fn catches_a_step_that_is_too_steep() {
+    let road = |max_step_kmh| {
+        let gantry = |position_m, sign: &str| Gantry {
+            position_m,
+            speed: Some(sign.into()),
+            lanes: [].into(),
+            message: None,
+        };
+        let corridor = Corridor {
+            gantries: vec![gantry(100, "s0"), gantry(200, "s1")],
+            normal_kmh: 100,
+            max_step_kmh,
+            lanes: 1,
+        };
+        Event::Road(RoadModel {
+            version: 1,
+            corridors: [("c".into(), corridor)].into(),
+        })
+    };
+    let other = || {
+        let Event::Configured(mut config) = configured() else {
+            return Vec::new();
+        };
+        config.id = "fp2".into();
+        config.algorithm_timeout = Duration::from_secs(90);
+        config.claim_hold = Duration::from_secs(90);
+        let device = config.devices.remove(&DeviceId::new("s1"));
+        config.devices.extend(device.map(|d| ("s0".into(), d)));
+        let showed = Event::Showed {
+            field: "fp2".into(),
+            device: "s0".into(),
+            value: speed(100),
+        };
+        vec![Event::Configured(config), showed]
+    };
+    let run = |step| planned(true, other().into_iter().chain([road(step)]));
+    assert_eq!(run(40), Vec::<&str>::new());
+    assert_eq!(run(30), ["INV-13"]);
 }

@@ -226,10 +226,10 @@ pub(crate) fn interruption(
         .iter()
         .filter_map(|entry| match &entry.event {
             Event::Decided {
-                id,
+                command,
                 result: AckResult::Applied,
                 ..
-            } if id.device == *device => Some(entry.at),
+            } if command.device_id == device.as_str() => Some(entry.at),
             _ => None,
         });
     let mut last = history.start;

@@ -1,12 +1,51 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use caudalis_proto::field::{AckResult, Command, CommandAck, OutputValue, SourceClass};
+use caudalis_proto::field::{
+    AckResult, Command, CommandAck, CommandAction, OutputValue, PlanClaim, SourceClass,
+};
 use caudalis_proto::{DeviceId, Timestamp};
 use tracing::{info, warn};
 
 /// How long a command stays valid unless the site is configured otherwise (INV-07).
 pub const DEFAULT_VALIDITY: Duration = Duration::from_secs(10);
+
+/// What to do with one slot of a device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Order {
+    source: SourceClass,
+    plan: Option<PlanClaim>,
+    value: Option<OutputValue>,
+}
+
+impl Order {
+    /// Fills the operator slot, or empties it if there is no value.
+    pub fn operator(value: Option<OutputValue>) -> Self {
+        Self {
+            source: SourceClass::Operator,
+            plan: None,
+            value,
+        }
+    }
+
+    /// Fills the algorithm slot, or empties it if there is no value.
+    pub fn algorithm(value: Option<OutputValue>) -> Self {
+        Self {
+            source: SourceClass::Algorithm,
+            plan: None,
+            value,
+        }
+    }
+
+    /// Adds or replaces one plan's claim, or removes it if there is no value.
+    pub fn plan(claim: PlanClaim, value: Option<OutputValue>) -> Self {
+        Self {
+            source: SourceClass::ResponsePlan,
+            plan: Some(claim),
+            value,
+        }
+    }
+}
 
 /// Identifies one command: device, epoch and sequence.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -17,6 +56,17 @@ pub struct CommandId {
     pub epoch: u64,
     /// Its place in the device's sequence.
     pub sequence: u64,
+}
+
+impl CommandId {
+    /// The identity of a command.
+    pub fn of(command: &Command) -> Self {
+        Self {
+            device: DeviceId::new(&command.device_id),
+            epoch: command.epoch(),
+            sequence: command.sequence(),
+        }
+    }
 }
 
 /// What the core knows about a command it sent.
@@ -58,13 +108,12 @@ impl CommandDesk {
     }
 
     /// Stamps a command for one device and records it as pending.
-    pub fn issue(
-        &mut self,
-        now: Timestamp,
-        device: &DeviceId,
-        source: SourceClass,
-        value: OutputValue,
-    ) -> Command {
+    pub fn issue(&mut self, now: Timestamp, device: &DeviceId, order: Order) -> Command {
+        let Order {
+            source,
+            plan,
+            value,
+        } = order;
         let last = self.last_sequence.entry(device.clone()).or_default();
         *last += 1;
         let sequence = *last;
@@ -74,7 +123,12 @@ impl CommandDesk {
             epoch: self.epoch,
             sequence,
         };
-        info!(%device, epoch = self.epoch, sequence, ?source, "command issued");
+        let plan_id = plan.as_ref().map_or("", |p| p.plan_id.as_str());
+        info!(%device, epoch = self.epoch, plan = plan_id, sequence, ?source, "command issued");
+        let action = match value {
+            Some(_) => CommandAction::Set,
+            None => CommandAction::Release,
+        };
         self.sent.insert(id, CommandStatus::Pending { expires_at });
         Command {
             device_id: device.as_str().to_owned(),
@@ -82,39 +136,43 @@ impl CommandDesk {
             sequence: Some(sequence),
             expires_at_ms: Some(expires_at.as_millis()),
             source_class: Some(source.into()),
-            value: Some(value),
+            value,
+            action: action.into(),
+            plan,
         }
     }
 
     /// Records a reply. Several may arrive for one command, one per path and in any order.
-    pub fn on_ack(&mut self, ack: &CommandAck) {
+    ///
+    /// Returns the command's new status if this changed it.
+    pub fn on_ack(&mut self, ack: &CommandAck) -> Option<&CommandStatus> {
         let id = CommandId {
             device: DeviceId::new(&ack.device_id),
             epoch: ack.epoch,
             sequence: ack.sequence,
         };
         // An unknown command belongs to an earlier epoch or another node.
-        let Some(status) = self.sent.get_mut(&id) else {
-            return;
-        };
+        let status = self.sent.get_mut(&id)?;
         let settled = match ack.result() {
             // These speak only for one copy. Another may have been applied before it, or
             // may yet be, so they settle nothing.
             AckResult::StaleSequence | AckResult::StaleEpoch | AckResult::StorageFailed => {
                 warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, reason = ?ack.result(), "copy not applied");
-                return;
+                return None;
             }
             // A duplicate proves that an earlier copy was applied, even if its own reply
             // was lost.
             AckResult::Applied | AckResult::AlreadyApplied => CommandStatus::Applied,
             refused => CommandStatus::Refused(refused),
         };
-        if *status != CommandStatus::Applied {
-            if let CommandStatus::Refused(reason) = &settled {
-                warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, ?reason, "command refused");
-            }
-            *status = settled;
+        if *status == CommandStatus::Applied || *status == settled {
+            return None;
         }
+        if let CommandStatus::Refused(reason) = &settled {
+            warn!(device = %id.device, epoch = id.epoch, plan = ack.plan_id, sequence = id.sequence, ?reason, "command refused");
+        }
+        *status = settled;
+        Some(status)
     }
 
     /// Marks commands that have expired without an answer.
@@ -149,8 +207,7 @@ mod tests {
         desk.issue(
             NOW,
             &device.into(),
-            SourceClass::Operator,
-            Value::SpeedKmh(80).into(),
+            Order::operator(Some(Value::SpeedKmh(80).into())),
         )
     }
 
