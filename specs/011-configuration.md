@@ -1,7 +1,7 @@
 # Spec 011: Versioned configuration and road model
 
 - Branch: `m11/configuration`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0002, 0008, 0011
 
 ## Goal
