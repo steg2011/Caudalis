@@ -1,0 +1,11 @@
+[package]
+name = "caudalis-proto"
+description = "Protobuf contracts for the field protocol and the event log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

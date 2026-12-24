@@ -9,6 +9,8 @@ control lease, driving roadside field processors.
 - `docs/adr/` for each decision and the alternatives that were rejected. Do not reintroduce
   a rejected alternative without a new ADR.
 - `docs/invariants.md` for the rules every change must keep.
+- The Handoff section of the spec you are working on, before anything else in it. It says
+  what is done, what is next and what is failing.
 
 ## Current scope
 
@@ -20,7 +22,7 @@ control lease, driving roadside field processors.
 
 ## Commands
 
-These do not exist yet. Create them in the first session, then delete this sentence.
+Run `scripts/setup.sh` first if a tool is missing.
 
 - `just check` runs format, clippy with warnings as errors, unit and property tests, and
   the fast simulation suite. It must pass before any task is done.

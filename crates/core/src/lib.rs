@@ -1,0 +1,7 @@
+//! Core services: operator commands, response plans and projections (ADR 0007, ADR 0008).
+//!
+//! What belongs here: the command sequencer, plan confirmation and dispatch, the operator
+//! event log and the projections built from it, and each site's live view of its devices.
+//!
+//! What does not: algorithms. Working out what a plan should contain is a pure function in
+//! `control`. This crate calls it, records the operator's decision and sends the result.

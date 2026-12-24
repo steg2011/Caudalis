@@ -1,0 +1,11 @@
+[package]
+name = "caudalis-control"
+description = "Control algorithms as pure functions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

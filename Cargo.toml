@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[workspace.dependencies]
+caudalis-control = { path = "crates/control" }
+caudalis-core = { path = "crates/core" }
+caudalis-fp-agent = { path = "crates/fp-agent" }
+caudalis-gateway = { path = "crates/gateway" }
+caudalis-lease = { path = "crates/lease" }
+caudalis-proto = { path = "crates/proto" }
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+disallowed_methods = "warn"
+disallowed_types = "warn"
+
+[profile.release]
+# Overflow in a sequence number or a deadline must stop the simulation, not wrap.
+overflow-checks = true
