@@ -146,6 +146,22 @@ struct Unsettled {
 }
 
 impl Device {
+    fn report(&self, id: &DeviceId) -> DeviceReport {
+        let plan = self.slots.deciding_plan();
+        let refusal = |(value, reason): &(OutputValue, String)| field::Refusal {
+            value: Some(value.clone()),
+            reason: reason.clone(),
+            plan_id: plan.map(|id| id.as_str().to_owned()).unwrap_or_default(),
+        };
+        DeviceReport {
+            device_id: id.as_str().to_owned(),
+            output: self.shown.clone(),
+            slots: Some(self.slots.to_proto()),
+            faulty: self.faulty,
+            refusal: self.refused.as_ref().map(refusal),
+        }
+    }
+
     /// Changes the slots, with and without a command that is not settled. If that makes no
     /// difference any more, there is nothing to settle.
     fn change(&mut self, mut change: impl FnMut(&mut Slots)) {
@@ -651,24 +667,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             .devices
             .iter()
             .filter(|(id, _)| snapshot || changed.contains(*id));
-        let devices = included.map(|(id, device)| DeviceReport {
-            device_id: id.as_str().to_owned(),
-            output: device.shown.clone(),
-            slots: Some(device.slots.to_proto()),
-            faulty: device.faulty,
-            refusal: device
-                .refused
-                .as_ref()
-                .map(|(value, reason)| field::Refusal {
-                    value: Some(value.clone()),
-                    reason: reason.clone(),
-                    plan_id: device
-                        .slots
-                        .deciding_plan()
-                        .map(|id| id.as_str().to_owned())
-                        .unwrap_or_default(),
-                }),
-        });
+        let devices = included.map(|(id, device)| device.report(id));
         self.reports += 1;
         Some(StateReport {
             serial: self.reports,
@@ -680,6 +679,11 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             snapshot,
             devices: devices.collect(),
         })
+    }
+
+    /// How every device is, for somebody at the cabinet.
+    pub fn look(&self) -> impl Iterator<Item = DeviceReport> {
+        self.devices.iter().map(|(id, device)| device.report(id))
     }
 
     /// What every device shows now and why, for history (spec 012, A7). Neither counted nor

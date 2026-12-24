@@ -9,6 +9,7 @@
 
 mod acceptance;
 mod agent;
+pub mod cabinet;
 mod config;
 mod displays;
 mod driver_link;

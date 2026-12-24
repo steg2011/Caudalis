@@ -65,10 +65,13 @@ local maintenance came with specs 001 and 003. This spec closes the gaps that ar
   of a restart. If a site is found in time nothing changes.
   Test: `sim inv_15_16_restarts_do_not_stop_the_clock`, `fp-agent over_restarts`, and the random
   workload.
-- [ ] AC2 (INV-10, INV-15): Somebody at the cabinet sets a sign, and no command changes it, nor a
+- [x] AC2 (INV-10, INV-15): Somebody at the cabinet sets a sign, and no command changes it, nor a
   restart, until it is released there. A value that the sign cannot show is refused.
-- [ ] AC3: Nobody but root and the agent's user can open the socket, and nothing sent to it stops the
+  Test: `fp-agent inv_10_15_somebody_at_the_cabinet_takes_a_sign_over`,
+  `inv_10_the_centre_does_not_take_it_back`.
+- [x] AC3: Nobody but root and the agent's user can open the socket, and nothing sent to it stops the
   agent.
+  Test: `fp-agent nothing_that_is_sent_stops_it`.
 - [x] AC4 (INV-21): What was reported while a site could not be reached arrives there afterwards, once
   and in order. The other site has it already.
   Test: `integration a_site_that_was_away_hears_what_was_measured`, `fp-agent outbox::tests`.
@@ -85,7 +88,7 @@ local maintenance came with specs 001 and 003. This spec closes the gaps that ar
 
 ## Handoff
 
-- **Done:** steps 1 and 2.
-- **Next:** step 3.
+- **Done:** steps 1 to 3.
+- **Next:** step 4.
 - **Failing:** nothing.
 - **Blocked:** nothing.

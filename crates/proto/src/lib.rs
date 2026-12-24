@@ -52,6 +52,12 @@ pub mod plugin {
     include!(concat!(env!("OUT_DIR"), "/caudalis.plugin.v1.rs"));
 }
 
+/// Between a field processor and somebody at its cabinet, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod cabinet {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.cabinet.v1.rs"));
+}
+
 /// The operator API, version 1.
 #[allow(missing_docs, clippy::all)]
 pub mod api {
