@@ -1,0 +1,5 @@
+# Where Podman finds the signatures that policy.json asks for: with the image in the registry.
+# Without this every image is refused.
+docker:
+  registry.example.net/caudalis:
+    use-sigstore-attachments: true

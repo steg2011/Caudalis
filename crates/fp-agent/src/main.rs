@@ -1,14 +1,16 @@
 //! The field processor agent's program. Its first argument, or `CAUDALIS_CONFIG`, names the
 //! configuration file, which `deploy/config/fp-agent.conf` explains.
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use caudalis_fp_agent::host::{FieldHandle, start};
-use caudalis_fp_agent::{Detectors, Reading, RemoteSigns, read_config};
+use caudalis_fp_agent::{Agent, Detectors, Reading, RemoteSigns, read_config};
 use caudalis_host::{Clock, Health, SystemClock, run_program, start_logging};
 use caudalis_proto::DeviceId;
+use tracing::warn;
 
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -29,6 +31,13 @@ fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
     let config = read_config(config)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
     start_logging(clock.clone());
+    if !config.field.stations.is_empty() {
+        warn!("no driver can read detectors yet, so nothing is reported of the stations");
+    }
+    let directory = config.field.state.parent().unwrap_or(Path::new("."));
+    if !directory.as_os_str().is_empty() && !directory.is_dir() {
+        return Err(format!("state: there is no directory {}", directory.display()).into());
+    }
     let health = Health::new(clock.clone());
     health.serve(config.health)?;
     let signs = RemoteSigns::start(config.drivers, clock.clone())?;
@@ -48,8 +57,10 @@ fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Asks the agent again and again how it is. An agent that hangs does not answer.
 async fn look(handle: &FieldHandle<RemoteSigns>, health: &Health) {
-    while let Ok(sites) = handle.ask(|agent, _| agent.sites_connected()).await {
-        health.turned(sites > 0);
+    // It refuses every command while it cannot save.
+    let ready = |agent: &mut Agent<_, _>, _| agent.sites_connected() > 0 && !agent.unsaved();
+    while let Ok(ready) = handle.ask(ready).await {
+        health.turned(ready);
         tokio::time::sleep(LOOK_EVERY).await;
     }
 }

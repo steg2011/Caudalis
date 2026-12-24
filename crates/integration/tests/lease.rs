@@ -14,6 +14,7 @@ use caudalis_lease::{
 };
 use caudalis_proto::Uptime;
 use caudalis_sim::Rng;
+use etcd_client::Client;
 
 fn seconds(s: u64) -> Duration {
     Duration::from_secs(s)
@@ -172,7 +173,7 @@ fn inv_01_04_etcd_answers_as_the_model_does() {
     let lab = Lab::new();
     lab.lead_etcd_from("a1");
     lab.runtime.block_on(async {
-        let store = EtcdStore::new(&lab.etcd_seen_from("a1"), Installation::Production)
+        let store = EtcdStore::new(&lab.etcd_seen_from("a1"), production("network"))
             .await
             .unwrap();
         let runs: Vec<_> = (1..=30)
@@ -195,7 +196,7 @@ fn compete(node: &'static str, members: &[String], record: &Record, stop: &Atomi
         .unwrap();
     runtime.block_on(async {
         let mut rng = Rng::new(caudalis_host::random());
-        let store = EtcdStore::new(members, Installation::Production)
+        let store = EtcdStore::new(members, production("network"))
             .await
             .unwrap();
         let config = LeaseConfig::new(
@@ -284,45 +285,83 @@ fn inv_01_02_04_never_two_holders() {
     assert!(holders.len() > 5, "{holders:?}");
 }
 
-/// Spec 009, AC4: the first node says what kind of installation it is, and a node of another
-/// kind never holds the lease.
-#[test]
-fn inv_01_a_lab_node_never_holds_the_lease_of_a_production_network() {
-    let lab = Lab::new();
-    lab.lead_etcd_from("a1");
-    let scope = Scope("network".into());
-    let members = lab.etcd_seen_from("a1");
-    let acquire = |lease| StoreOp::Acquire {
-        lease: LeaseId(lease),
+fn production(network: &str) -> Installation {
+    Installation {
+        lab: false,
+        network: network.into(),
+    }
+}
+
+fn laboratory(network: &str) -> Installation {
+    Installation {
+        lab: true,
+        ..production(network)
+    }
+}
+
+/// Tries to take the lease of this installation's network through one member. True if it did.
+async fn takes(store: &EtcdStore, network: &str, endpoint: usize) -> bool {
+    let op = StoreOp::Acquire {
+        lease: LeaseId((caudalis_host::random() >> 2) + 1),
         node: "x".into(),
         site: "a".into(),
-        ttl: Duration::from_secs(2),
+        ttl: Duration::from_secs(1),
     };
+    let request = StoreRequest {
+        id: 1,
+        endpoint,
+        scope: Scope(network.into()),
+        op,
+    };
+    let reply = store.ask(&request).await;
+    reply.is_some_and(|reply| matches!(reply.outcome, StoreOutcome::Granted { .. }))
+}
+
+/// Spec 009, AC4: the first node to take a lease says which installation it is, and a node of
+/// another one never holds a lease there.
+#[test]
+fn inv_01_a_lab_node_never_holds_the_lease_of_a_production_network() {
+    const MARK: &str = "caudalis/installation";
+    let lab = Lab::new();
+    lab.lead_etcd_from("a1");
+    let members = lab.etcd_seen_from("a1");
     lab.runtime.block_on(async {
-        let store = async |kind| EtcdStore::new(&members, kind).await.unwrap();
-        let try_to = async |store: &EtcdStore, endpoint, lease| {
-            let request = StoreRequest {
-                id: 1,
-                endpoint,
-                scope: scope.clone(),
-                op: acquire(lease),
-            };
-            store.ask(&request).await
-        };
-        let ours = store(Installation::Production).await;
-        assert!(try_to(&ours, 0, 1).await.is_some() && !ours.is_foreign());
-        // The lease is free again, and still a lab node does not get it.
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        let foreign = store(Installation::Lab).await;
-        for endpoint in 0..members.len() {
-            assert_eq!(try_to(&foreign, endpoint, 2).await, None);
+        let store = async |of| EtcdStore::new(&members, of).await.unwrap();
+        // Until the last lease has run out.
+        let free = || tokio::time::sleep(Duration::from_millis(2_500));
+        let ours = store(production("network")).await;
+        assert!(takes(&ours, "network", 0).await && !ours.is_foreign());
+        free().await;
+        // Somebody mistyped the name: both would command the same signs, under the same epoch.
+        for other in [laboratory("network"), production("netwrok")] {
+            let foreign = store(other.clone()).await;
+            for endpoint in 0..members.len() {
+                assert!(
+                    !takes(&foreign, &other.network, endpoint).await,
+                    "{other:?}"
+                );
+            }
+            assert!(foreign.is_foreign());
         }
-        assert!(foreign.is_foreign());
-        assert!(
-            try_to(&store(Installation::Production).await, 0, 3)
-                .await
-                .is_some()
-        );
+
+        // The mark is gone, as after a repair or in a store of an older release. The leases
+        // that are left may be those of real signs.
+        let mut etcd = Client::connect([&members[0]], None).await.unwrap();
+        etcd.delete(MARK, None).await.unwrap();
+        let foreign = store(laboratory("network")).await;
+        assert!(!takes(&foreign, "network", 0).await && foreign.is_foreign());
+        assert!(takes(&ours, "network", 0).await);
+        let mark = etcd.get(MARK, None).await.unwrap();
+        assert_eq!(mark.kvs()[0].value(), b"production network");
+
+        // Another installation has the store now. Who had it before learns that at once, and does
+        // not go on with what it knew.
+        free().await;
+        etcd.put(MARK, "lab network", None).await.unwrap();
+        assert!(!takes(&ours, "network", 0).await && ours.is_foreign());
+        assert!(takes(&foreign, "network", 0).await && !foreign.is_foreign());
+        free().await;
+        etcd.put(MARK, "production network", None).await.unwrap();
     });
     // The whole node says so, and works otherwise.
     lab.start_node_as("a1", true);

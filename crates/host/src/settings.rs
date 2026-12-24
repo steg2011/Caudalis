@@ -137,9 +137,23 @@ impl Line {
         Ok(unit * number)
     }
 
+    /// The only word as a time within limits. Outside them the program would not do what it is
+    /// for.
+    pub fn time_within(&self, least: Duration, most: Duration) -> Result<Duration, BadSettings> {
+        let time = self.time()?;
+        if (least..=most).contains(&time) {
+            Ok(time)
+        } else {
+            Err(self.wrong(format!("must be from {least:?} to {most:?}")))
+        }
+    }
+
     /// The only word as a file.
     pub fn path(&self) -> Result<PathBuf, BadSettings> {
         let [word] = self.exactly()?;
+        if word.is_empty() {
+            return Err(self.wrong("a file needs a name"));
+        }
         Ok(word.into())
     }
 

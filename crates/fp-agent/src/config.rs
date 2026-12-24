@@ -14,6 +14,12 @@ use crate::{
     PROVISIONAL_CLAIM_HOLD,
 };
 
+const NONE: Duration = Duration::ZERO;
+const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+/// How long a field processor may take to find a site after a restart.
+const RECONNECT: Duration = Duration::from_secs(10);
+
 /// Everything in the configuration file of the agent's program.
 #[derive(Clone, Debug)]
 pub struct Program {
@@ -32,6 +38,7 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
     let mut state = PathBuf::new();
     let mut health = SocketAddr::from(([127, 0, 0, 1], 8_082));
     let mut sites: BTreeMap<SiteId, Vec<String>> = BTreeMap::new();
+    let mut all_servers = BTreeSet::new();
     let mut devices = BTreeMap::new();
     let mut stations = BTreeSet::new();
     let mut drivers = DriversConfig::default();
@@ -52,18 +59,27 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             "field-processor" => id = identifier(&line, line.exactly::<1>()?[0])?.into(),
             "state" => state = line.path()?,
             "health" => health = line.address()?,
-            "expiry-tolerance" => agent.expiry_tolerance = line.time()?,
-            "algorithm-timeout" => agent.algorithm_timeout = line.time()?,
-            "claim-hold" => agent.claim_hold = line.time()?,
-            "snapshot-every" => agent.snapshot_every = line.time()?,
+            // More would let through what the expiry is there to stop (INV-07).
+            "expiry-tolerance" => agent.expiry_tolerance = line.time_within(NONE, 5 * SECOND)?,
+            // Less would clear them at every restart, before a site can be reached (INV-15).
+            "algorithm-timeout" => {
+                agent.algorithm_timeout = line.time_within(RECONNECT, 1_440 * MINUTE)?;
+            }
+            "claim-hold" => agent.claim_hold = line.time_within(RECONNECT, 1_440 * MINUTE)?,
+            // A site takes a field processor for silent after 12 s.
+            "snapshot-every" => agent.snapshot_every = line.time_within(SECOND, 10 * SECOND)?,
             "site" => {
                 let ([site], servers) = line.first()?;
-                let mut servers: Vec<String> = servers.to_vec();
+                let servers: Vec<String> = servers.to_vec();
                 if servers.is_empty() {
                     return Err(line.wrong("a site needs a bus server"));
                 }
-                for server in &mut servers {
+                for server in &servers {
                     check_server(server).map_err(|error| line.wrong(error))?;
+                    // Two sites that are one would hide that there is no redundancy (INV-08).
+                    if !all_servers.insert(server.clone()) {
+                        return Err(line.wrong(format!("{server} is there already")));
+                    }
                 }
                 if sites.insert(site.into(), servers).is_some() {
                     return Err(line.wrong("this site is there already"));
@@ -218,6 +234,12 @@ mod tests {
             ("device s.t speed 100\ndriver d s.t", "s.t"),
             ("device s speed 100\ndriver d s\nstation s", "both a sign"),
             ("claim-hold 60", "a time looks like"),
+            ("claim-hold 9s", "from 10s"),
+            ("algorithm-timeout 0s", "from 10s"),
+            ("expiry-tolerance 6s", "from 0ns to 5s"),
+            ("snapshot-every 0s", "from 1s to 10s"),
+            ("site b x:1", "x:1 is there already"),
+            ("site b y:1 y:1", "y:1 is there already"),
         ] {
             let error = read_config(&format!("{good}{added}")).unwrap_err();
             assert!(error.to_string().contains(problem), "{added}: {error}");

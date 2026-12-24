@@ -2,8 +2,9 @@
 Description=Caudalis field processor agent
 Documentation=https://github.com/steg2011/Caudalis/blob/main/docs/architecture.md
 # Signs hold their display while it is not running (INV-15). It waits for the drivers by itself.
-Wants=network-online.target caudalis-cabinet-nats.service
-After=network-online.target caudalis-cabinet-nats.service
+# So it does not wait for the way to the sites either, which may be down.
+Wants=caudalis-cabinet-nats.service
+After=network.target caudalis-cabinet-nats.service
 # Never give up.
 StartLimitIntervalSec=0
 
