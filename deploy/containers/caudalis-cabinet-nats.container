@@ -10,12 +10,15 @@ Image=registry.example.net/caudalis/nats:2.12.3
 ContainerName=caudalis-cabinet-nats
 Exec=--config /etc/nats/nats.conf
 Volume=/etc/caudalis/cabinet-nats.conf:/etc/nats/nats.conf:ro
+# Its certificate and key, and whom it trusts.
+Volume=/etc/caudalis/tls/bus:/tls:ro
 Network=host
 ReadOnly=true
 NoNewPrivileges=true
 DropCapability=all
 
 [Service]
+ExecReload=/usr/bin/podman kill --signal HUP caudalis-cabinet-nats
 Restart=always
 RestartSec=1
 CPUWeight=1000

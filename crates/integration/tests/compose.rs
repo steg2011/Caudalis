@@ -61,7 +61,11 @@ impl Lab {
     }
 
     fn client(&self, node: &str) -> Client {
-        Client::new(self.compose(&["port", node, "8080"]), "lab")
+        let authorities = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/lab/run/api-a1/ca.pem"
+        );
+        Client::new(self.compose(&["port", node, "8080"]), "lab").trusting(authorities)
     }
 
     /// The node in control, among those that have an address.

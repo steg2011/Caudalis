@@ -214,6 +214,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
 ]
@@ -242,6 +243,7 @@ dependencies = [
 name = "caudalis-etcd"
 version = "0.1.0"
 dependencies = [
+ "caudalis-host",
  "caudalis-lease",
  "caudalis-proto",
  "etcd-client",
@@ -278,6 +280,7 @@ dependencies = [
  "caudalis-proto",
  "futures-util",
  "proptest",
+ "rustls",
  "thiserror",
  "tokio",
  "tracing",
@@ -287,6 +290,7 @@ dependencies = [
 name = "caudalis-integration"
 version = "0.1.0"
 dependencies = [
+ "async-nats",
  "caudalis-api",
  "caudalis-core",
  "caudalis-etcd",
@@ -298,7 +302,9 @@ dependencies = [
  "caudalis-proto",
  "caudalis-sim",
  "etcd-client",
+ "rustls",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -341,6 +347,7 @@ dependencies = [
  "caudalis-proto",
  "proptest",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1380,6 +1387,7 @@ version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -1783,6 +1791,7 @@ dependencies = [
  "socket2",
  "sync_wrapper",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tokio-util",
  "tower",

@@ -1,7 +1,8 @@
 #!/bin/sh
-# Starts the node that $NODE names. The four nodes differ in nothing else. It reaches what runs
-# beside it without the network, so that a node that is cut off still has its own.
+# Starts the node that $NODE names, or does something else with its configuration. The four nodes
+# differ in nothing else. It reaches what runs beside it without the network, so that a node that
+# is cut off still has its own.
 set -eu
 sed -e "s/@NODE@/$NODE/" -e "s# $NODE:# 127.0.0.1:#" -e "s#//$NODE:#//127.0.0.1:#" \
   /lab/node.conf >/tmp/node.conf
-exec caudalis-node /tmp/node.conf
+exec caudalis-node "$@" /tmp/node.conf

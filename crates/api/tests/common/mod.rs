@@ -135,6 +135,7 @@ impl Server {
         let config = ApiConfig {
             listen: ([127, 0, 0, 1], 0).into(),
             operators: operators(),
+            tls: None,
         };
         let api = Api::start(node.clone(), config).unwrap();
         Self {

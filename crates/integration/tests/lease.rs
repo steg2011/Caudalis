@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use caudalis_core::Alarm;
 use caudalis_etcd::{EtcdStore, Installation};
+use caudalis_host::Tls;
 use caudalis_integration::{Event, Lab, NODES, Record, site_of};
 use caudalis_lease::{
     LeaseConfig, LeaseId, LeaseManager, MemoryStore, Scope, StoreOp, StoreOutcome, StoreRequest,
@@ -172,9 +173,13 @@ fn inv_01_04_etcd_answers_as_the_model_does() {
     let lab = Lab::new();
     lab.lead_etcd_from("a1");
     lab.runtime.block_on(async {
-        let store = EtcdStore::new(&lab.etcd_seen_from("a1"), Installation::Production)
-            .await
-            .unwrap();
+        let store = EtcdStore::new(
+            &lab.etcd_seen_from("a1"),
+            Installation::Production,
+            lab.etcd_tls("a1"),
+        )
+        .await
+        .unwrap();
         let runs: Vec<_> = (1..=30)
             .map(|seed| tokio::spawn(same_answers(store.clone(), seed)))
             .collect();
@@ -188,14 +193,20 @@ fn inv_01_04_etcd_answers_as_the_model_does() {
 
 /// One node's lease manager, as the node's program runs it. It blocks its thread now and
 /// then, and gives the lease up now and then.
-fn compete(node: &'static str, members: &[String], record: &Record, stop: &AtomicBool) {
+fn compete(
+    node: &'static str,
+    members: &[String],
+    tls: Option<Tls>,
+    record: &Record,
+    stop: &AtomicBool,
+) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
         let mut rng = Rng::new(caudalis_host::random());
-        let store = EtcdStore::new(members, Installation::Production)
+        let store = EtcdStore::new(members, Installation::Production, tls)
             .await
             .unwrap();
         let config = LeaseConfig::new(
@@ -253,7 +264,8 @@ fn inv_01_02_04_never_two_holders() {
     std::thread::scope(|scope| {
         for node in NODES {
             let (members, record, stop) = (lab.etcd_seen_from(node), &lab.record, stop.clone());
-            scope.spawn(move || compete(node, &members, record, &stop));
+            let tls = lab.etcd_tls(node);
+            scope.spawn(move || compete(node, &members, tls, record, &stop));
         }
         let mut rng = Rng::new(caudalis_host::random());
         for _ in 0..12 {
@@ -293,7 +305,11 @@ fn inv_01_a_lab_node_never_holds_the_lease_of_a_production_network() {
         ttl: Duration::from_secs(2),
     };
     lab.runtime.block_on(async {
-        let store = async |kind| EtcdStore::new(&members, kind).await.unwrap();
+        let store = async |kind| {
+            EtcdStore::new(&members, kind, lab.etcd_tls("a1"))
+                .await
+                .unwrap()
+        };
         let try_to = async |store: &EtcdStore, endpoint, lease| {
             let request = StoreRequest {
                 id: 1,

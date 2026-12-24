@@ -8,15 +8,20 @@ use std::time::Duration;
 
 use caudalis_api::{Api, ApiConfig, Operators};
 use caudalis_host::{Clock, Health, SystemClock, run_program, start_logging};
-use caudalis_node::{NodeHandle, start};
+use caudalis_node::{NodeHandle, bus_users, start};
 use caudalis_noded::{read_config, read_road};
+use tracing::warn;
 
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 type Failure = Box<dyn std::error::Error>;
 
 fn main() -> ExitCode {
-    run_program(run)
+    run_program(run, |config| {
+        let mut config = read_config(config)?;
+        config.node.routes = read(&config.road, read_road)?.1;
+        Ok(bus_users(&config.node))
+    })
 }
 
 /// Reads a file, and names it in the error.
@@ -34,10 +39,14 @@ fn run(config: &str) -> Result<(), Failure> {
     (config.node.road, config.node.routes) = read(&config.road, read_road)?;
     let api = ApiConfig {
         listen: config.api,
+        tls: config.api_tls,
         operators: read(&config.operators, str::parse::<Operators>)?,
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
     start_logging(clock.clone());
+    if config.node.tls.is_none() {
+        warn!("no TLS: anybody on the way can take control. For tests only");
+    }
     let health = Health::new(clock.clone());
     health.serve(config.health)?;
     let runtime = tokio::runtime::Builder::new_current_thread()

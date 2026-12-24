@@ -6,7 +6,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use caudalis_host::{
-    BadServer, Clock, Incoming, Link, LinkConfig, NotAToken, check_server, random, subject, token,
+    BadServer, BusUser, Clock, Incoming, Link, LinkConfig, NotAToken, Tls, check_server, random,
+    subject, token,
 };
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::plugin::{DriverStatus, Show, Shown};
@@ -25,8 +26,35 @@ const CAPACITY: usize = 256;
 pub struct DriversConfig {
     /// The bus server in this cabinet, as `host:port`.
     pub server: String,
+    /// How to prove that this is the agent. `None` only in a lab.
+    pub tls: Option<Tls>,
     /// The devices of each driver.
     pub drivers: BTreeMap<String, BTreeSet<DeviceId>>,
+}
+
+/// Who may use the bus server of a cabinet, and for what (spec 010, A4). The agent is the user
+/// `agent`.
+pub fn cabinet_users(config: &DriversConfig) -> Vec<BusUser> {
+    let mut agent = BusUser {
+        name: "agent".into(),
+        publish: Vec::new(),
+        subscribe: Vec::new(),
+    };
+    let mut users = Vec::new();
+    for (driver, devices) in &config.drivers {
+        let shows = devices.iter().map(|device| subject::show(driver, device));
+        let shown = devices.iter().map(|device| subject::shown(driver, device));
+        agent.publish.extend(shows.clone());
+        agent.subscribe.push(subject::shown(driver, "*"));
+        agent.subscribe.push(subject::driver_status(driver));
+        users.push(BusUser {
+            name: format!("driver-{driver}"),
+            publish: shown.chain([subject::driver_status(driver)]).collect(),
+            subscribe: vec![subject::show(driver, "*")],
+        });
+    }
+    users.insert(0, agent);
+    users
 }
 
 /// The way to the drivers could not be set up.
@@ -94,6 +122,7 @@ impl RemoteSigns {
             server: config.server,
             name: "field processor agent".into(),
             subjects,
+            tls: config.tls,
         };
         let link = {
             let _context = runtime.enter();

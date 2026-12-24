@@ -10,8 +10,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use caudalis_host::{
-    BadServer, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, check_server, random,
-    subject, token,
+    BadServer, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, Tls, check_server,
+    random, subject, token,
 };
 use caudalis_proto::field::{AckResult, Command, CommandAck, Hello, StateReport, Welcome};
 use caudalis_proto::{DeviceId, FieldProcessorId, Message, SiteId, Uptime};
@@ -38,6 +38,8 @@ pub struct FieldConfig {
     pub stations: BTreeSet<DeviceId>,
     /// The bus servers of each site, as `host:port`.
     pub sites: BTreeMap<SiteId, Vec<String>>,
+    /// How to prove who this is to the sites. `None` only in a lab.
+    pub tls: Option<Tls>,
     /// The file with the agent's state.
     pub state: PathBuf,
 }
@@ -116,6 +118,7 @@ pub struct FieldRunner<D> {
     stations: Stations<Box<dyn Detectors + Send>>,
     clock: Arc<dyn Clock>,
     sites: Vec<Site>,
+    tls: Option<Tls>,
     sessions: u64,
     inbox: mpsc::Receiver<Incoming>,
     /// For new links.
@@ -165,6 +168,7 @@ pub fn start<D: SignDriver>(
         agent,
         clock,
         sites: sites.collect(),
+        tls: config.tls,
         // Counts up from here. No other process starts at the same number.
         sessions: random() >> 1,
         inbox,
@@ -199,6 +203,7 @@ impl<D: SignDriver + Send + 'static> FieldRunner<D> {
             stations: self.stations,
             clock: self.clock,
             sites: self.sites,
+            tls: self.tls,
             last_id: self.sessions,
             inbox: self.inbox_sender,
             events: self.events,
@@ -357,6 +362,7 @@ impl<D> Drop for WorkerThread<D> {
 
 /// The connections to the sites.
 struct Sessions<D> {
+    tls: Option<Tls>,
     id: FieldProcessorId,
     stations: Stations<Box<dyn Detectors + Send>>,
     clock: Arc<dyn Clock>,
@@ -387,6 +393,7 @@ impl<D> Sessions<D> {
                             server: server.clone(),
                             name: format!("field processor {}", self.id),
                             subjects: vec![subject::command(&self.id), subject::welcome(&self.id)],
+                            tls: self.tls.clone(),
                         };
                         let inbox = self.inbox.clone();
                         site.link = Some(Link::open(link, self.clock.clone(), inbox));

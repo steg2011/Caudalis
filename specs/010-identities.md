@@ -48,6 +48,10 @@ plugin only for its own devices or its own lease.
   with `openssl`. Its keys are not protected, so it is not for production.
 - A11. The gateway checks as before that a field processor speaks only of devices wired to it
   (spec 001). The bus now proves which field processor it is.
+- A12. The cryptography is that of `ring`, which the bus client and the API use already. It has no
+  post-quantum key exchange, and `rustls` marks it as deprecated for that. What we protect is who
+  may speak now, not secrets for decades. `aws-lc-rs` would replace it in one place, and needs
+  more tools for the ARM64 build.
 
 ## Invariants touched
 

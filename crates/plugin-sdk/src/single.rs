@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use caudalis_host::{BadServer, Clock, Link, LinkConfig, check_server, random, subject};
+use caudalis_host::{BadServer, Clock, Link, LinkConfig, Tls, check_server, random, subject};
 use caudalis_lease::{
     LeaseConfig, LeaseId, LeaseManager, Scope, StoreOp, StoreOutcome, StoreReply,
 };
@@ -73,6 +73,8 @@ pub struct IntegrationConfig {
     pub site: SiteId,
     /// The bus server of that node, as `host:port`.
     pub server: String,
+    /// How to prove that this is the integration. `None` only in a lab.
+    pub tls: Option<Tls>,
 }
 
 /// Decides whether an integration is active. It does no I/O.
@@ -225,6 +227,7 @@ pub async fn run_integration(
         server: config.server,
         name: format!("plugin {}", config.name),
         subjects: vec![subject::plugin_answer(&config.name)],
+        tls: config.tls,
     };
     let link = Link::open(link, clock.clone(), sender);
     let mut wire = Wire::new(move |subject, bytes| link.send(subject, bytes), inbox);

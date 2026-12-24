@@ -46,6 +46,7 @@ fn inv_01_04_one_integration_is_active() {
             name: PLUGIN.into(),
             site: node[..1].into(),
             server: lab.bus_seen_from(node, node),
+            tls: Some(lab.pki.of(&format!("plugin-{PLUGIN}"))),
         };
         let active = active.clone();
         let plugin = Plugin { node, active };

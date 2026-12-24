@@ -68,6 +68,7 @@ impl Cabinet {
         let devices = SIGNS.map(DeviceId::new);
         let drivers = DriversConfig {
             server: self.server.clone(),
+            tls: None,
             drivers: [("sample".into(), devices.clone().into())].into(),
         };
         let device = DeviceConfig {
@@ -208,6 +209,6 @@ fn the_sample_keeps_to_the_contract() {
         .build()
         .unwrap();
     let clock = cabinet.clock.clone();
-    let checked = check_driver_at(cabinet.server.clone(), "sample", clock, &signs);
+    let checked = check_driver_at(cabinet.server.clone(), None, "sample", clock, &signs);
     assert_eq!(runtime.block_on(checked), Vec::<String>::new());
 }

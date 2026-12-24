@@ -28,7 +28,9 @@ for program in $(cargo metadata --locked --no-deps --format-version 1 |
 done
 
 # Every file of ours that a unit names is an example here.
-for file in $(grep -rhoE '/etc/caudalis/[a-z.-]+' deploy/systemd/*.service deploy/containers deploy/config); do
+for file in $(grep -rhoE '/etc/caudalis/[a-z.-]+\b(/[a-z-]+)?' deploy/systemd/*.service deploy/containers deploy/config); do
+  # Every installation makes its own certificates.
+  [[ $file == /etc/caudalis/tls/* ]] && continue
   [ -e "$root$file" ] || fail "$file has no example in deploy/config"
 done
 

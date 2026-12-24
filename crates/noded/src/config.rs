@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use caudalis_core::SiteConfig;
-use caudalis_host::{BadSettings, Line, Once, check_server, read_settings, token};
+use caudalis_host::{BadSettings, Line, Once, Tls, check_server, read_settings, token};
 use caudalis_lease::Scope;
 use caudalis_node::{NodeAddress, NodeConfig};
 use caudalis_proto::NodeId;
@@ -17,6 +17,8 @@ pub struct Program {
     pub road: PathBuf,
     /// Where the operator API listens.
     pub api: SocketAddr,
+    /// The files with its certificate and key.
+    pub api_tls: Option<(PathBuf, PathBuf)>,
     /// The file with the operators.
     pub operators: PathBuf,
     /// Where to answer who asks whether the program is well.
@@ -38,9 +40,12 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             log: PathBuf::new(),
             site: SiteConfig::default(),
             plugins: BTreeSet::new(),
+            tls: None,
+            etcd_tls: None,
         },
         road: PathBuf::new(),
         api: SocketAddr::from(([127, 0, 0, 1], 8_080)),
+        api_tls: None,
         operators: PathBuf::new(),
         health: SocketAddr::from(([127, 0, 0, 1], 8_081)),
     };
@@ -76,10 +81,18 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             "etcd" => {
                 let ([first], rest) = line.first()?;
                 node.etcd = [&[first.to_owned()], rest].concat();
-                let url = |url: &&String| !url.starts_with("http://");
+                let url =
+                    |url: &&String| !url.starts_with("http://") && !url.starts_with("https://");
                 if let Some(bad) = node.etcd.iter().find(url) {
-                    return Err(line.wrong(format!("{bad:?} does not start with http://")));
+                    return Err(line.wrong(format!("{bad:?} is not a URL")));
                 }
+            }
+            "tls" => node.tls = Some(Tls::from_line(&line)?),
+            "etcd-tls" => node.etcd_tls = Some(Tls::from_line(&line)?),
+            "no-tls" => line.exactly::<0>().map(|_| ())?,
+            "api-tls" => {
+                let [certificate, key] = line.exactly()?;
+                program.api_tls = Some((certificate.into(), key.into()));
             }
             "event-log" => node.log = line.path()?,
             "plan-timeout" => node.site.plan_timeout = line.time()?,
@@ -112,6 +125,34 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
         });
     }
     node.nodes = nodes;
+    let whole = |problem: &str| {
+        Err(BadSettings {
+            line: 0,
+            problem: problem.to_owned(),
+        })
+    };
+    if once.has("no-tls") {
+        if !node.site.lab {
+            return whole("no-tls is for a lab only");
+        }
+        if node.tls.is_some() || node.etcd_tls.is_some() {
+            return whole("no-tls contradicts tls and etcd-tls");
+        }
+    } else if node.tls.is_none() || node.etcd_tls.is_none() {
+        return whole("needs both tls and etcd-tls, or no-tls in a lab");
+    }
+    let scheme = if node.etcd_tls.is_some() {
+        "https://"
+    } else {
+        "http://"
+    };
+    if node.etcd.iter().any(|url| !url.starts_with(scheme)) {
+        return whole("the etcd URLs need https:// with etcd-tls, and http:// without");
+    }
+    // Tokens of operators must not cross a network in the open.
+    if program.api_tls.is_none() && !program.api.ip().is_loopback() && !node.site.lab {
+        return whole("an API for other machines needs api-tls");
+    }
     Ok(program)
 }
 
@@ -140,15 +181,19 @@ mod tests {
     #[test]
     fn mistakes_are_refused() {
         let good = "node a\nnetwork n\ninstallation lab\netcd http://e:1\nevent-log l\nroad r\n\
-                    operators o\nsite-node a s b:1\n";
+                    operators o\nsite-node a s b:1\nno-tls\n";
         assert!(read_config(good).unwrap().node.site.lab);
         for (added, problem) in [
-            ("node b", "line 9: node: may be given only once"),
+            ("node b", "line 10: node: may be given only once"),
             ("site-node a s c:1", "there already"),
             ("site-node b s x:port", "x:port"),
             ("plugin p\nplugin p", "there already"),
             ("api 8080", "8080"),
             ("colour red", "no such setting"),
+            ("tls a c k", "contradicts"),
+            ("etcd-tls a c k", "contradicts"),
+            ("no-tls", "only once"),
+            ("api-tls c", "api-tls"),
         ] {
             let error = read_config(&format!("{good}{added}")).unwrap_err();
             assert!(error.to_string().contains(problem), "{added}: {error}");
@@ -158,19 +203,47 @@ mod tests {
             ("node a\n", "", "node is missing"),
             ("installation lab", "installation test", "lab or production"),
             ("installation lab\n", "", "installation is missing"),
-            ("http://e:1", "http://e:1 e:2", "does not start with"),
+            ("http://e:1", "http://e:1 e:2", "is not a URL"),
             ("network n", "network n.m", "n.m"),
+            ("no-tls", "", "needs both tls and etcd-tls"),
+            ("no-tls", "tls a c k", "needs both tls and etcd-tls"),
+            ("no-tls", "tls a c k\netcd-tls a c k", "need https://"),
+            ("no-tls", "no-tls yes", "no-tls"),
+            (
+                "installation lab",
+                "installation production",
+                "for a lab only",
+            ),
+            ("http://e:1", "https://e:1", "http:// without"),
         ] {
             let error = read_config(&good.replacen(from, to, 1)).unwrap_err();
             assert!(error.to_string().contains(problem), "{to}: {error}");
         }
     }
 
+    /// AC5 of spec 010.
+    #[test]
+    fn a_production_api_for_others_has_tls() {
+        let example = include_str!("../../../deploy/config/node.conf");
+        for (added, good) in [
+            ("api 127.0.0.1:1", true),
+            ("api [::1]:1", true),
+            ("api 0.0.0.0:1", false),
+            ("api 192.0.2.1:1", false),
+            ("api 0.0.0.0:1\napi-tls c k", true),
+        ] {
+            let result = read_config(&format!("{example}\n{added}"));
+            assert_eq!(result.is_ok(), good, "{added}: {result:?}");
+        }
+        let program = read_config(example).unwrap();
+        assert!(program.node.tls.is_some() && program.node.etcd_tls.is_some());
+    }
+
     proptest! {
         #[test]
         fn no_file_makes_it_panic(
             lines in proptest::collection::vec(
-                "(node|network|installation|site-node|etcd|event-log|plan-timeout|plugin|api)\
+                "(node|network|installation|site-node|etcd|event-log|plan-timeout|plugin|api|tls|no-tls)\
                  ( [a-z0-9:.]{0,6}| lab| 3s| http://x| \"\")*",
                 0..12,
             )

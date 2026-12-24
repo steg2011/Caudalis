@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use caudalis_fp_agent::host::{FieldHandle, start};
-use caudalis_fp_agent::{Detectors, Reading, RemoteSigns, read_config};
+use caudalis_fp_agent::{Detectors, Reading, RemoteSigns, cabinet_users, read_config};
 use caudalis_host::{Clock, Health, SystemClock, run_program, start_logging};
 use caudalis_proto::DeviceId;
+use tracing::warn;
 
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -22,13 +23,18 @@ impl Detectors for NoDetectors {
 }
 
 fn main() -> ExitCode {
-    run_program(run)
+    run_program(run, |config| {
+        Ok(cabinet_users(&read_config(config)?.drivers))
+    })
 }
 
 fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
     let config = read_config(config)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
     start_logging(clock.clone());
+    if config.field.tls.is_none() {
+        warn!("no TLS: anybody on the way can change the signs. For tests only");
+    }
     let health = Health::new(clock.clone());
     health.serve(config.health)?;
     let signs = RemoteSigns::start(config.drivers, clock.clone())?;

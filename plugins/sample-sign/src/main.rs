@@ -4,10 +4,12 @@
 //! - `CAUDALIS_BUS`: the bus server of the cabinet, as `host:port`.
 //! - `CAUDALIS_DEVICES`: its devices, separated by commas.
 //! - `CAUDALIS_SIGNS`: the directory with the invented signs.
+//! - `CAUDALIS_TLS_AUTHORITIES`, `CAUDALIS_TLS_CERTIFICATE`, `CAUDALIS_TLS_KEY`: the files that say
+//!   who the driver is. Without them the bus must be one that takes anybody.
 
 use std::sync::Arc;
 
-use caudalis_host::{SystemClock, check_server, token};
+use caudalis_host::{SystemClock, Tls, check_server, token};
 use caudalis_plugin_sdk::{DriverConfig, run_driver};
 use caudalis_proto::DeviceId;
 use caudalis_sample_sign::FileSigns;
@@ -18,6 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = DriverConfig {
         name: token(&setting("CAUDALIS_DRIVER")?)?.to_owned(),
         server: setting("CAUDALIS_BUS")?,
+        tls: Tls::from_environment()?,
     };
     check_server(&config.server)?;
     let devices = setting("CAUDALIS_DEVICES")?;

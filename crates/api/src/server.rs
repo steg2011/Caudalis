@@ -1,19 +1,23 @@
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use axum::Router;
 use caudalis_core::{Dispatch, LogStore, SiteCore};
-use caudalis_host::random;
+use caudalis_host::{random, server_with};
 use caudalis_node::{Core, LogFile, NodeEvent, NodeHandle, Stopped};
 use caudalis_proto::Now;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::runtime::Builder;
 use tokio::sync::{Semaphore, broadcast, oneshot};
 use tokio::time::MissedTickBehavior;
+use tokio_rustls::TlsAcceptor;
 use tracing::{debug, error, info, warn};
 
 use crate::board::{Board, Seen, look};
@@ -33,6 +37,8 @@ const HEAD: Duration = Duration::from_secs(20);
 pub struct ApiConfig {
     /// Where to listen.
     pub listen: SocketAddr,
+    /// The files with the certificate and the key. Without them it speaks plain HTTP.
+    pub tls: Option<(PathBuf, PathBuf)>,
     /// Who may use it. If there is nobody, nobody can.
     pub operators: Operators,
 }
@@ -139,6 +145,10 @@ impl Api {
         // Here, so that the caller learns of an address that cannot be used.
         let listener = std::net::TcpListener::bind(config.listen)?;
         listener.set_nonblocking(true)?;
+        // Read again for each connection, but a mistake should be known at once.
+        if let Some((certificate, key)) = &config.tls {
+            server_with(certificate, key).map_err(std::io::Error::other)?;
+        }
         let address = listener.local_addr()?;
         let runtime = Builder::new_current_thread().enable_all().build()?;
         let (stop, stopped) = oneshot::channel();
@@ -150,7 +160,7 @@ impl Api {
                     Err(error) => return error!(%error, "operator API not started"),
                 };
                 tokio::select! {
-                    () = run(site, config.operators, listener) => {}
+                    () = run(site, config.operators, listener, config.tls) => {}
                     _ = stopped => {}
                 }
             });
@@ -181,7 +191,12 @@ impl Drop for Api {
     }
 }
 
-async fn run(site: impl Site, operators: Operators, listener: TcpListener) {
+async fn run(
+    site: impl Site,
+    operators: Operators,
+    listener: TcpListener,
+    tls: Option<(PathBuf, PathBuf)>,
+) {
     let Ok(events) = site.events() else {
         return;
     };
@@ -205,11 +220,11 @@ async fn run(site: impl Site, operators: Operators, listener: TcpListener) {
     };
     tokio::select! {
         () = refresh => {}
-        () = accept(app.clone(), listener) => {}
+        () = accept(app.clone(), listener, tls) => {}
     }
 }
 
-async fn accept(app: Arc<App<impl Site>>, listener: TcpListener) {
+async fn accept(app: Arc<App<impl Site>>, listener: TcpListener, tls: Option<(PathBuf, PathBuf)>) {
     let service = TowerToHyperService::new(routes::router(app));
     let connections = Arc::new(Semaphore::new(CONNECTIONS));
     loop {
@@ -226,16 +241,43 @@ async fn accept(app: Arc<App<impl Site>>, listener: TcpListener) {
             }
         };
         let service = service.clone();
+        // Read again each time, so that they can be replaced.
+        let config = tls
+            .as_ref()
+            .map(|(certificate, key)| server_with(certificate, key));
+        let config = match config.transpose() {
+            Ok(config) => config,
+            Err(error) => {
+                // Until somebody puts it right.
+                error!(%error, "connection refused");
+                continue;
+            }
+        };
         tokio::spawn(async move {
             let _permit = permit;
-            let connection = http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEAD)
-                .serve_connection(TokioIo::new(stream), service)
-                .with_upgrades();
-            if let Err(error) = connection.await {
-                debug!(%error, "connection ended");
+            let Some(config) = config else {
+                return serve(stream, service).await;
+            };
+            let accepted = TlsAcceptor::from(Arc::new(config)).accept(stream);
+            match tokio::time::timeout(HEAD, accepted).await {
+                Ok(Ok(stream)) => serve(stream, service).await,
+                Ok(Err(error)) => debug!(%error, "no TLS connection"),
+                Err(_) => debug!("no TLS connection in time"),
             }
         });
+    }
+}
+
+async fn serve(
+    stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    service: TowerToHyperService<Router>,
+) {
+    let connection = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEAD)
+        .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades();
+    if let Err(error) = connection.await {
+        debug!(%error, "connection ended");
     }
 }

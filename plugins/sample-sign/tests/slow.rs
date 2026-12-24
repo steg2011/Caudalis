@@ -113,6 +113,7 @@ impl Rig {
         let config = DriverConfig {
             name: name.into(),
             server: self.server.clone(),
+            tls: None,
         };
         let (clock, driver) = (self.clock.clone(), driver.clone());
         std::thread::spawn(move || {
@@ -145,6 +146,7 @@ impl Rig {
         });
         let drivers = DriversConfig {
             server: self.server.clone(),
+            tls: None,
             drivers: drivers.collect(),
         };
         (agent, drivers)
@@ -299,6 +301,7 @@ fn a_slow_driver_costs_no_session() {
         agent,
         stations: Default::default(),
         sites: [("a".into(), vec![rig.server.clone()])].into(),
+        tls: None,
         state: rig.dir.join("state"),
     };
     let signs = RemoteSigns::start(drivers, rig.clock.clone()).unwrap();
@@ -319,6 +322,7 @@ fn a_slow_driver_costs_no_session() {
             server: rig.server.clone(),
             name: "gateway".into(),
             subjects: vec![subject::hello("*"), subject::ack("*")],
+            tls: None,
         };
         let link = Link::open(link, rig.clock.clone(), sender);
         let (mut acks, mut sent) = (Vec::new(), false);

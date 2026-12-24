@@ -27,7 +27,7 @@ pub use agent::{
 pub use config::{Program, read_config};
 pub use driver_link::{Answered, DriverLink, DriverStep};
 pub use ports::{ControllerRejection, Detectors, Reading, SignDriver, StateStore, StoreError};
-pub use remote_signs::{DriversConfig, DriversError, RemoteSigns};
+pub use remote_signs::{DriversConfig, DriversError, RemoteSigns, cabinet_users};
 pub use session::{SessionStep, SiteSession};
 pub use slots::{Claim, Slots};
 pub use state_file::StateFile;

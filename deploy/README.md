@@ -22,13 +22,44 @@ Programs go to `/usr/bin`, units to `/etc/systemd/system`, Quadlet files to
 
 `scripts/test-units.sh` checks all of them, and is a part of `just check`.
 
-Not here yet: TLS between machines (M10), so nothing of this belongs on a network that others
-can reach; metrics (M16); the appliance image, which has no milestone.
+Not here yet: metrics (M16); the appliance image, which has no milestone.
+
+## Certificates
+
+Nothing starts without them (spec 010). Each identity is a directory in `/etc/caudalis/tls` with
+`ca.pem` (all authorities that it trusts), `certificate.pem` and `key.pem`. Only the user who
+runs the program may read it.
+
+| Directory | Where | DNS name in the certificate |
+| --- | --- | --- |
+| `node` | site node | `node-a1`, with the ID of the node |
+| `api` | site node | what consoles call it |
+| `bus` | site node | what nodes and field processors call it, and `127.0.0.1` |
+| `etcd` | site node, witness | what members and nodes call it, and `127.0.0.1` |
+| `etcd-client` | site node | anything |
+| `field` | field processor | `field-fp1`, with its ID |
+| `agent` | field processor | `agent` |
+| `bus` | field processor | `127.0.0.1` |
+| `driver-sample` | field processor | `driver-` and the name of the driver |
+| anywhere else | integrations | `plugin-` and the name of the integration |
+
+There are three kinds of authorities: those for nodes, field processors, integrations and the
+API, one for each site; those for etcd, one for each site and the witness; and those for the
+cabinets. `scripts/dev-ca.sh` makes all of them for development, and `lab/prepare` shows how.
+
+`bus` also has `users.conf`, who may do what there. Write it again and reload the bus whenever a
+field processor, a driver or an integration comes or goes:
+
+```sh
+caudalis-node bus-users /etc/caudalis/node.conf >/etc/caudalis/tls/bus/users.conf
+systemctl reload caudalis-nats
+```
 
 ## Lab
 
 - `just lab` builds the programs and starts everything. The operator APIs are then at
-  `http://127.0.0.1:8101` (a1), 8102 (a2), 8103 (b1) and 8104 (b2). The token is `lab`.
+  `https://127.0.0.1:8101` (a1), 8102 (a2), 8103 (b1) and 8104 (b2). The token is `lab`, and
+  the authorities are in `deploy/lab/run/api-a1/ca.pem`.
 - `just lab-play kill a1` turns a machine off, and `just lab-play start a1` on again. There is
   also `cut` and `mend` for the links between sites, and `signs`.
 - `just lab-down` removes it.

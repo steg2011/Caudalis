@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, warn};
 
-use crate::{Clock, random};
+use crate::{Clock, Tls, random};
 
 /// The subjects of the bus. A name in a subject must be a [`token`].
 ///
@@ -187,6 +187,47 @@ pub struct LinkConfig {
     pub name: String,
     /// The subjects to receive.
     pub subjects: Vec<String>,
+    /// How to prove who this is, and to find out who the server is. Without it the connection
+    /// is open to everybody on the way, and the server believes any name.
+    pub tls: Option<Tls>,
+}
+
+/// Somebody who may use a bus server, and for what (spec 010).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BusUser {
+    /// The first DNS name in the certificate.
+    pub name: String,
+    /// The subjects to send to.
+    pub publish: Vec<String>,
+    /// The subjects to receive.
+    pub subscribe: Vec<String>,
+}
+
+/// The users in the format of the server's configuration. They can do nothing else, and nobody
+/// else can do anything.
+///
+/// Names and subjects must be made of [`token`]s.
+pub fn bus_users(users: &[BusUser]) -> String {
+    let list = |subjects: &[String]| {
+        let quoted: Vec<_> = subjects.iter().map(|s| format!("\"{s}\"")).collect();
+        // An empty list of what is allowed would allow everything.
+        if quoted.is_empty() {
+            "{ deny: [\">\"] }".to_owned()
+        } else {
+            format!("{{ allow: [{}] }}", quoted.join(", "))
+        }
+    };
+    let mut text = "authorization {\n  users: [\n".to_owned();
+    for user in users {
+        text += &format!(
+            "    {{\n      user: \"{}\"\n      permissions: {{\n        publish: {}\n        \
+             subscribe: {}\n      }}\n    }}\n",
+            user.name,
+            list(&user.publish),
+            list(&user.subscribe)
+        );
+    }
+    text + "  ]\n}\n"
 }
 
 /// A message received.
@@ -315,7 +356,11 @@ async fn connect(
     inbox: &mpsc::Sender<Incoming>,
 ) -> Result<Connection, async_nats::Error> {
     let (loses, lost) = watch::channel(());
-    let options = ConnectOptions::new()
+    let mut options = ConnectOptions::new();
+    if let Some(tls) = &config.tls {
+        options = options.require_tls(true).tls_client_config(tls.client()?);
+    }
+    let options = options
         .name(&config.name)
         .max_reconnects(1)
         .ignore_discovered_servers()
@@ -454,6 +499,7 @@ mod tests {
             server: listener.local_addr().unwrap().to_string(),
             name: "test".into(),
             subjects: vec![],
+            tls: None,
         };
         let (inbox, _received) = mpsc::channel(1);
         let link = Link::open(config, clock.clone(), inbox);
@@ -486,6 +532,7 @@ mod tests {
             server: listener.local_addr().unwrap().to_string(),
             name: "test".into(),
             subjects: vec!["a".into()],
+            tls: None,
         };
         let clock = Arc::new(TestClock(Mutex::new(0)));
         let idle = tokio::runtime::Handle::current()

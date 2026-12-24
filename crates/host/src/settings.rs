@@ -163,6 +163,11 @@ impl Once {
         }
     }
 
+    /// Whether this key has been seen.
+    pub fn has(&self, key: &str) -> bool {
+        self.0.contains(key)
+    }
+
     /// Fails if one of these has not been seen.
     pub fn need(&self, keys: &[&str]) -> Result<(), BadSettings> {
         let missing = keys.iter().find(|key| !self.0.contains(**key));

@@ -2,11 +2,14 @@
 //! driver's signs, so use it on a test bench only.
 //!
 //! `caudalis-conformance <bus server> <driver> <device>=<speed|lane|message>...`
+//!
+//! `CAUDALIS_TLS_AUTHORITIES`, `CAUDALIS_TLS_CERTIFICATE` and `CAUDALIS_TLS_KEY` name the files
+//! with which it proves to be the field processor agent.
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use caudalis_host::{SystemClock, check_server, token};
+use caudalis_host::{SystemClock, Tls, check_server, token};
 use caudalis_plugin_sdk::{TestSign, check_driver_at};
 use caudalis_proto::DeviceId;
 use caudalis_proto::field::LaneState;
@@ -40,7 +43,7 @@ async fn check() -> Result<Vec<String>, Error> {
         return Err(usage.into());
     }
     let clock = Arc::new(SystemClock::new()?);
-    Ok(check_driver_at(server, &driver, clock, &signs).await)
+    Ok(check_driver_at(server, Tls::from_environment()?, &driver, clock, &signs).await)
 }
 
 #[tokio::main(flavor = "current_thread")]

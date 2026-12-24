@@ -21,18 +21,12 @@ x-nats: &nats
   image: nats:2.12-alpine
   init: true
   command: [--config, /etc/nats/nats.conf]
-  volumes: [../config/nats.conf:/etc/nats/nats.conf:ro]
 
 x-node: &node
   image: ${CAUDALIS_LAB_IMAGE:-caudalis-lab}
   pull_policy: never
   init: true
   command: [/lab/start-node]
-  volumes:
-    - ./start-node:/lab/start-node:ro
-    - ./node.conf:/lab/node.conf:ro
-    - ./operators.conf:/lab/operators.conf:ro
-    - ../config/road.conf:/lab/road.conf:ro
   healthcheck:
     test: [CMD, caudalis-node, health, "127.0.0.1:8081", readyz]
     interval: 2s
@@ -57,15 +51,24 @@ x-agent: &agent
     retries: 30
 
 x-etcd-environment: &etcd-environment
-  ETCD_INITIAL_CLUSTER: a1=http://a1:2380,a2=http://a2:2380,w=http://w:2380,b1=http://b1:2380,b2=http://b2:2380
+  ETCD_INITIAL_CLUSTER: a1=https://a1:2380,a2=https://a2:2380,w=https://w:2380,b1=https://b1:2380,b2=https://b2:2380
   ETCD_INITIAL_CLUSTER_STATE: new
   ETCD_DATA_DIR: /etcd-data
-  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
-  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+  ETCD_LISTEN_CLIENT_URLS: https://0.0.0.0:2379
+  ETCD_LISTEN_PEER_URLS: https://0.0.0.0:2380
   ETCD_HEARTBEAT_INTERVAL: 100
   ETCD_ELECTION_TIMEOUT: 500
   ETCD_AUTO_COMPACTION_MODE: periodic
   ETCD_AUTO_COMPACTION_RETENTION: 1h
+  ETCD_TLS_MIN_VERSION: TLS1.3
+  ETCD_CLIENT_CERT_AUTH: "true"
+  ETCD_TRUSTED_CA_FILE: /tls/ca.pem
+  ETCD_CERT_FILE: /tls/certificate.pem
+  ETCD_KEY_FILE: /tls/key.pem
+  ETCD_PEER_CLIENT_CERT_AUTH: "true"
+  ETCD_PEER_TRUSTED_CA_FILE: /tls/ca.pem
+  ETCD_PEER_CERT_FILE: /tls/certificate.pem
+  ETCD_PEER_KEY_FILE: /tls/key.pem
 
 networks:
   sites:
@@ -82,18 +85,30 @@ services:
   etcd-a1:
     <<: *etcd
     network_mode: service:a1
+    volumes: [./run/etcd-a1:/tls:ro]
     environment:
       <<: *etcd-environment
       ETCD_NAME: a1
-      ETCD_ADVERTISE_CLIENT_URLS: http://a1:2379
-      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://a1:2380
+      ETCD_ADVERTISE_CLIENT_URLS: https://a1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: https://a1:2380
   nats-a1:
     <<: *nats
     network_mode: service:a1
+    volumes:
+      - ../config/nats.conf:/etc/nats/nats.conf:ro
+      - ./run/bus-a1:/tls:ro
   node-a1:
     <<: *node
     network_mode: service:a1
     environment: { NODE: a1 }
+    volumes:
+      - ./start-node:/lab/start-node:ro
+      - ./node.conf:/lab/node.conf:ro
+      - ./operators.conf:/lab/operators.conf:ro
+      - ../config/road.conf:/lab/road.conf:ro
+      - ./run/node-a1:/tls/node:ro
+      - ./run/etcd-client-a1:/tls/etcd-client:ro
+      - ./run/api-a1:/tls/api:ro
 
   a2:
     <<: *machine
@@ -102,18 +117,30 @@ services:
   etcd-a2:
     <<: *etcd
     network_mode: service:a2
+    volumes: [./run/etcd-a2:/tls:ro]
     environment:
       <<: *etcd-environment
       ETCD_NAME: a2
-      ETCD_ADVERTISE_CLIENT_URLS: http://a2:2379
-      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://a2:2380
+      ETCD_ADVERTISE_CLIENT_URLS: https://a2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: https://a2:2380
   nats-a2:
     <<: *nats
     network_mode: service:a2
+    volumes:
+      - ../config/nats.conf:/etc/nats/nats.conf:ro
+      - ./run/bus-a2:/tls:ro
   node-a2:
     <<: *node
     network_mode: service:a2
     environment: { NODE: a2 }
+    volumes:
+      - ./start-node:/lab/start-node:ro
+      - ./node.conf:/lab/node.conf:ro
+      - ./operators.conf:/lab/operators.conf:ro
+      - ../config/road.conf:/lab/road.conf:ro
+      - ./run/node-a2:/tls/node:ro
+      - ./run/etcd-client-a2:/tls/etcd-client:ro
+      - ./run/api-a2:/tls/api:ro
 
   b1:
     <<: *machine
@@ -122,18 +149,30 @@ services:
   etcd-b1:
     <<: *etcd
     network_mode: service:b1
+    volumes: [./run/etcd-b1:/tls:ro]
     environment:
       <<: *etcd-environment
       ETCD_NAME: b1
-      ETCD_ADVERTISE_CLIENT_URLS: http://b1:2379
-      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://b1:2380
+      ETCD_ADVERTISE_CLIENT_URLS: https://b1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: https://b1:2380
   nats-b1:
     <<: *nats
     network_mode: service:b1
+    volumes:
+      - ../config/nats.conf:/etc/nats/nats.conf:ro
+      - ./run/bus-b1:/tls:ro
   node-b1:
     <<: *node
     network_mode: service:b1
     environment: { NODE: b1 }
+    volumes:
+      - ./start-node:/lab/start-node:ro
+      - ./node.conf:/lab/node.conf:ro
+      - ./operators.conf:/lab/operators.conf:ro
+      - ../config/road.conf:/lab/road.conf:ro
+      - ./run/node-b1:/tls/node:ro
+      - ./run/etcd-client-b1:/tls/etcd-client:ro
+      - ./run/api-b1:/tls/api:ro
 
   b2:
     <<: *machine
@@ -142,18 +181,30 @@ services:
   etcd-b2:
     <<: *etcd
     network_mode: service:b2
+    volumes: [./run/etcd-b2:/tls:ro]
     environment:
       <<: *etcd-environment
       ETCD_NAME: b2
-      ETCD_ADVERTISE_CLIENT_URLS: http://b2:2379
-      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://b2:2380
+      ETCD_ADVERTISE_CLIENT_URLS: https://b2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: https://b2:2380
   nats-b2:
     <<: *nats
     network_mode: service:b2
+    volumes:
+      - ../config/nats.conf:/etc/nats/nats.conf:ro
+      - ./run/bus-b2:/tls:ro
   node-b2:
     <<: *node
     network_mode: service:b2
     environment: { NODE: b2 }
+    volumes:
+      - ./start-node:/lab/start-node:ro
+      - ./node.conf:/lab/node.conf:ro
+      - ./operators.conf:/lab/operators.conf:ro
+      - ../config/road.conf:/lab/road.conf:ro
+      - ./run/node-b2:/tls/node:ro
+      - ./run/etcd-client-b2:/tls/etcd-client:ro
+      - ./run/api-b2:/tls/api:ro
 
   w:
     <<: *machine
@@ -161,11 +212,12 @@ services:
   etcd-w:
     <<: *etcd
     network_mode: service:w
+    volumes: [./run/etcd-w:/tls:ro]
     environment:
       <<: *etcd-environment
       ETCD_NAME: w
-      ETCD_ADVERTISE_CLIENT_URLS: http://w:2379
-      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://w:2380
+      ETCD_ADVERTISE_CLIENT_URLS: https://w:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: https://w:2380
 
   fp1:
     <<: *machine
@@ -173,7 +225,9 @@ services:
   nats-fp1:
     <<: *nats
     network_mode: service:fp1
-    volumes: [../config/cabinet-nats.conf:/etc/nats/nats.conf:ro]
+    volumes:
+      - ../config/cabinet-nats.conf:/etc/nats/nats.conf:ro
+      - ./run/bus-fp1:/tls:ro
   driver-fp1:
     <<: *driver
     network_mode: service:fp1
@@ -182,10 +236,17 @@ services:
       CAUDALIS_BUS: 127.0.0.1:4222
       CAUDALIS_DEVICES: speed1,lane1a,lane1b,message1
       CAUDALIS_SIGNS: /signs
+      CAUDALIS_TLS_AUTHORITIES: /tls/ca.pem
+      CAUDALIS_TLS_CERTIFICATE: /tls/certificate.pem
+      CAUDALIS_TLS_KEY: /tls/key.pem
+    volumes: [./run/driver-sample-fp1:/tls:ro]
   agent-fp1:
     <<: *agent
     network_mode: service:fp1
-    volumes: [./fp1.conf:/lab/fp-agent.conf:ro]
+    volumes:
+      - ./fp1.conf:/lab/fp-agent.conf:ro
+      - ./run/field-fp1:/tls/field:ro
+      - ./run/agent-fp1:/tls/agent:ro
 
   fp2:
     <<: *machine
@@ -193,7 +254,9 @@ services:
   nats-fp2:
     <<: *nats
     network_mode: service:fp2
-    volumes: [../config/cabinet-nats.conf:/etc/nats/nats.conf:ro]
+    volumes:
+      - ../config/cabinet-nats.conf:/etc/nats/nats.conf:ro
+      - ./run/bus-fp2:/tls:ro
   driver-fp2:
     <<: *driver
     network_mode: service:fp2
@@ -202,7 +265,14 @@ services:
       CAUDALIS_BUS: 127.0.0.1:4222
       CAUDALIS_DEVICES: speed2,lane2a,lane2b,speed3,lane3a,lane3b
       CAUDALIS_SIGNS: /signs
+      CAUDALIS_TLS_AUTHORITIES: /tls/ca.pem
+      CAUDALIS_TLS_CERTIFICATE: /tls/certificate.pem
+      CAUDALIS_TLS_KEY: /tls/key.pem
+    volumes: [./run/driver-sample-fp2:/tls:ro]
   agent-fp2:
     <<: *agent
     network_mode: service:fp2
-    volumes: [./fp2.conf:/lab/fp-agent.conf:ro]
+    volumes:
+      - ./fp2.conf:/lab/fp-agent.conf:ro
+      - ./run/field-fp2:/tls/field:ro
+      - ./run/agent-fp2:/tls/agent:ro
