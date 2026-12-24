@@ -133,9 +133,12 @@ impl DriverLink {
         self.up(now) && sign.is_some_and(|sign| sign.healthy && sign.right())
     }
 
-    /// The agent has started, and the sign should show this. The driver need not run yet.
+    /// The sign should show this, whatever became of it when it was asked. The driver need not
+    /// run yet.
     pub fn expect(&mut self, device: &DeviceId, value: &OutputValue) {
-        if let Some(sign) = self.signs.get_mut(device) {
+        if let Some(sign) = self.signs.get_mut(device)
+            && sign.due.as_ref() != Some(value)
+        {
             sign.due = Some(value.clone());
             sign.try_soon();
         }
@@ -232,8 +235,8 @@ impl DriverLink {
                 // Nobody knows what it shows now.
                 sign.shows = None;
                 self.silent = true;
-                Err(ControllerRejection::Unreachable(
-                    "the driver did not answer".into(),
+                Err(ControllerRejection::NoAnswer(
+                    "the driver did not answer in time".into(),
                 ))
             }
         }

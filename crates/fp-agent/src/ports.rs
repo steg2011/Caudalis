@@ -7,10 +7,12 @@ pub enum ControllerRejection {
     /// Its controller says no.
     #[error("controller refused: {0}")]
     Refused(String),
-    /// There is no answer from the controller, or no way to it. It may show the value all the
-    /// same.
+    /// There is no way to its controller. Nothing was asked, and no time was lost.
     #[error("controller not reached: {0}")]
     Unreachable(String),
+    /// There was no answer in time. The sign may show the value all the same.
+    #[error("no answer: {0}")]
+    NoAnswer(String),
 }
 
 /// The southbound side: drives sign controllers.
@@ -18,8 +20,8 @@ pub trait SignDriver {
     /// Asks the controller to show a value. On an error the sign keeps its present frame.
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection>;
 
-    /// The agent has started, and this is what the device should show. For a driver that may
-    /// not be there yet: it is to see to it when it is.
+    /// This is what the device should show, whatever became of it when it was asked. For a
+    /// driver that may not be there, or not answer in time: it is to see to it when it can.
     fn expect(&mut self, _device: &DeviceId, _value: &OutputValue) {}
 
     /// Is the device lit and answering?
