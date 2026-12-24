@@ -17,6 +17,8 @@ use crate::{
 const NONE: Duration = Duration::ZERO;
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
+/// PROVISIONAL (spec 015, A5). No document says how long.
+const BUFFER: Duration = Duration::from_secs(3_600);
 /// How long a field processor may take to find a site after a restart.
 const RECONNECT: Duration = Duration::from_secs(10);
 
@@ -44,6 +46,7 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
     let mut drivers = DriversConfig::default();
     let mut driven = BTreeSet::new();
     let mut tls = None;
+    let mut buffer = BUFFER;
     let mut agent = AgentConfig {
         id: "".into(),
         devices: BTreeMap::new(),
@@ -60,6 +63,7 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             "field-processor" => id = identifier(&line, line.exactly::<1>()?[0])?.into(),
             "state" => state = line.path()?,
             "health" => health = line.address()?,
+            "buffer" => buffer = line.time_within(RECONNECT, 1_440 * MINUTE)?,
             "tls" => tls = Some(Tls::from_line(&line)?),
             "cabinet-tls" => drivers.tls = Some(Tls::from_line(&line)?),
             "no-tls" => line.exactly::<0>().map(|_| ())?,
@@ -152,6 +156,7 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             sites,
             tls,
             state,
+            buffer,
         },
         drivers,
         health,
@@ -256,6 +261,7 @@ mod tests {
             ("algorithm-timeout 0s", "from 10s"),
             ("expiry-tolerance 6s", "from 0ns to 5s"),
             ("snapshot-every 0s", "from 1s to 10s"),
+            ("buffer 1441min", "from 10s"),
             ("site b x:1", "x:1 is there already"),
             ("site b y:1 y:1", "y:1 is there already"),
         ] {

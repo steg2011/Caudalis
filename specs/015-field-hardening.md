@@ -43,8 +43,8 @@ local maintenance came with specs 001 and 003. This spec closes the gaps that ar
   out for data that nobody controls anything with.
 - A6. A connection that breaks may have lost the last messages. Those of the last 4 s go again. A
   node takes each only once, by its number or round.
-- A7. What waited goes out slowly enough to leave room for commands: at most 20 messages in each
-  turn of the loop.
+- A7. What waited goes out as few large messages, at most 64 KiB each second. After an outage a whole
+  fleet does this at once, and commands want to get through as well. What is new goes at once.
 - A8. The program for the field processor is one static file for `aarch64-unknown-linux-musl`,
   built by `just arm`. It is tried out in an emulator where there is one. No real machine was there.
 
@@ -60,16 +60,20 @@ local maintenance came with specs 001 and 003. This spec closes the gaps that ar
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-15, INV-16): In simulation, an agent that restarts again and again while no site can be
+- [x] AC1 (INV-15, INV-16): In simulation, an agent that restarts again and again while no site can be
   reached gives up its claims no later than the hold time and one grace period, and none within 10 s
   of a restart. If a site is found in time nothing changes.
+  Test: `sim inv_15_16_restarts_do_not_stop_the_clock`, `fp-agent over_restarts`, and the random
+  workload.
 - [ ] AC2 (INV-10, INV-15): Somebody at the cabinet sets a sign, and no command changes it, nor a
   restart, until it is released there. A value that the sign cannot show is refused.
 - [ ] AC3: Nobody but root and the agent's user can open the socket, and nothing sent to it stops the
   agent.
-- [ ] AC4 (INV-21): What was reported while a site could not be reached arrives there afterwards, once
+- [x] AC4 (INV-21): What was reported while a site could not be reached arrives there afterwards, once
   and in order. The other site has it already.
-- [ ] AC5: The buffer never grows beyond its limits.
+  Test: `integration a_site_that_was_away_hears_what_was_measured`, `fp-agent outbox::tests`.
+- [x] AC5: The buffer never grows beyond its limits.
+  Test: `fp-agent outbox::tests::nothing_is_lost_and_nothing_grows`.
 - [ ] AC6: The program is built for ARM and starts there.
 
 ## Plan
@@ -81,7 +85,7 @@ local maintenance came with specs 001 and 003. This spec closes the gaps that ar
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** step 1.
+- **Done:** steps 1 and 2.
+- **Next:** step 3.
 - **Failing:** nothing.
 - **Blocked:** nothing.

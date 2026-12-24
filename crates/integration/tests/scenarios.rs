@@ -90,6 +90,52 @@ fn a_node_hears_what_every_sign_shows_when_a_field_processor_connects() {
     assert_eq!(hear(&lab), last);
 }
 
+/// Spec 015, AC4: a site hears afterwards what was measured while it could not be reached.
+#[test]
+fn a_site_that_was_away_hears_what_was_measured() {
+    let (lab, _) = installation();
+    let reading = Reading {
+        vehicles: 5,
+        speed_kmh: 90,
+        occupancy_permille: 50,
+    };
+    lab.set_traffic("det1", reading);
+    let heard = ["a1", "b1"].map(|node| lab.node(node).unwrap().telemetry().unwrap());
+    let heard = RefCell::new(heard);
+    // The rounds that each site has heard of, in the order in which it did.
+    let rounds = RefCell::new([Vec::new(), Vec::new()]);
+    let listen = || {
+        for (heard, rounds) in heard.borrow_mut().iter_mut().zip(&mut *rounds.borrow_mut()) {
+            while let Ok(said) = heard.try_recv() {
+                let measured = said.measurements.iter();
+                let of = measured.filter(|m| m.station_id == "det1");
+                rounds.extend(of.map(|m| m.round));
+            }
+        }
+    };
+    let wait = |what: &str, count: usize| {
+        lab.wait_until(what, seconds(60), || {
+            listen();
+            rounds.borrow().iter().any(|rounds| rounds.len() >= count)
+        });
+    };
+    wait("something is measured", 1);
+    let fields = lab.field_names();
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    lab.links.set_cut(&["a1", "a2"], &fields, true);
+    wait("the other site hears more", 4);
+    let missing = rounds.borrow().clone();
+    assert!(missing[0].len() + 2 <= missing[1].len(), "{missing:?}");
+    lab.links.set_cut(&["a1", "a2"], &fields, false);
+    lab.wait_until("the site has caught up", seconds(20), || {
+        listen();
+        let mut rounds = rounds.borrow().clone();
+        // What was sent just before the cut may come twice (A6).
+        rounds[0].dedup();
+        rounds[0] == rounds[1]
+    });
+}
+
 fn hand_over(lab: &Lab, from: &str, to: &str) {
     // As an operator does.
     let to_site = to[..1].to_owned();
