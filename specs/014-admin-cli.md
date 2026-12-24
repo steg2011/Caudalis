@@ -62,18 +62,27 @@ every time that control goes to something newer, and there is no way around it i
 
 ## Acceptance criteria
 
-- [ ] AC1: `status` shows every node, also those that do not answer, and names every problem of A10.
-- [ ] AC2 (INV-28): `handover` moves control, waits until a node there has it and says how long that
+- [x] AC1: `status` shows every node, also those that do not answer, and names every problem of A10.
+  Test: `cli a_status_names_every_node_and_every_problem`.
+- [x] AC2 (INV-28): `handover` moves control, waits until a node there has it and says how long that
   took. If it fails it says why and where control is.
-- [ ] AC3 (ADR 0011, INV-30): control does not go to a newer release or a newer road unless every
+  Test: `integration inv_28_30_an_upgrade_goes_from_one_site_to_the_other`.
+- [x] AC3 (ADR 0011, INV-30): control does not go to a newer release or a newer road unless every
   node there has passed the gate. The reasons are told for each node.
-- [ ] AC4 (ADR 0011): the way back is open at once, also after a mismatch.
-- [ ] AC5: a round without any measurement is evidence, and a node that alone measures nothing is
+  Test: `cli inv_30_nothing_newer_goes_through_a_gate_that_is_shut`,
+  `inv_30_a_newer_road_needs_the_gate_as_well`.
+- [x] AC4 (ADR 0011): the way back is open at once, also after a mismatch.
+  Test: `cli the_way_back_is_open`.
+- [x] AC5: a round without any measurement is evidence, and a node that alone measures nothing is
   not let in.
-- [ ] AC6: `upgrade` names the right next step in every state between two releases, and says since
+  Test: `core quiet_steps_count_only_if_the_whole_road_is_quiet`.
+- [x] AC6: `upgrade` names the right next step in every state between two releases, and says since
   when the soak period runs.
-- [ ] AC7 (INV-28): in the lab an upgrade is played from the first node to the last, with the way
+  Test: `cli each_step_follows_from_what_the_nodes_say`, `what_should_not_be_is_told`,
+  `the_soak_period_starts_with_the_last_change_of_release`.
+- [x] AC7 (INV-28): in the lab an upgrade is played from the first node to the last, with the way
   back in between, and no sign changes.
+  Test: `integration inv_28_30_an_upgrade_goes_from_one_site_to_the_other`.
 
 ## Plan
 
@@ -84,7 +93,7 @@ every time that control goes to something newer, and there is no way around it i
 
 ## Handoff
 
-- **Done:** steps 1 to 3, and the lab test of step 4 is written.
-- **Next:** run the lab test, then the review queue and a review by a fresh agent.
+- **Done:** all steps. The lab test passes.
+- **Next:** what the review by a fresh agent finds.
 - **Failing:** nothing.
 - **Blocked:** nothing.
