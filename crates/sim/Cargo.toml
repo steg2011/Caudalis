@@ -1,0 +1,11 @@
+[package]
+name = "caudalis-sim"
+description = "Deterministic simulator for controllers, field processors, network and clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
