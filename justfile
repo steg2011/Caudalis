@@ -52,7 +52,7 @@ lab-play *args:
     deploy/lab/play {{args}}
 
 lab-down:
-    docker compose -f deploy/lab/compose.yaml down --volumes --timeout 0
+    docker compose -f deploy/lab/compose.yaml --profile "*" down --volumes --timeout 0
 
 # Starts a lab of its own, plays outages in it and removes it.
 lab-test: _lab-image
@@ -61,10 +61,10 @@ lab-test: _lab-image
 _lab-image:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --release --locked -p caudalis-noded -p caudalis-fp-agent -p caudalis-sample-sign
+    cargo build --release --locked -p caudalis-cli -p caudalis-noded -p caudalis-fp-agent -p caudalis-sample-sign
     context=$(mktemp -d)
     trap 'rm -rf "$context"' EXIT
-    cp "${CARGO_TARGET_DIR:-target}"/release/caudalis-{node,fp-agent,sample-sign} "$context"
+    cp "${CARGO_TARGET_DIR:-target}"/release/caudalis{,-node,-fp-agent,-sample-sign} "$context"
     docker build --quiet --tag caudalis-lab --file deploy/lab/Dockerfile "$context"
     deploy/lab/prepare
 

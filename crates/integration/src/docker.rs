@@ -73,6 +73,11 @@ impl Docker {
         String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
     }
 
+    /// Runs a program in a container as this user, and returns what it prints.
+    pub fn exec(&self, machine: &str, user: &str, command: &[&str]) -> Result<String, String> {
+        docker(&[&["exec", "--user", user, &self.container(machine)], command].concat())
+    }
+
     /// Has a program read its files again.
     pub fn hang_up(&self, machine: &str) {
         docker(&["kill", "--signal", "HUP", &self.container(machine)]).unwrap();

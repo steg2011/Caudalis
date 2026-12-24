@@ -18,12 +18,13 @@ path = "src/main.rs"
 caudalis-api.workspace = true
 caudalis-control.workspace = true
 caudalis-core.workspace = true
+caudalis-db.workspace = true
 caudalis-gateway.workspace = true
 caudalis-host.workspace = true
 caudalis-lease.workspace = true
 caudalis-node.workspace = true
 caudalis-proto.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]

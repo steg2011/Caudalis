@@ -11,6 +11,8 @@ usage: play kill MACHINE...    turns machines off: a1 a2 b1 b2 w fp1 fp2
        play cut NODE...        takes away the network between the sites
        play mend NODE...       gives it back
        play signs              what every sign shows
+       play admin ARGS...      the administrator's program, for example: play admin config list
+       play users              tells every bus of the nodes who may use it now
 USAGE
   exit 2
 }
@@ -24,8 +26,19 @@ on() {
 what=$1
 shift
 case $what in
+  admin) exec docker compose run --rm --no-TTY admin "$@" ;;
+  # On a real node the unit caudalis-bus-users does this by itself.
+  users)
+    for node in a1 a2 b1 b2; do
+      bus=${BASH_SOURCE%/*}/run/bus-$node
+      docker compose exec -T "node-$node" /lab/start-node bus-users >"$bus/users.new"
+      mv "$bus/users.new" "$bus/users.conf"
+      docker compose kill --signal HUP "nats-$node"
+    done
+    exit
+    ;;
   signs)
-    for cabinet in fp1 fp2; do
+    for cabinet in $(docker compose ps --services | sed -n 's/^driver-//p'); do
       docker compose exec -T "driver-$cabinet" sh -c 'cd /signs && for s in *; do printf "%s: %s\n" "$s" "$(cat "$s")"; done'
     done
     exit

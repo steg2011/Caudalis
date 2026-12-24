@@ -6,7 +6,7 @@
 //! What does not: control authority. A gateway delivers for whichever site holds the lease
 //! and never decides whether a command is current. The field processor does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use caudalis_proto::field::{AckResult, Command, CommandAck, StateReport, Telemetry};
 use caudalis_proto::{DeviceId, FieldProcessorId};
@@ -40,6 +40,17 @@ pub struct Gateway {
     sessions: BTreeMap<FieldProcessorId, SessionId>,
 }
 
+/// The routes to signs that other routes lack or have elsewhere. A node goes on with these until
+/// it knows that nobody holds the sign, because it may have to release what an operator or a plan
+/// has set there, also after a takeover (spec 011, A8).
+pub fn to_keep(before: &Routes, after: &Routes, signs: &BTreeSet<DeviceId>) -> Routes {
+    let lost = before
+        .iter()
+        .filter(|(id, field)| signs.contains(*id) && after.get(*id) != Some(field));
+    lost.map(|(id, field)| (id.clone(), field.clone()))
+        .collect()
+}
+
 impl Gateway {
     /// Creates a gateway that serves the given devices.
     pub fn new(routes: Routes) -> Self {
@@ -47,6 +58,16 @@ impl Gateway {
             routes,
             sessions: BTreeMap::new(),
         }
+    }
+
+    /// Takes other routes. They must include those that [`to_keep`] names.
+    pub fn load(&mut self, routes: Routes) {
+        self.routes = routes;
+    }
+
+    /// Which field processor each device is wired to.
+    pub fn routes(&self) -> &Routes {
+        &self.routes
     }
 
     /// A field processor has opened a session with this node.
@@ -170,6 +191,29 @@ mod tests {
         assert_eq!(gateway().on_command(&command("s2")), to_fp2);
         let ack = refusal(gateway().on_command(&command("s3")));
         assert_eq!(ack.result(), AckResult::UnknownDevice);
+    }
+
+    #[test]
+    fn inv_18_the_way_to_a_sign_is_kept() {
+        let mut gateway = gateway();
+        let to = |field: &str| Delivery::Forward(field.into());
+        let signs = ["s1", "s2", "s3"].map(DeviceId::new).into();
+        // s1 stays, s2 moves, s3 never was there, and what is no sign needs no keeping.
+        let mut before = gateway.routes().clone();
+        before.insert("d1".into(), "fp1".into());
+        let mut routes = Routes::from([("s1".into(), "fp1".into()), ("s2".into(), "fp1".into())]);
+        let kept = to_keep(&before, &routes, &signs);
+        assert_eq!(kept, Routes::from([("s2".into(), "fp2".into())]));
+        routes.extend(kept);
+        gateway.load(routes);
+        assert_eq!(gateway.on_command(&command("s2")), to("fp2"));
+        assert!(gateway.authorises(&"fp2".into(), "s2"));
+        assert!(!gateway.authorises(&"fp1".into(), "s2"));
+        // Without it, and the sessions go on.
+        gateway.load(Routes::from([("s1".into(), "fp1".into())]));
+        let ack = refusal(gateway.on_command(&command("s2")));
+        assert_eq!(ack.result(), AckResult::UnknownDevice);
+        assert_eq!(gateway.on_command(&command("s1")), to("fp1"));
     }
 
     #[test]

@@ -10,4 +10,5 @@ d /etc/caudalis/tls/field 0750 root caudalis -
 d /etc/caudalis/tls/agent 0750 root caudalis -
 d /etc/caudalis/tls/bus 0700 root root -
 d /etc/caudalis/tls/driver-sample 0700 root root -
+d /etc/caudalis/tls/admin 0700 root root -
 d /etc/caudalis/tls/etcd 0700 root root -

@@ -20,8 +20,8 @@ use crate::journal::{corridor_of, incident_event, plan_event, sign};
 use crate::projection::{incident_entity, override_entity, plan_entity};
 use crate::shadow::Shadow;
 use crate::{
-    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, LiveState, LogStore, NotInControl,
-    Order, Projection, Replica, STALE_AFTER, ShadowCounts,
+    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, FORGET_AFTER, LiveState, LogStore,
+    NotInControl, Order, Projection, Replica, STALE_AFTER, ShadowCounts,
 };
 
 /// PROVISIONAL. The default of `plan_timeout` is an open question in `docs/architecture.md`,
@@ -131,6 +131,42 @@ pub enum PlanStatus {
     PartiallyApplied(BTreeSet<DeviceId>),
 }
 
+/// The command was not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CommandError {
+    /// This node may not command.
+    #[error(transparent)]
+    NotInControl(#[from] NotInControl),
+    /// The device is on nobody's road any more, or moves to another field processor.
+    #[error("this sign has left the road or moves to another cabinet: it can only be released")]
+    OffTheRoad,
+}
+
+/// Where a node has its road model from (spec 011).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoadSource {
+    /// The assignment in the database that brought it, or 0 for the file of the installation.
+    pub assignment: u64,
+    /// It has worked for long enough, so the node will not go back by itself.
+    pub settled: bool,
+    /// Signs that have left the road, or their field processor, and that somebody may still hold.
+    /// They can be released, but not set.
+    pub kept: BTreeSet<DeviceId>,
+    /// Every sign that some node may have on its road. `None` if all of them can be set.
+    pub signs: Option<BTreeSet<DeviceId>>,
+    /// The version that the node should run instead, and why it does not.
+    pub missed: Option<(u64, String)>,
+}
+
+/// Why a node leaves a version of the road that is staged at its site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Staged {
+    /// Its site is in control.
+    InControl,
+    /// It has not heard yet which site is.
+    Unknown,
+}
+
 /// Something an operator must be told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Alarm {
@@ -196,6 +232,13 @@ pub enum Alarm {
     /// The lease store is of a lab and this node is not, or the other way round. It never
     /// takes control (ADR 0010).
     WrongInstallation,
+    /// This node does not run the version of the road that it should (spec 011).
+    RoadRefused {
+        /// The version it should run.
+        version: u64,
+        /// Why it does not.
+        problem: String,
+    },
     /// This node cannot save events. If it stops, those that no other node has are lost.
     LogDiskFailed,
     /// A sign refused what an operator asked of it, when it was told. The event log says what
@@ -271,6 +314,8 @@ pub struct SiteCore<S> {
     shadow: Shadow,
     proposals: BTreeMap<ProposalId, Proposal>,
     last_proposal: u64,
+    /// This proposal and those before it were made for another road.
+    outdated: u64,
     last_plan: u64,
     /// Plans sent in this tenure.
     plans: BTreeMap<PlanId, SentPlan>,
@@ -284,6 +329,7 @@ pub struct SiteCore<S> {
     /// When to compare the plans with the signs next.
     watch_at: Uptime,
     alarms: Vec<Alarm>,
+    road_source: RoadSource,
 }
 
 impl<S: LogStore> SiteCore<S> {
@@ -298,11 +344,12 @@ impl<S: LogStore> SiteCore<S> {
             shadow: Shadow::new(config.speed_rules.clone(), config.release.clone()),
             config,
             commander,
-            live: LiveState::default(),
+            live: LiveState::new(replica.started_at()),
             replica,
             planner,
             proposals: BTreeMap::new(),
             last_proposal: 0,
+            outdated: 0,
             last_plan: 0,
             plans: BTreeMap::new(),
             tenure: None,
@@ -310,6 +357,7 @@ impl<S: LogStore> SiteCore<S> {
             refusals: BTreeSet::new(),
             watch_at: Uptime::default(),
             alarms: Vec::new(),
+            road_source: RoadSource::default(),
             operator: String::new(),
         }
     }
@@ -493,14 +541,25 @@ impl<S: LogStore> SiteCore<S> {
         self.live.on_report(now, report);
     }
 
+    /// Whether an operator may set this device. One that has left the road can only be released:
+    /// nodes that know that nobody holds it have forgotten the way (spec 011, A8).
+    pub fn may_set(&self, device: &DeviceId) -> bool {
+        let source = &self.road_source;
+        let signs = source.signs.as_ref();
+        signs.is_none_or(|signs| signs.contains(device)) && !source.kept.contains(device)
+    }
+
     /// Passes on an operator's command for one device. No value empties the operator slot.
     pub fn command(
         &mut self,
         now: Now,
         device: &DeviceId,
         value: Option<OutputValue>,
-    ) -> Result<Dispatch, NotInControl> {
+    ) -> Result<Dispatch, CommandError> {
         let epoch = self.authority(now.uptime)?;
+        if value.is_some() && !self.may_set(device) {
+            return Err(CommandError::OffTheRoad);
+        }
         let order = Order::operator(value.clone());
         let dispatch = self.commander.issue(now, device, order)?;
         if let Some(tenure) = &mut self.tenure {
@@ -528,10 +587,96 @@ impl<S: LogStore> SiteCore<S> {
         self.commander.issue(now, device, Order::algorithm(value))
     }
 
-    /// Replaces the road model. Plans already confirmed are not touched (INV-18).
+    /// Replaces the road model. Plans already confirmed are not touched (INV-18). Proposals
+    /// that are open cannot be confirmed any more.
+    ///
+    /// The gateway must keep the way to every sign that the last road had: see
+    /// [`let_go`](Self::let_go).
     pub fn load_road(&mut self, road: RoadModel) {
+        self.outdated = self.last_proposal;
+        self.shadow.on_road(&self.planner.road, &road);
         self.plan_event(PlanEvent::Road(road));
-        self.shadow.on_road();
+    }
+
+    /// Where the road comes from, and why it is not another one. Tells operators if that is
+    /// new.
+    pub fn tell_road(&mut self, source: RoadSource) {
+        if let Some((version, problem)) = &source.missed
+            && self.road_source.missed != source.missed
+        {
+            self.alarms.push(Alarm::RoadRefused {
+                version: *version,
+                problem: problem.clone(),
+            });
+        }
+        self.replica
+            .tell_road(source.settled.then_some(source.assignment));
+        self.road_source = source;
+    }
+
+    /// Where the road comes from.
+    pub fn road_source(&self) -> &RoadSource {
+        &self.road_source
+    }
+
+    /// Which of these signs nobody has to reach any more, although a road had them on which this
+    /// node or another may have set them (spec 011, A8). `kept` says which field processor each
+    /// one is on, and whether the present road has it on another. `assigned` is the assignment
+    /// that each site is to run.
+    ///
+    /// Not hearing of a sign says nothing about it. It is let go of only if its field processor
+    /// has said that nobody holds it, and no node can set it any more.
+    pub fn let_go<'a>(
+        &self,
+        now: Uptime,
+        kept: impl IntoIterator<Item = (&'a DeviceId, bool)>,
+        assigned: &BTreeMap<SiteId, u64>,
+    ) -> BTreeSet<DeviceId> {
+        let mut others = self.replica.roads();
+        let done = others.all(|(site, runs)| runs.is_some() && runs == assigned.get(site).copied());
+        if !done || !self.replica.ready() {
+            return BTreeSet::new();
+        }
+        let active = self.active_plans(now);
+        let logged = self.projection();
+        let (plans, overrides) = (logged.plans(), logged.overrides());
+        let wanted = |sign: &DeviceId| {
+            let mut plans = plans.values().flat_map(|plan| &plan.signs);
+            overrides.contains_key(sign)
+                || active.values().any(|plan| plan.contains_key(sign))
+                || plans.any(|s| s.device_id == sign.as_str())
+        };
+        let free = |sign: &DeviceId, moved: bool| {
+            // An operator who wants it back releases it, and then the event log has nothing.
+            if wanted(sign) {
+                return false;
+            }
+            // Its new field processor cannot be told anything as long as the old one counts.
+            if moved && self.live.silent_for(now, sign) >= FORGET_AFTER {
+                return true;
+            }
+            let slots = self.live.device(sign).and_then(|r| r.slots.as_ref());
+            let holds = slots.is_none_or(|slots| {
+                slots.operator.is_some() || !slots.plans.is_empty() || slots.algorithm.is_some()
+            });
+            self.live.heard_since(now, sign, Uptime::default()) && !holds
+        };
+        kept.into_iter()
+            .filter(|(sign, moved)| free(sign, *moved))
+            .map(|(sign, _)| sign.clone())
+            .collect()
+    }
+
+    /// Whether this node may take a version of the road that only its own site is to run. Such a
+    /// version goes live by a handover, whose gate asks for evidence (ADR 0011), and not because
+    /// control has come here already.
+    pub fn may_take_staged(&self) -> Result<(), Staged> {
+        let lease = self.commander.lease();
+        match lease.last_site() {
+            Some(site) if site == lease.site() => Err(Staged::InControl),
+            Some(_) => Ok(()),
+            None => Err(Staged::Unknown),
+        }
     }
 
     /// Works out a response to an incident, whether a person or a detector reported it.
@@ -610,7 +755,7 @@ impl<S: LogStore> SiteCore<S> {
         }
         let usable = |device| self.live.available(now.uptime, device);
         if proposal.active != self.active_plans(now.uptime)
-            || proposal.road_version != self.planner.road.version
+            || id.0 <= self.outdated
             || !proposal.devices.keys().all(usable)
             || proposal.skipped.iter().any(usable)
         {
@@ -773,10 +918,8 @@ impl<S: LogStore> SiteCore<S> {
     }
 
     fn unavailable(&self, now: Uptime) -> BTreeSet<DeviceId> {
-        let corridors = self.planner.road.corridors.values();
-        let gantries = corridors.flat_map(|c| &c.gantries);
-        gantries
-            .flat_map(|g| g.speed.iter().chain(g.lanes.values()).chain(&g.message))
+        let signs = self.planner.road.signs();
+        signs
             .filter(|device| !self.live.available(now, device))
             .cloned()
             .collect()

@@ -183,6 +183,7 @@ fn named(alarm: &Alarm) -> Vec<(&PlanId, &DeviceId)> {
         | Alarm::BusLost
         | Alarm::LogDiskFailed
         | Alarm::WrongInstallation
+        | Alarm::RoadRefused { .. }
         | Alarm::OverrideDiffers { .. }
         | Alarm::OverrideRefused { .. }
         | Alarm::HandoverFailed { .. } => Vec::new(),

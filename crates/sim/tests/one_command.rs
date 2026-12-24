@@ -187,7 +187,9 @@ fn a_forged_reply_does_not_reach_the_core() {
 #[test]
 fn a_gateway_refusal_reaches_the_core() {
     let mut world = quiet_world();
-    world.operator_command(&"speed9".into(), Value::SpeedKmh(60).into());
+    // An operator cannot even send this, because the sign is on nobody's road.
+    assert!(!world.operator_command(&"speed9".into(), Value::SpeedKmh(60).into()));
+    world.algorithm_command(&"speed9".into(), Some(Value::SpeedKmh(60).into()));
     world.run_for(seconds(1));
     let refused = CommandStatus::Refused(AckResult::UnknownDevice);
     assert_eq!(statuses(&world.finish()), [refused]);
@@ -293,6 +295,7 @@ fn random_runs_keep_every_invariant() {
                     Alarm::BusLost => "bus lost",
                     Alarm::LogDiskFailed => "disk failed",
                     Alarm::WrongInstallation => "wrong installation",
+                    Alarm::RoadRefused { .. } => "road refused",
                     Alarm::OverrideDiffers { .. } => "override differs",
                     Alarm::OverrideRefused { .. } => "override refused",
                     Alarm::HandoverFailed { .. } => "handover failed",

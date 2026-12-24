@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, VecDeque};
 use axum::extract::ws::Utf8Bytes;
 use caudalis_core::{Alarm as CoreAlarm, LogStore, PlanStatus, SiteCore};
 use caudalis_proto::api::{
-    Alarm, Device, Incident, Incidents, NodeStatus, Plan, PlanProgress, Plans, ShadowCount, Update,
-    View, WatchMessage, watch_message::Message,
+    Alarm, Device, Incident, Incidents, NodeStatus, Plan, PlanProgress, Plans, RoadStatus,
+    ShadowCount, Update, View, WatchMessage, watch_message::Message,
 };
 use caudalis_proto::{Now, PlanId, Uptime};
 use prost::Name;
@@ -93,8 +93,11 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
             mismatched: counts.mismatched,
             agreed: counts.agreed,
             apart: counts.apart,
+            changed: counts.changed.iter().map(ToString::to_string).collect(),
         }
     });
+    let source = core.road_source();
+    let missed = source.missed.as_ref();
     NodeStatus {
         node_id: core.replica().node().as_str().to_owned(),
         site_id: lease.site().as_str().to_owned(),
@@ -108,6 +111,17 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
             .unwrap_or_default(),
         shadow: shadow.collect(),
         lab: core.lab(),
+        road: Some(RoadStatus {
+            version: core.road().version,
+            assignment: source.assignment,
+            wanted: missed.map(|(version, _)| *version).unwrap_or_default(),
+            problem: missed.map(|(_, why)| why.clone()).unwrap_or_default(),
+            kept: source
+                .kept
+                .iter()
+                .map(|sign| sign.as_str().to_owned())
+                .collect(),
+        }),
     }
 }
 
@@ -166,9 +180,15 @@ fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
             "wrong_installation",
             "",
             Vec::new(),
-            "the lease store is of another installation, by its kind or its network: this node takes no \
-             control"
+            "the lease store is of another installation, by its kind or its network: this node \
+             takes no control"
                 .to_owned(),
+        ),
+        CoreAlarm::RoadRefused { version, problem } => (
+            "road_refused",
+            "",
+            Vec::new(),
+            format!("this node does not run version {version} of the road: {problem}"),
         ),
         CoreAlarm::LogDiskFailed => (
             "log_disk_failed",

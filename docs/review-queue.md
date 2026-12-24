@@ -20,6 +20,7 @@ value it takes one from the configuration.
 | How long the algorithm slot is kept then (not listed in `docs/architecture.md`, but no document gives it) | `algorithm_timeout` in `AgentConfig`. Provisional default 20 s, `PROVISIONAL_ALGORITHM_TIMEOUT`. |
 | Who may sign plugins | Not reached yet. Plugins exist since M7 and are not signed. |
 | Operator identity and sessions | A list of names, roles and token hashes in each node's configuration (spec 008, A5). No sessions, no local break-glass accounts. |
+| Replication and failover of the database (ADR 0008 asks for both and names no product) | Nothing. A node reads from the first server that answers (spec 011, A3). |
 | Operator UI stack | Out of scope of this run. |
 
 ## M0 Scaffold: pull request 1, merged 2026-12-24 as f8f53a1
@@ -155,11 +156,11 @@ value it takes one from the configuration.
   two sites, a witness and two cabinets (`just lab`), and a mark in the lease store that keeps
   nodes of a lab, or of another network, from its leases.
 - **Confirm:** 009 A2 (a text format of our own for configuration), A5 (a program that hangs for
-  10 s is restarted), A7 and A8 (the mark), A12 (limits for times), A9 (images need a signature. The key and the registry
-  are placeholders, because who may sign is open).
+  10 s is restarted), A7 and A8 (the mark), A9 (images need a signature. The key and the
+  registry are placeholders, because who may sign is open), A12 (limits for times).
 - **Read first:** `deploy/README.md`, then `crates/etcd/src/lib.rs` for the mark.
 
-## M10 Identities, TLS and scoped credentials
+## M10 Identities, TLS and scoped credentials: pull request 11, merged 2026-12-24 as 6f6819c
 
 - **Added:** TLS 1.3 on every bus, to etcd and for the operator API; a certificate for every
   program; rights on each bus that our programs write from the configuration (`bus-users`);
@@ -170,3 +171,21 @@ value it takes one from the configuration.
   certificate may do everything there), A12 (`ring`, without post-quantum key exchange).
 - **Read first:** `deploy/README.md` under Certificates, then `crates/host/src/tls.rs` and
   `crates/integration/tests/tls.rs`.
+
+## M11 Versioned configuration
+
+- **Added:** numbered versions of the road in Postgres (`crates/db`); the administrator's program
+  `caudalis` with `config add, list, show, stage, finish, revert, migrate`; nodes that follow the
+  database, keep their own copy and go back to the last version that worked; a unit that tells
+  the bus about new field processors; the database and a third cabinet in the lab.
+- **Confirm:** 011 A2 (users and plan rules are not versioned yet, though ADR 0008 lists them), A3
+  (nobody has chosen replication and failover of the database), A5 (`stage` and `finish` need a
+  node in control that answers, with no way around), A7 (back after two stops within 60 s), A8 (nodes
+  keep the way to a sign that left the road until they know that nobody holds it), A8a (a device
+  moves to another field processor only by way of a version without it), A9 (a staged version does
+  not go live because the other site failed), A10 (what the gate asks of a corridor that has
+  changed).
+- **Reviews found and fixed:** two rounds. Mostly signs that a node could no longer release after it
+  was away, waited with a version, or read a server of the database that lagged behind.
+- **Read first:** `deploy/README.md` under Versions of the road, then `crates/core/src/course.rs`,
+  `crates/noded/src/versions.rs` and `crates/db/src/assignment.rs`.

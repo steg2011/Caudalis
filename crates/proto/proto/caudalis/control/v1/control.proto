@@ -23,6 +23,9 @@ message SpeedStep {
   fixed64 behaviour = 8;
   // The release of the sender.
   string release = 9;
+  // The corridor in the sender's road model, as one number. If it is zero, the sender's release
+  // does not know this field, and only the same `road_version` means the same corridor.
+  fixed64 corridor_digest = 10;
 }
 
 // What queue protection remembers from one round to the next.

@@ -8,7 +8,7 @@ use std::time::Duration;
 use caudalis_control::{PlanState, RoadModel};
 use caudalis_core::{
     Alarm, Commander, DEFAULT_VALIDITY, Dispatch, LogStoreError, Replica, ReplicaConfig,
-    SiteConfig, SiteCore,
+    SiteConfig, SiteCore, Staged,
 };
 use caudalis_etcd::{EtcdError, EtcdStore, Installation};
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
@@ -193,7 +193,7 @@ pub struct Stopped;
 /// The name of an integration, and what to tell it.
 type PluginAnswer = (String, LeaseAnswer);
 
-type Request = Box<dyn FnOnce(&mut Core, Now) -> Vec<Dispatch> + Send>;
+type Request = Box<dyn FnOnce(&mut Node) + Send>;
 
 /// Talks to a running node. The node stops when the last handle is gone.
 #[derive(Clone)]
@@ -209,15 +209,46 @@ impl NodeHandle {
         &self,
         action: impl FnOnce(&mut Core, Now) -> (T, Vec<Dispatch>) + Send + 'static,
     ) -> Result<T, Stopped> {
+        self.with(|node| {
+            let (result, dispatches) = action(&mut node.core, node.clock.now());
+            node.dispatch(dispatches);
+            result
+        })
+        .await
+    }
+
+    async fn with<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&mut Node) -> T + Send + 'static,
+    ) -> Result<T, Stopped> {
         let (reply, answer) = oneshot::channel();
-        let request: Request = Box::new(move |core, now| {
-            let (result, dispatches) = action(core, now);
-            // Whoever asked may have gone. The commands count all the same.
-            let _ = reply.send(result);
-            dispatches
+        let request: Request = Box::new(move |node| {
+            // Whoever asked may have gone. What was done counts all the same.
+            let _ = reply.send(action(node));
         });
         self.requests.send(request).await.map_err(|_| Stopped)?;
         answer.await.map_err(|_| Stopped)
+    }
+
+    /// Has the node run another version of the road. The routes must include those of the version
+    /// that the other site runs, and those that [`caudalis_gateway::to_keep`] names (spec 011,
+    /// A8). `road` is `None` if only the routes change. `staged` says that only this site is to
+    /// run it: then the node may have a reason not to take it, and changes nothing.
+    pub async fn load_road(
+        &self,
+        road: Option<RoadModel>,
+        routes: Routes,
+        staged: bool,
+    ) -> Result<Result<(), Staged>, Stopped> {
+        self.with(move |node| {
+            // Here, because control may have come since somebody asked.
+            if staged {
+                node.core.may_take_staged()?;
+            }
+            node.load_road(road, routes);
+            Ok(())
+        })
+        .await
     }
 
     /// Has the node call its core for something that sends no commands.
@@ -243,6 +274,17 @@ pub struct Runner {
     replies: mpsc::Receiver<StoreReply>,
     plugin_answers: mpsc::Receiver<PluginAnswer>,
     requests: mpsc::Receiver<Request>,
+}
+
+/// Finds what would keep a node from starting that has nothing to do with its road.
+pub async fn check(config: &NodeConfig) -> Result<(), StartError> {
+    LogFile::open(&config.log)?;
+    let installation = Installation {
+        lab: config.site.lab,
+        network: config.scope.0.clone(),
+    };
+    EtcdStore::new(&config.etcd, installation, config.etcd_tls.clone()).await?;
+    Ok(())
 }
 
 /// Prepares a node. It does nothing until [`Runner::run`]. Call it within a Tokio runtime.
@@ -373,7 +415,7 @@ impl Runner {
                 }
                 Some(message) = self.inbox.recv() => self.node.on_message(message),
                 request = self.requests.recv() => match request {
-                    Some(request) => self.node.on_request(request),
+                    Some(request) => request(&mut self.node),
                     None => break,
                 },
             }
@@ -487,8 +529,23 @@ impl Node {
         }
     }
 
-    fn on_request(&mut self, request: Request) {
-        let dispatches = request(&mut self.core, self.clock.now());
+    fn load_road(&mut self, road: Option<RoadModel>, routes: Routes) {
+        self.fields = routes.values().cloned().collect();
+        self.gateway.load(routes);
+        // Whoever is on neither road any more has no session. One that comes back says hello.
+        let gone = self
+            .sessions
+            .extract_if(.., |field, _| !self.fields.contains(field));
+        for (field, session) in gone.collect::<Vec<_>>() {
+            self.gateway.on_disconnect(&field, SessionId(session.id));
+        }
+        if let Some(road) = road {
+            info!(node = %self.id, version = road.version, "another road");
+            self.core.load_road(road);
+        }
+    }
+
+    fn dispatch(&mut self, dispatches: Vec<Dispatch>) {
         // What was decided before the fence must also leave before it (spec 005, A10).
         let fence = self.core.commander().lease().fence_at();
         for dispatch in dispatches {

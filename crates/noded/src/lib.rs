@@ -4,7 +4,11 @@
 //! and the operator API together. What does not: the services themselves.
 
 mod config;
+mod follow;
 mod road;
+mod versions;
 
 pub use config::{Program, read_config};
-pub use road::read_road;
+pub use follow::Follower;
+pub use road::{moved, read_road};
+pub use versions::{Loaded, Refusal, Unusable, Versions};

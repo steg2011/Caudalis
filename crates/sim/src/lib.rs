@@ -35,5 +35,5 @@ pub use rng::Rng;
 pub use scenarios::{SCENARIOS, Scenario, run_scenario};
 pub use signs::{SimDetectors, SimDisk, SimSigns};
 pub use versions::{Mix, Release, new_fields};
-pub use workload::{Report, deadly_event, run_seed, run_seed_with};
+pub use workload::{Report, deadly_event, road_version, run_seed, run_seed_with};
 pub use world::{WITNESS, World, WorldConfig};

@@ -12,8 +12,8 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 units=$root/etc/systemd/system
 mkdir -p "$units" "$root/usr/bin" "$root/etc/caudalis" "$root/usr/lib/systemd/system"
-cp deploy/systemd/*.service "$units"
-cp deploy/config/* "$root/etc/caudalis"
+cp deploy/systemd/*.service deploy/systemd/*.path "$units"
+cp -r deploy/config/* "$root/etc/caudalis"
 
 fail() {
   echo "units: $1" >&2
@@ -27,10 +27,14 @@ for program in $(cargo metadata --locked --no-deps --format-version 1 |
   chmod +x "$root/usr/bin/$program"
 done
 
+mkdir -p "$root/bin"
+printf '#!/bin/sh\n' >"$root/bin/sh"
+chmod +x "$root/bin/sh"
+
 # Every file of ours that a unit names is an example here.
 for file in $(grep -rhoE '/etc/caudalis/[a-z.-]+\b(/[a-z-]+)?' deploy/systemd/*.service deploy/containers deploy/config); do
-  # Every installation makes its own certificates.
-  [[ $file == /etc/caudalis/tls/* ]] && continue
+  # Every installation makes its own certificates and secrets.
+  [[ $file == /etc/caudalis/tls/* || $file == *.token ]] && continue
   [ -e "$root$file" ] || fail "$file has no example in deploy/config"
 done
 
@@ -50,7 +54,7 @@ for image in nats etcd; do
 done
 
 # See deploy/README.md: without this, a broken file of the operating system cuts them off.
-for file in deploy/systemd/*.service deploy/config/driver-sample.env; do
+for file in deploy/systemd/caudalis-{node,fp-agent}.service deploy/config/driver-sample.env; do
   grep -qE 'SSL_CERT_FILE=.*/ca\.pem$' "$file" || fail "$file does not set SSL_CERT_FILE"
 done
 
@@ -82,7 +86,7 @@ for unit in $(sed -nE 's/^(Wants|After|Requires|BindsTo)=//p' deploy/systemd/*.s
 done
 
 # Targets and mounts of the system itself are not ours to check.
-for unit in "$units"/*.service; do
+for unit in "$units"/*.service "$units"/*.path; do
   said=$(systemd-analyze verify --root="$root" --recursive-errors=no --man=no "$unit" 2>&1) ||
     fail "$(basename "$unit"): $said"
   said=$(grep -vE 'Unit (.*) (not found|failed to load)' <<<"$said" || true)

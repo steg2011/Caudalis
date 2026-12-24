@@ -1,0 +1,24 @@
+[package]
+name = "caudalis-cli"
+description = "The administrator's program, caudalis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "caudalis"
+path = "src/main.rs"
+
+[dependencies]
+caudalis-api.workspace = true
+caudalis-db.workspace = true
+caudalis-gateway.workspace = true
+caudalis-host.workspace = true
+caudalis-noded.workspace = true
+caudalis-proto.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

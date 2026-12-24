@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use caudalis_control::{Incident, IncidentKind, fixture};
+use caudalis_control::{Incident, IncidentKind, RoadModel, fixture};
 use caudalis_fp_agent::{DeviceKind, Reading};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
@@ -138,6 +138,7 @@ fn random_step(world: &mut World) {
                 }
             }
         }
+        94..=95 => random_road(world),
         96..=99 => random_traffic(world),
         what => {
             let devices = world.devices();
@@ -174,6 +175,39 @@ pub(crate) fn free_flow() -> Reading {
         speed_kmh: 98,
         occupancy_permille: 80,
     }
+}
+
+/// One site gets another version of the road: as it was, or without one of its message signs and
+/// its stations.
+fn random_road(world: &mut World) {
+    let site = if world.rng.chance(500) { "a" } else { "b" };
+    let version = world.rng.between(1, 4);
+    let road = road_version(world.first_road(), version);
+    world.assign_road(site, road);
+    // Some nodes hear of it late, or lose the connection and find a server that lags behind.
+    if world.rng.chance(300) {
+        world.stop_replication();
+    }
+    for (node, _) in crate::world::NODES {
+        let replica = world.rng.chance(200);
+        world.read_replica(&node.into(), replica);
+    }
+}
+
+/// A version of the road that differs from the first in what no speed limit depends on.
+pub fn road_version(first: &RoadModel, version: u64) -> RoadModel {
+    let mut road = first.clone();
+    road.version = version;
+    let left_out = version as usize;
+    for corridor in road.corridors.values_mut().filter(|_| version > 1) {
+        let signs = corridor.gantries.iter_mut().map(|g| &mut g.message);
+        if let Some(sign) = signs.filter(|sign| sign.is_some()).nth(left_out - 2) {
+            *sign = None;
+        }
+        let station = corridor.stations.keys().nth(left_out).cloned();
+        station.map(|id| corridor.stations.remove(&id));
+    }
+    road
 }
 
 /// Traffic at one station slows down, recovers or is no longer measured.

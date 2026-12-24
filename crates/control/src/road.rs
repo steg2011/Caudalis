@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
-use caudalis_proto::{CorridorId, DeviceId};
+use caudalis_proto::{CorridorId, DeviceId, FNV_OFFSET, fnv};
 
 /// The roads and the signs on them. Never changed in place: a new version replaces it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -42,6 +42,40 @@ pub struct Gantry {
 }
 
 impl Corridor {
+    /// The same number for the same corridor, in every release (spec 011, A10). A release that
+    /// gives corridors something new must leave it out while it is not used.
+    pub fn digest(&self) -> u64 {
+        let mut hash = FNV_OFFSET;
+        for number in [self.normal_kmh, self.max_step_kmh, self.lanes.into()] {
+            hash = fnv(hash, &number.to_le_bytes());
+        }
+        let mut add = |place: u32, id: &str| {
+            hash = fnv(hash, &place.to_le_bytes());
+            hash = fnv(hash, &(id.len() as u64).to_le_bytes());
+            hash = fnv(hash, id.as_bytes());
+        };
+        // The order in which somebody wrote them down means nothing.
+        let mut gantries: Vec<_> = self.gantries.iter().collect();
+        gantries.sort_by_key(|g| (g.position_m, &g.speed, &g.lanes, &g.message));
+        for gantry in gantries {
+            add(gantry.position_m, "gantry");
+            if let Some(sign) = &gantry.speed {
+                add(1_000, sign.as_str());
+            }
+            for (lane, sign) in &gantry.lanes {
+                add((*lane).into(), sign.as_str());
+            }
+            if let Some(sign) = &gantry.message {
+                add(1_001, sign.as_str());
+            }
+        }
+        add(0, "stations");
+        for (station, position) in &self.stations {
+            add(*position, station.as_str());
+        }
+        hash
+    }
+
     /// The gantries that traffic passes before it reaches a position, nearest first.
     pub(crate) fn upstream_of(&self, position_m: u32) -> Vec<&Gantry> {
         let mut upstream: Vec<_> = self
@@ -55,6 +89,12 @@ impl Corridor {
 }
 
 impl RoadModel {
+    /// Every sign on every corridor.
+    pub fn signs(&self) -> impl Iterator<Item = &DeviceId> {
+        let gantries = self.corridors.values().flat_map(|c| &c.gantries);
+        gantries.flat_map(|g| g.speed.iter().chain(g.lanes.values()).chain(&g.message))
+    }
+
     /// Whether a sign can show this at all. Of a device that is not on the road model, anything
     /// that some sign can show.
     ///
@@ -128,5 +168,39 @@ mod tests {
             });
             assert_eq!(shows, can, "{value:?}");
         }
+    }
+
+    #[test]
+    fn the_digest_tells_corridors_apart() {
+        let corridor = || {
+            let mut road = road();
+            road.corridors.remove(crate::fixture::CORRIDOR).unwrap()
+        };
+        let digest = corridor().digest();
+        // Nodes of different releases compare it, so it must never change.
+        assert_eq!(digest, 5_298_701_172_082_611_878);
+        let mut turned = corridor();
+        turned.gantries.reverse();
+        assert_eq!(turned.digest(), digest);
+        let changes: [fn(&mut Corridor); 10] = [
+            |c| c.normal_kmh += 1,
+            |c| c.max_step_kmh += 1,
+            |c| c.lanes += 1,
+            |c| c.gantries.truncate(9),
+            |c| c.gantries[0].position_m += 1,
+            |c| c.gantries[0].message = c.gantries[1].message.take(),
+            |c| c.gantries[0].speed = None,
+            |c| drop(c.gantries[0].lanes.remove(&2)),
+            |c| c.stations.values_mut().for_each(|at| *at += 1),
+            |c| _ = c.stations.remove("d1"),
+        ];
+        let digests = changes.map(|change| {
+            let mut corridor = corridor();
+            change(&mut corridor);
+            corridor.digest()
+        });
+        let different: std::collections::BTreeSet<_> =
+            digests.into_iter().chain([digest]).collect();
+        assert_eq!(different.len(), 11);
     }
 }

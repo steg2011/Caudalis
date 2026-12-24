@@ -19,6 +19,7 @@ lab = []
 [dependencies]
 caudalis-api.workspace = true
 caudalis-core.workspace = true
+caudalis-db.workspace = true
 caudalis-etcd.workspace = true
 caudalis-fp-agent.workspace = true
 caudalis-host.workspace = true
@@ -49,6 +50,10 @@ required-features = ["docker"]
 
 [[test]]
 name = "tls"
+required-features = ["docker"]
+
+[[test]]
+name = "database"
 required-features = ["docker"]
 
 [[test]]
