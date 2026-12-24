@@ -39,8 +39,10 @@ fallback (spec 003). Real NATS, TLS and southbound drivers.
 - A8. Sequence numbers restart at 1 in each epoch. ADR 0003 orders them together with the epoch.
 - A9. The core does not retry a command that nobody acknowledged. It reports it as
   unconfirmed once it has expired. The operator decides whether to send it again.
-- A10. The agent saves its state before it drives a sign. If it cannot save, it refuses the
-  command. A restart then shows the newer of the two values and never replays an old command.
+- A10. The agent saves a command as pending before it drives the sign. If it cannot save, it
+  refuses the command and the command does not count as seen. After a crash between saving
+  and showing, the restart finishes the command, so in that one case a restart does change
+  a display. INV-15 is read as "a restart never undoes or invents a command".
 - A11. If the controller refuses a value, the sequence number is still used up and the
   sign keeps what it was showing. A second copy of that command is answered with the same
   refusal, not with "already applied", so the core never believes a refused value is up.
@@ -49,6 +51,9 @@ fallback (spec 003). Real NATS, TLS and southbound drivers.
   a run a plain function of its seed.
 - A13. The epoch is a setting of the core until spec 002. The simulator changes it part way
   through a run, to put two epochs in flight.
+- A14. Only "applied", "already applied", "expired", "malformed", "unknown device" and
+  "controller rejected" settle a command at the core. The other replies speak for one copy,
+  and another copy may have been applied. Such a command ends as unconfirmed.
 
 ## Invariants touched
 
@@ -100,9 +105,11 @@ fallback (spec 003). Real NATS, TLS and southbound drivers.
 
 ## Handoff
 
-- **Done:** all plan steps. `just check` passes, and `just sim` passes 20,000 seeds.
-- **Next:** review by a fresh agent, then milestone M2, spec 002.
+- **Done:** all plan steps, and the review by a fresh agent with its findings fixed.
+  `just check` passes, and `just sim` passes 20,000 seeds.
+- **Next:** milestone M2, spec 002.
 - **Failing:** nothing.
 - **Blocked:** nothing.
-- **Found by the simulator:** a duplicate of a command the controller had refused was
-  answered "already applied", so the core believed it. Fixed; see A11.
+- **Found by the simulator and review:** a duplicate of a refused command was answered
+  "already applied"; a refusal could be lost if the disk failed; an epoch that could not be
+  saved was forgotten; the core took a stale reply to one copy as a refusal of the command.

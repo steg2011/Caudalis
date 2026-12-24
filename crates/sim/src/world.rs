@@ -78,6 +78,7 @@ struct FieldNode {
     config: AgentConfig,
     signs: SimSigns,
     disk: SimDisk,
+    crash_downtime: Duration,
     /// `None` while the agent is stopped.
     agent: Option<Agent<SimSigns, SimDisk>>,
 }
@@ -120,6 +121,7 @@ impl World {
                 },
                 signs: SimSigns::default(),
                 disk: SimDisk::default(),
+                crash_downtime: Duration::ZERO,
                 agent: None,
             };
             fields.insert(Endpoint::new(field.as_str()), node);
@@ -222,15 +224,54 @@ impl World {
         }
     }
 
-    /// Stops a field processor's agent and starts it again from its disk.
-    pub fn restart_field(&mut self, field: &Endpoint) {
-        if let Some(node) = self.fields.get_mut(field) {
-            node.agent = None;
-            self.record(Event::Restarted {
+    /// Stops a field processor's agent. Its signs keep their frames.
+    pub fn stop_field(&mut self, field: &Endpoint) {
+        if let Some(node) = self.fields.get_mut(field)
+            && node.agent.take().is_some()
+        {
+            node.signs.disarm_crash();
+            self.record(Event::Stopped {
+                field: field.clone(),
+                during: None,
+            });
+        }
+    }
+
+    /// Starts a stopped agent from its disk.
+    pub fn start_field(&mut self, field: &Endpoint) {
+        if self.fields.get(field).is_some_and(|f| f.agent.is_none()) {
+            self.record(Event::Starting {
                 field: field.clone(),
             });
             self.start_agent(field);
         }
+    }
+
+    /// Makes an agent crash on the next command it accepts, after it has saved the command
+    /// and before the sign changes. It starts again after `downtime`.
+    pub fn crash_field_on_next_command(&mut self, field: &Endpoint, downtime: Duration) {
+        if let Some(node) = self.fields.get_mut(field)
+            && node.agent.is_some()
+        {
+            node.signs.arm_crash(node.disk.clone());
+            node.crash_downtime = downtime;
+        }
+    }
+
+    /// Makes a field processor's disk refuse every save, or work again.
+    pub fn set_disk_full(&mut self, field: &Endpoint, full: bool) {
+        if let Some(node) = self.fields.get(field) {
+            node.disk.set_full(full);
+            self.note(format!(
+                "{field} disk {}",
+                if full { "full" } else { "has room" }
+            ));
+        }
+    }
+
+    /// Sends a reply as if from a field processor, true or not.
+    pub fn send_from_field(&mut self, field: &Endpoint, ack: &CommandAck) {
+        self.send(field, &NODE.into(), Channel::FieldToGateway, ack);
     }
 
     /// What a sign shows now.
@@ -329,7 +370,27 @@ impl World {
             result: ack.result(),
         });
         self.record_displays(field);
+        if self.fields.get(field).is_some_and(|f| f.signs.take_crash()) {
+            self.crash_field(field, &command.device_id);
+            return;
+        }
         self.send(field, gateway, Channel::FieldToGateway, &ack);
+    }
+
+    fn crash_field(&mut self, field: &Endpoint, device: &str) {
+        let Some(node) = self.fields.get_mut(field) else {
+            return;
+        };
+        node.agent = None;
+        let (downtime, name) = (node.crash_downtime, field.clone());
+        self.record(Event::Stopped {
+            field: field.clone(),
+            during: Some(device.into()),
+        });
+        self.after(downtime, move |world| {
+            world.set_disk_full(&name, false);
+            world.start_field(&name);
+        });
     }
 
     fn start_agent(&mut self, field: &Endpoint) {
@@ -338,7 +399,10 @@ impl World {
         };
         match Agent::start(node.config.clone(), node.signs.clone(), node.disk.clone()) {
             Ok(agent) => node.agent = Some(agent),
-            Err(error) => self.note(format!("{field} did not start: {error}")),
+            Err(error) => self.record(Event::StartFailed {
+                field: field.clone(),
+                reason: error.to_string(),
+            }),
         }
         self.record_displays(field);
     }

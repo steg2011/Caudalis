@@ -70,7 +70,11 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
             });
         };
         // These are refused before they count as seen.
-        if matches!(result, AckResult::Malformed | AckResult::UnknownDevice) {
+        // One that could not be saved leaves no trace, by design.
+        if matches!(
+            result,
+            AckResult::Malformed | AckResult::UnknownDevice | AckResult::StorageFailed
+        ) {
             continue;
         }
         let seen = highest_seen.entry(field).or_default();
@@ -114,7 +118,7 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
             }
             *previous = id.epoch.max(*previous);
             last_used.insert(&id.device, (this, *result));
-        } else if *result != AckResult::StorageFailed && !(stale_epoch || used || expired) {
+        } else if !(stale_epoch || used || expired) {
             report("refused-current", format!("{result:?}"));
         }
         if *result == AckResult::AlreadyApplied {
@@ -126,40 +130,57 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
     }
 }
 
-/// A sign shows the last value applied to it, and changes for no other reason. That
-/// includes a restart (INV-15).
+/// A sign shows the last value applied to it, and changes for no other reason. A restart
+/// changes nothing (INV-15), except that it finishes a command the agent had accepted and
+/// saved when it crashed.
 fn displays(history: &History, found: &mut Vec<Violation>) {
     let mut expected: BTreeMap<&DeviceId, &OutputValue> = BTreeMap::new();
     let mut showing: BTreeMap<&DeviceId, &OutputValue> = BTreeMap::new();
-    let mut restarted = false;
+    let mut unfinished: BTreeMap<&Endpoint, &DeviceId> = BTreeMap::new();
+    let mut starting = false;
     for Entry { at, event } in &history.entries {
+        let mut report = |rule, detail| {
+            found.push(Violation {
+                rule,
+                at: *at,
+                detail,
+            })
+        };
         match event {
             Event::Decided {
-                id,
-                value,
-                result: AckResult::Applied,
-                ..
+                id, value, result, ..
             } => {
-                expected.insert(&id.device, value);
-                restarted = false;
+                starting = false;
+                if *result == AckResult::Applied {
+                    expected.insert(&id.device, value);
+                }
             }
-            Event::Decided { .. } => restarted = false,
-            Event::Restarted { .. } => restarted = true,
-            Event::Showed { device, value, .. } => {
-                if restarted {
-                    let detail = format!("{device} changed on a restart");
-                    found.push(Violation {
-                        rule: "INV-15",
-                        at: *at,
-                        detail,
-                    });
+            Event::Stopped {
+                field,
+                during: Some(device),
+            } => {
+                unfinished.insert(field, device);
+            }
+            Event::Starting { .. } => starting = true,
+            Event::StartFailed { field, reason } => {
+                report("start-failed", format!("{field}: {reason}"));
+            }
+            Event::Showed {
+                field,
+                device,
+                value,
+            } => {
+                let finishing = unfinished.get(field) == Some(&device);
+                if starting && !finishing {
+                    report("INV-15", format!("{device} changed on a restart"));
                 } else if expected.get(device) != Some(&value) {
-                    let detail = format!("{device} shows a value that was not applied");
-                    found.push(Violation {
-                        rule: "display",
-                        at: *at,
-                        detail,
-                    });
+                    report(
+                        "display",
+                        format!("{device} shows a value that was not applied"),
+                    );
+                }
+                if starting {
+                    unfinished.remove(field);
                 }
                 showing.insert(device, value);
             }
@@ -179,7 +200,8 @@ fn displays(history: &History, found: &mut Vec<Violation>) {
     }
 }
 
-/// The core never believes that a command was applied when it was not.
+/// The core never believes that a command was applied when it was not, or refused when it
+/// was applied.
 fn beliefs(history: &History, found: &mut Vec<Violation>) {
     let mut applied = std::collections::BTreeSet::new();
     for Entry { at, event } in &history.entries {
@@ -191,13 +213,15 @@ fn beliefs(history: &History, found: &mut Vec<Violation>) {
             } => {
                 applied.insert(id);
             }
-            Event::Settled {
-                id,
-                status: CommandStatus::Applied,
-            } if !applied.contains(id) => {
-                let detail = format!("core believes {} {}.{}", id.device, id.epoch, id.sequence);
+            Event::Settled { id, status } => {
+                let rule = match status {
+                    CommandStatus::Applied if !applied.contains(id) => "false-confirmation",
+                    CommandStatus::Refused(_) if applied.contains(id) => "false-refusal",
+                    _ => continue,
+                };
+                let detail = format!("{} {}.{}: {status:?}", id.device, id.epoch, id.sequence);
                 found.push(Violation {
-                    rule: "false-confirmation",
+                    rule,
                     at: *at,
                     detail,
                 });

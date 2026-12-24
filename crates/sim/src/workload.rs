@@ -4,7 +4,7 @@ use caudalis_fp_agent::DeviceKind;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 
-use crate::{History, LinkProfile, NodeClock, Rng, Violation, World, WorldConfig, check};
+use crate::{Endpoint, History, LinkProfile, NodeClock, Rng, Violation, World, WorldConfig, check};
 
 /// The outcome of one random run.
 #[derive(Clone, Debug)]
@@ -61,10 +61,10 @@ pub fn run_seed(seed: u64) -> Report {
 fn random_step(world: &mut World) {
     match world.rng.between(0, 99) {
         0..=3 => world.new_epoch(),
-        4..=8 => {
+        4..=11 => {
             let fields = world.field_names();
             if let Some(field) = world.rng.pick(&fields).cloned() {
-                world.restart_field(&field);
+                field_fault(world, field);
             }
         }
         _ => {
@@ -73,6 +73,31 @@ fn random_step(world: &mut World) {
                 let value = random_value(&mut world.rng, kind);
                 world.operator_command(&device, value);
             }
+        }
+    }
+}
+
+/// Breaks one field processor for up to five seconds.
+fn field_fault(world: &mut World, field: Endpoint) {
+    let duration = Duration::from_millis(world.rng.between(0, 5_000));
+    match world.rng.between(0, 3) {
+        0 => {
+            world.stop_field(&field);
+            world.after(duration, move |world| world.start_field(&field));
+        }
+        1 => world.crash_field_on_next_command(&field, duration),
+        2 => {
+            world.set_disk_full(&field, true);
+            world.after(duration, move |world| world.set_disk_full(&field, false));
+        }
+        _ => {
+            let node = Endpoint::new("a1");
+            world.net.cut(&node, &field);
+            world.note(format!("link {node} to {field} cut"));
+            world.after(duration, move |world| {
+                world.net.heal(&node, &field);
+                world.note(format!("link {node} to {field} healed"));
+            });
         }
     }
 }

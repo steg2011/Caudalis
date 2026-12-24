@@ -44,6 +44,19 @@ fn showed(kmh: u32) -> Event {
     }
 }
 
+fn stopped(during: Option<&str>) -> Event {
+    Event::Stopped {
+        field: "fp1".into(),
+        during: during.map(Into::into),
+    }
+}
+
+fn starting() -> Event {
+    Event::Starting {
+        field: "fp1".into(),
+    }
+}
+
 fn rules(events: impl IntoIterator<Item = Event>) -> Vec<&'static str> {
     let mut history = History::default();
     for event in events {
@@ -61,9 +74,8 @@ fn a_good_history_passes() {
             decided(1, 2, 0, 80, AckResult::AlreadyApplied),
             decided(1, 1, 0, 60, AckResult::StaleSequence),
             decided(1, 3, 100, 60, AckResult::Expired),
-            Event::Restarted {
-                field: "fp1".into(),
-            },
+            stopped(None),
+            starting(),
             Event::Settled {
                 id: id(1, 2),
                 status: CommandStatus::Applied,
@@ -97,10 +109,8 @@ fn catches_a_duplicate_misreported() {
         rules(applied(1, 1, 60).into_iter().chain([again])),
         ["INV-06"]
     );
-    assert_eq!(
-        rules([decided(1, 1, 0, 60, AckResult::AlreadyApplied)]).first(),
-        Some(&"refused-current")
-    );
+    let never = decided(1, 1, 0, 60, AckResult::AlreadyApplied);
+    assert_eq!(rules([never]), ["refused-current", "INV-06"]);
 }
 
 #[test]
@@ -132,13 +142,7 @@ fn catches_a_current_command_refused() {
 
 #[test]
 fn catches_a_display_change_on_restart() {
-    let restart = [
-        Event::Restarted {
-            field: "fp1".into(),
-        },
-        showed(80),
-        showed(60),
-    ];
+    let restart = [stopped(None), starting(), showed(80), showed(60)];
     let found = rules(applied(1, 1, 60).into_iter().chain(restart));
     assert_eq!(found, ["INV-15", "INV-15"]);
 }
@@ -159,4 +163,44 @@ fn catches_a_false_confirmation() {
         status: CommandStatus::Applied,
     };
     assert_eq!(rules([settled]), ["false-confirmation"]);
+}
+
+#[test]
+fn catches_a_false_refusal() {
+    let status = CommandStatus::Refused(AckResult::StaleSequence);
+    let settled = Event::Settled {
+        id: id(1, 1),
+        status,
+    };
+    let events = applied(1, 1, 60).into_iter().chain([settled]);
+    assert_eq!(rules(events), ["false-refusal"]);
+}
+
+#[test]
+fn a_restart_may_only_finish_what_a_crash_interrupted() {
+    let crash = || {
+        [
+            decided(1, 1, 0, 60, AckResult::Applied),
+            stopped(Some("s1")),
+            starting(),
+        ]
+    };
+    assert_eq!(
+        rules(crash().into_iter().chain([showed(60)])),
+        Vec::<&str>::new()
+    );
+    assert_eq!(rules(crash()), ["display"]);
+    let twice = crash()
+        .into_iter()
+        .chain([showed(60), stopped(None), starting(), showed(80)]);
+    assert_eq!(rules(twice), ["INV-15", "display"]);
+}
+
+#[test]
+fn catches_an_agent_that_does_not_start() {
+    let failed = Event::StartFailed {
+        field: "fp1".into(),
+        reason: "corrupt".into(),
+    };
+    assert_eq!(rules([stopped(None), starting(), failed]), ["start-failed"]);
 }

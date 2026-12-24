@@ -43,10 +43,24 @@ pub enum Event {
         /// What it shows now.
         value: OutputValue,
     },
-    /// A field processor's agent stopped and started again.
-    Restarted {
+    /// A field processor's agent stopped.
+    Stopped {
         /// The field processor.
         field: Endpoint,
+        /// The device whose command it had accepted but not yet shown, if any.
+        during: Option<DeviceId>,
+    },
+    /// A field processor's agent is about to start.
+    Starting {
+        /// The field processor.
+        field: Endpoint,
+    },
+    /// A field processor's agent could not start.
+    StartFailed {
+        /// The field processor.
+        field: Endpoint,
+        /// Why.
+        reason: String,
     },
     /// What the core believed about a command at the end.
     Settled {
@@ -134,7 +148,18 @@ impl fmt::Display for Event {
             } => {
                 write!(f, "{field} {device} shows {}", Shown(value))
             }
-            Self::Restarted { field } => write!(f, "{field} restarted"),
+            Self::Stopped {
+                field,
+                during: None,
+            } => write!(f, "{field} stopped"),
+            Self::Stopped {
+                field,
+                during: Some(device),
+            } => {
+                write!(f, "{field} crashed before it could change {device}")
+            }
+            Self::Starting { field } => write!(f, "{field} starts"),
+            Self::StartFailed { field, reason } => write!(f, "{field} did not start: {reason}"),
             Self::Settled { id, status } => write!(f, "core: {} is {status:?}", Id(id)),
             Self::Note(text) => f.write_str(text),
         }

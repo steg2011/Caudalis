@@ -17,12 +17,43 @@ pub struct SimSigns(Rc<RefCell<SignState>>);
 struct SignState {
     showing: BTreeMap<DeviceId, OutputValue>,
     changes: Vec<(DeviceId, OutputValue)>,
+    crash: Crash,
+}
+
+#[derive(Debug, Default)]
+enum Crash {
+    #[default]
+    None,
+    /// The agent dies the next time it calls the controller. Its disk is frozen from then.
+    Armed(SimDisk),
+    Happened,
 }
 
 impl SimSigns {
     /// What a sign shows. `None` if it has never been told to show anything.
     pub fn showing(&self, device: &str) -> Option<OutputValue> {
         self.0.borrow().showing.get(device).cloned()
+    }
+
+    /// Makes the agent die at its next call to a controller: after it has saved a command,
+    /// before the sign changes. What it does after that call must be ignored.
+    pub fn arm_crash(&self, disk: SimDisk) {
+        self.0.borrow_mut().crash = Crash::Armed(disk);
+    }
+
+    /// Calls off a crash that has not happened.
+    pub fn disarm_crash(&self) {
+        self.0.borrow_mut().crash = Crash::None;
+    }
+
+    /// Did an armed crash happen? Asking resets it.
+    pub fn take_crash(&self) -> bool {
+        let crash = &mut self.0.borrow_mut().crash;
+        let happened = matches!(crash, Crash::Happened);
+        if happened {
+            *crash = Crash::None;
+        }
+        happened
     }
 
     /// Takes the display changes made since the last call.
@@ -33,6 +64,17 @@ impl SimSigns {
 
 impl SignDriver for SimSigns {
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection> {
+        let mut signs = self.0.borrow_mut();
+        let crashed = match &signs.crash {
+            Crash::Armed(disk) => {
+                disk.set_full(true);
+                true
+            }
+            _ => false,
+        };
+        if crashed {
+            signs.crash = Crash::Happened;
+        }
         match &value.value {
             // The panel has faces for multiples of ten only.
             Some(Value::SpeedKmh(kmh)) if !(10..=130).contains(kmh) || kmh % 10 != 0 => {
@@ -43,8 +85,7 @@ impl SignDriver for SimSigns {
             }
             _ => {}
         }
-        let mut signs = self.0.borrow_mut();
-        if signs.showing.get(device) != Some(value) {
+        if !crashed && signs.showing.get(device) != Some(value) {
             signs.showing.insert(device.clone(), value.clone());
             signs.changes.push((device.clone(), value.clone()));
         }
