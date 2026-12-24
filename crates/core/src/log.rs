@@ -176,8 +176,12 @@ impl<S: LogStore> EventLog<S> {
 
     /// The first events that a log lacks.
     pub(crate) fn missing_from(&self, other: &Extent, limit: usize) -> Vec<LogRecord> {
-        let lacks = |id: &EventId| id.index > other.last(id.epoch);
-        let missing = self.records.iter().filter(|(id, _)| lacks(id));
+        let missing = self.extent.0.iter().flat_map(|(&epoch, &last)| {
+            let index = other.last(epoch).min(last) + 1;
+            let end = last + 1;
+            self.records
+                .range(EventId { epoch, index }..EventId { epoch, index: end })
+        });
         missing.take(limit).map(|(_, r)| r.clone()).collect()
     }
 }

@@ -136,6 +136,11 @@ impl<S: LogStore> Replica<S> {
         self.log.extent()
     }
 
+    /// An event in the log.
+    pub fn event(&self, id: EventId) -> Option<&LogRecord> {
+        self.log.get(id)
+    }
+
     /// Has it caught up since it last returned? If not it may not take the lease or serve
     /// operators (INV-24).
     pub fn ready(&self) -> bool {

@@ -134,7 +134,7 @@ cannot stop a node, and control moves between sites on request in under a second
 
 ## Handoff
 
-- **Done:** plan steps 1 to 4: `proto`, `lease` and `core`.
-- **Next:** plan step 5, the simulator.
-- **Failing:** `crates/sim` does not compile until step 5 is done.
+- **Done:** plan steps 1 to 5.
+- **Next:** plan step 6, mixed versions.
+- **Failing:** nothing.
 - **Blocked:** nothing. INV-29 can be met in part only (A16).

@@ -82,7 +82,7 @@ fn status(world: &World, plan: &PlanId) -> Option<PlanStatus> {
 fn inv_32_a_detection_alone_sends_nothing() {
     let mut world = corridor();
     for node in all_nodes() {
-        assert!(world.propose(&node, accident("i1", 4_200, 3)).is_some());
+        assert!(world.propose(&node, accident("i1", 4_200, 3)).is_ok());
     }
     world.run_for(seconds(30));
     assert_eq!(issued(&world).len(), 0);

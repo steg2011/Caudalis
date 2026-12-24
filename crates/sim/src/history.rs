@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use caudalis_control::RoadModel;
@@ -6,7 +6,9 @@ use caudalis_core::{Alarm, CommandId, CommandStatus};
 use caudalis_fp_agent::{AgentConfig, AgentEvent};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, Command, CommandAction, LaneState, OutputValue};
-use caudalis_proto::{DeviceId, PlanId, SiteId, Timestamp};
+use caudalis_proto::log::LogRecord;
+use caudalis_proto::log::event::Change;
+use caudalis_proto::{DeviceId, EventId, PlanId, SiteId, Timestamp};
 
 use crate::Endpoint;
 
@@ -101,6 +103,70 @@ pub enum Event {
         node: Endpoint,
         /// The alarm.
         alarm: Alarm,
+    },
+    /// A site node started, with nothing but what is on its disk.
+    NodeUp {
+        /// The node.
+        node: Endpoint,
+    },
+    /// A site node stopped.
+    NodeDown {
+        /// The node.
+        node: Endpoint,
+        /// The event that it could not process and that killed it, if that is why.
+        killed_by: Option<EventId>,
+    },
+    /// A node lost the lease or gave it up, and knows it.
+    TenureEnded {
+        /// The node.
+        node: Endpoint,
+    },
+    /// A node began to hand control over.
+    HandingOver {
+        /// The node.
+        node: Endpoint,
+        /// The site that is to have it.
+        to: SiteId,
+    },
+    /// A node has an event in its log now.
+    Logged {
+        /// The node.
+        node: Endpoint,
+        /// The event.
+        record: LogRecord,
+    },
+    /// A bad event got into the log.
+    Injected {
+        /// The event.
+        record: LogRecord,
+    },
+    /// A node has caught up, or has begun to.
+    Ready {
+        /// The node.
+        node: Endpoint,
+        /// True if it has caught up.
+        ready: bool,
+    },
+    /// The entities that exist as a node sees it have changed.
+    Entities {
+        /// The node.
+        node: Endpoint,
+        /// Their names.
+        live: BTreeSet<String>,
+    },
+    /// A node's projection lost an entity.
+    Damaged {
+        /// The node.
+        node: Endpoint,
+        /// The entity.
+        entity: String,
+    },
+    /// The hashes of a node's projection at the end.
+    Projected {
+        /// The node.
+        node: Endpoint,
+        /// One per corridor.
+        hashes: BTreeMap<String, u64>,
     },
     /// The road that every node knows from now on.
     Road(RoadModel),
@@ -288,6 +354,31 @@ impl fmt::Display for Event {
             Self::Confirmed { node, plan } => write!(f, "{node} confirmed plan {plan}"),
             Self::Cleared { node, plan } => write!(f, "{node} cleared plan {plan}"),
             Self::Alarm { node, alarm } => write!(f, "{node} alarm: {alarm:?}"),
+            Self::NodeUp { node } => write!(f, "{node} is up"),
+            Self::NodeDown {
+                node,
+                killed_by: Some(event),
+            } => write!(f, "{node} is down, killed by event {event}"),
+            Self::NodeDown { node, .. } => write!(f, "{node} is down"),
+            Self::TenureEnded { node } => write!(f, "{node} no longer has the lease"),
+            Self::HandingOver { node, to } => write!(f, "{node} hands over to site {to}"),
+            Self::Logged { node, record } => {
+                write!(f, "{node} logs event {}: ", record.event_id())?;
+                match record.read() {
+                    Ok(event) => {
+                        let deleted = matches!(event.change, Some(Change::Deletion(_)));
+                        let what = if deleted { "delete " } else { "" };
+                        write!(f, "{what}{}", event.entity_id)
+                    }
+                    Err(error) => write!(f, "{error}"),
+                }
+            }
+            Self::Injected { record } => write!(f, "bad event {} written", record.event_id()),
+            Self::Ready { node, ready: true } => write!(f, "{node} is ready"),
+            Self::Ready { node, .. } => write!(f, "{node} is catching up"),
+            Self::Entities { node, live } => write!(f, "{node} sees {live:?}"),
+            Self::Damaged { node, entity } => write!(f, "{node} loses {entity}"),
+            Self::Projected { node, hashes } => write!(f, "{node} has hashes {hashes:x?}"),
             Self::Road(road) => write!(f, "road model {}", road.version),
             Self::Dark { device, dark: true } => write!(f, "{device} goes dark"),
             Self::Dark { device, .. } => write!(f, "{device} works again"),

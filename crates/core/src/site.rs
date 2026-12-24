@@ -181,6 +181,9 @@ struct SentPlan {
     timed_out: bool,
 }
 
+/// How often to compare what the signs report with the plans.
+const WATCH_EVERY: Duration = Duration::from_millis(200);
+
 /// What a node has done since it took control.
 #[derive(Clone, Debug)]
 struct Tenure {
@@ -216,6 +219,8 @@ pub struct SiteCore<S> {
     ended: Vec<CommandDesk>,
     /// Refusals now on the road that the operator knows of.
     refusals: BTreeSet<(PlanId, DeviceId)>,
+    /// When to compare the plans with the signs next.
+    watch_at: Uptime,
     alarms: Vec<Alarm>,
 }
 
@@ -240,6 +245,7 @@ impl<S: LogStore> SiteCore<S> {
             tenure: None,
             ended: Vec::new(),
             refusals: BTreeSet::new(),
+            watch_at: Uptime::default(),
             alarms: Vec::new(),
         }
     }
@@ -696,8 +702,11 @@ impl<S: LogStore> SiteCore<S> {
             }
             self.not_acknowledged(plan, devices);
         }
-        self.watch_refusals(now.uptime);
-        self.watch_signs(now.uptime);
+        if now.uptime >= self.watch_at {
+            self.watch_at = now.uptime + WATCH_EVERY;
+            self.watch_refusals(now.uptime);
+            self.watch_signs(now.uptime);
+        }
         if let Ok(epoch) = self.authority(now.uptime) {
             self.find_returned_signs(now.uptime);
             let due = |tenure: &Tenure| now.uptime >= tenure.reconcile_at;

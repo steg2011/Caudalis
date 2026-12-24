@@ -9,7 +9,9 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
     AckResult, Command, CommandAction, OutputValue, PlanClaim, SourceClass,
 };
-use caudalis_proto::{DeviceId, Timestamp};
+use caudalis_proto::log::event::Change;
+use caudalis_proto::log::{Deletion, Event as LogEvent, LogRecord, Override};
+use caudalis_proto::{DeviceId, EventId, Message, Timestamp};
 use caudalis_sim::{Event, History, check};
 
 fn speed(kmh: u32) -> OutputValue {
@@ -90,6 +92,13 @@ fn configured() -> Event {
         claim_hold: Duration::from_secs(60),
         snapshot_every: Duration::from_secs(5),
     })
+}
+
+fn ready(node: &str, ready: bool) -> Event {
+    Event::Ready {
+        node: node.into(),
+        ready,
+    }
 }
 
 /// Runs the checkers over events that follow the start of a field processor.
@@ -267,7 +276,8 @@ fn issued(node: &str, epoch: u64) -> Event {
 fn rules_at(events: impl IntoIterator<Item = (u64, Event)>) -> Vec<&'static str> {
     let mut history = History::default();
     let start = [(0, configured()), (0, showed(100))];
-    for (at, event) in start.into_iter().chain(events) {
+    let ready = ["a1", "a2", "b1"].map(|node| (0, ready(node, true)));
+    for (at, event) in ready.into_iter().chain(start).chain(events) {
         history.record(Timestamp::from_millis(at), event);
     }
     check(&history).into_iter().map(|v| v.rule).collect()
@@ -671,4 +681,196 @@ fn catches_a_step_that_is_too_steep() {
     let run = |step| planned(true, other().into_iter().chain([road(step)]));
     assert_eq!(run(40), Vec::<&str>::new());
     assert_eq!(run(30), ["INV-13"]);
+}
+
+fn node_up(node: &str) -> Event {
+    Event::NodeUp { node: node.into() }
+}
+
+fn logged(node: &str, epoch: u64, index: u64, event: LogEvent) -> Event {
+    let record = LogRecord {
+        id: Some(EventId { epoch, index }.into()),
+        event: event.encode_to_vec().into(),
+    };
+    Event::Logged {
+        node: node.into(),
+        record,
+    }
+}
+
+fn edit(entity: &str) -> LogEvent {
+    LogEvent {
+        entity_id: entity.into(),
+        ..LogEvent::default()
+    }
+}
+
+fn delete(entity: &str) -> LogEvent {
+    LogEvent {
+        change: Some(Change::Deletion(Deletion::default())),
+        ..edit(entity)
+    }
+}
+
+fn entities(node: &str, live: &[&str]) -> Event {
+    Event::Entities {
+        node: node.into(),
+        live: live.iter().map(|e| (*e).to_owned()).collect(),
+    }
+}
+
+/// The end of a run. The hash stands for whatever the node has.
+fn projected(node: &str, hash: u64) -> Event {
+    Event::Projected {
+        node: node.into(),
+        hashes: [("c".to_owned(), hash)].into(),
+    }
+}
+
+#[test]
+fn catches_copies_of_the_event_log_that_differ() {
+    // a1 closes an incident. b1 edits it later without knowing.
+    let both = |node| {
+        [
+            logged(node, 1, 1, edit("e")),
+            logged(node, 1, 2, delete("e")),
+            logged(node, 2, 1, edit("e")),
+            logged(node, 2, 2, edit("f")),
+        ]
+    };
+    let logs = || both("a1").into_iter().chain(both("b1"));
+    let end = |a: &[&str], b: &[&str], hash| {
+        let seen = [entities("a1", a), entities("b1", b)];
+        let hashes = [projected("a1", 1), projected("b1", hash)];
+        logs().chain(seen).chain(hashes)
+    };
+    assert_eq!(rules(end(&["f"], &["f"], 1)), Vec::<&str>::new());
+    assert_eq!(rules(end(&["f"], &["f"], 2)), ["INV-23"]);
+    assert_eq!(rules(end(&["f"], &[], 1)), ["INV-23"]);
+    assert_eq!(rules(end(&["f"], &["e", "f"], 1)), ["INV-22"]);
+    // They agree with each other, and both are wrong.
+    assert_eq!(rules(end(&["e", "f"], &["e", "f"], 1)), ["INV-22"; 2]);
+    // One has an event more.
+    let more = [logged("b1", 2, 3, edit("f"))];
+    let more = more.into_iter().chain(end(&["f"], &["f"], 1));
+    assert_eq!(rules(more), ["INV-23"]);
+    // Two events with one name.
+    let fork = [logged("b1", 2, 1, edit("g"))];
+    let fork = both("a1").into_iter().chain(fork);
+    assert_eq!(rules(fork), ["event-log"]);
+}
+
+#[test]
+fn catches_an_entity_that_comes_back() {
+    let seen = [&["e"][..], &[], &["e"]].map(|live| entities("a1", live));
+    assert_eq!(rules(seen.clone()), ["INV-22"]);
+    // The node itself lost it, and it was repaired.
+    let damaged = Event::Damaged {
+        node: "a1".into(),
+        entity: "e".into(),
+    };
+    let repaired = [damaged].into_iter().chain(seen);
+    assert_eq!(rules(repaired), Vec::<&str>::new());
+    // A restart begins from nothing.
+    let restart = [
+        entities("a1", &["e"]),
+        node_up("a1"),
+        entities("a1", &["e"]),
+    ];
+    assert_eq!(rules(restart), Vec::<&str>::new());
+}
+
+#[test]
+fn catches_a_false_alarm_about_drift() {
+    let drift = alarm(Alarm::Drift {
+        corridor: "c".into(),
+    });
+    assert_eq!(rules([drift.clone()]), ["INV-23"]);
+    let damaged = Event::Damaged {
+        node: "b1".into(),
+        entity: "e".into(),
+    };
+    assert_eq!(rules([damaged, drift]), Vec::<&str>::new());
+}
+
+#[test]
+fn catches_a_node_that_is_ready_too_soon() {
+    let start = || [(0, logged("b1", 1, 1, edit("e"))), (5, node_up("a1"))];
+    let run = |more: Vec<(u64, Event)>| rules_at(start().into_iter().chain(more));
+    assert_eq!(run(vec![(100, ready("a1", true))]), ["INV-24"]);
+    let caught_up = (90, logged("a1", 1, 1, edit("e")));
+    let good = vec![caught_up, (100, ready("a1", true))];
+    assert_eq!(run(good), Vec::<&str>::new());
+    // It waited long enough for an answer.
+    assert_eq!(run(vec![(10_005, ready("a1", true))]), Vec::<&str>::new());
+    // It takes the lease before it is ready.
+    let lease = vec![(100, granted("a1", 2)), (101, authority("a1", 2, 900))];
+    assert_eq!(run(lease), ["INV-24"]);
+    // It was away, though it never stopped.
+    let away = [
+        (0, ready("a1", false)),
+        (1, granted("a1", 2)),
+        (2, authority("a1", 2, 900)),
+    ];
+    assert_eq!(rules_at(away), ["INV-24"]);
+}
+
+#[test]
+fn catches_bad_events_handled_wrongly() {
+    let event = EventId { epoch: 0, index: 1 };
+    let killed = || Event::NodeDown {
+        node: "a1".into(),
+        killed_by: Some(event),
+    };
+    let deaths = |n| (0..n).flat_map(|_| [killed(), node_up("a1")]);
+    assert_eq!(rules(deaths(3)), Vec::<&str>::new());
+    assert_eq!(rules(deaths(4)), ["INV-25"]);
+
+    let set_aside = || {
+        alarm(Alarm::EventSetAside {
+            event,
+            reason: "bad".into(),
+        })
+    };
+    let bad = || LogRecord {
+        id: Some(event.into()),
+        event: vec![0xff].into(),
+    };
+    let injected = || Event::Injected { record: bad() };
+    assert_eq!(rules([injected(), set_aside()]), Vec::<&str>::new());
+    assert_eq!(rules([set_aside()]), ["INV-25"]);
+    let held = Event::Logged {
+        node: "a1".into(),
+        record: bad(),
+    };
+    let missed = [injected(), held, projected("a1", 1)];
+    assert_eq!(rules(missed), ["INV-25"]);
+}
+
+/// The road and the log at the end, 25 quiet seconds after the last command.
+#[test]
+fn catches_a_log_that_does_not_say_what_the_road_does() {
+    let held = |kmh| LogEvent {
+        change: Some(Change::Override(Override {
+            device_id: "s1".into(),
+            value: Some(speed(kmh)),
+        })),
+        ..edit("override/s1/1.1")
+    };
+    let run = |event: Option<LogEvent>| {
+        let [set, shown] = applied(1, 1, 60);
+        let live: &[&str] = if event.is_some() {
+            &["override/s1/1.1"]
+        } else {
+            &[]
+        };
+        let log = event.map(|e| (1, logged("a1", 1, 1, e)));
+        let end = [entities("a1", live), projected("a1", 1)];
+        let end = end.map(|event| (25_000, event));
+        let events = [(0, session(true)), (0, set), (0, shown)];
+        rules_at(events.into_iter().chain(log).chain(end))
+    };
+    assert_eq!(run(Some(held(60))), Vec::<&str>::new());
+    assert_eq!(run(Some(held(80))), ["log-and-road"]);
+    assert_eq!(run(None), ["log-and-road"]);
 }

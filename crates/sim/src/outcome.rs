@@ -2,22 +2,33 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use caudalis_core::Alarm;
+use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
+use caudalis_proto::log::event::Change;
 use caudalis_proto::{DeviceId, PlanId, Timestamp};
 
 use crate::displays::Sign;
+use crate::replication::Log;
 use crate::{Entry, Event, History, Violation};
 
 /// How long the road must have been left alone before a run is judged. By then the core has
 /// had every report, and has stopped waiting for more.
 const SETTLED: Duration = Duration::from_secs(14);
 
+/// How long until the active node has compared the event log with the road as well.
+const RECONCILED: Duration = Duration::from_secs(20);
+
 /// Checks that the operator was told of whatever is not as they decided (INV-13, INV-14,
 /// INV-19).
 ///
-/// It looks at the end of the run only, and at the plans that the last holder of the lease
-/// confirmed or cleared. Another node's plans are not known to it as they were meant.
-pub fn outcome(history: &History, signs: &BTreeMap<&DeviceId, Sign>, found: &mut Vec<Violation>) {
+/// It looks at the end of the run only: at the plans that the last holder of the lease
+/// confirmed or cleared, and at those that the event log tells it of.
+pub fn outcome(
+    history: &History,
+    signs: &BTreeMap<&DeviceId, Sign>,
+    log: Option<&Log>,
+    found: &mut Vec<Violation>,
+) {
     let mut plans: BTreeMap<&PlanId, (bool, BTreeSet<DeviceId>)> = BTreeMap::new();
     let mut told: BTreeSet<(&PlanId, &DeviceId)> = BTreeSet::new();
     let mut holder = None;
@@ -64,6 +75,9 @@ pub fn outcome(history: &History, signs: &BTreeMap<&DeviceId, Sign>, found: &mut
                 | Alarm::SkippedSignReturned { plan, device } => {
                     told.insert((plan, device));
                 }
+                Alarm::EventSetAside { .. }
+                | Alarm::Drift { .. }
+                | Alarm::HandoverFailed { .. } => {}
             },
             _ => {}
         }
@@ -72,7 +86,15 @@ pub fn outcome(history: &History, signs: &BTreeMap<&DeviceId, Sign>, found: &mut
     if end.since(last_change) < SETTLED {
         return;
     }
+    let from_log = log.filter(|_| end.since(last_change) >= RECONCILED);
+    let logged = from_log.map(plans_in).unwrap_or_default();
+    for (plan, state) in &logged {
+        plans.entry(plan).or_insert_with(|| state.clone());
+    }
     silence(&plans, &told, signs, end, found);
+    if let Some(log) = from_log {
+        agrees_with_road(log, &logged, signs, end, found);
+    }
 
     let told_of: BTreeSet<_> = told.iter().map(|(_, device)| *device).collect();
     let own = |sign: &Sign| {
@@ -110,6 +132,64 @@ pub fn outcome(history: &History, signs: &BTreeMap<&DeviceId, Sign>, found: &mut
                     detail: format!("{from} km/h at {first}, then {to} at {second}, and no alarm"),
                 });
             }
+        }
+    }
+}
+
+/// The plans in the log. For each, whether it is in force, and its signs if it is.
+fn plans_in(log: &Log) -> BTreeMap<PlanId, (bool, BTreeSet<DeviceId>)> {
+    let plans = log.entities.iter().filter_map(|(entity, event)| {
+        let id = PlanId::new(entity.strip_prefix("plan/")?);
+        let Some(Change::Plan(plan)) = event.as_ref().and_then(|e| e.change.as_ref()) else {
+            return Some((id, (false, BTreeSet::new())));
+        };
+        let signs = plan.signs.iter().map(|s| DeviceId::new(&s.device_id));
+        Some((id, (true, signs.collect())))
+    });
+    plans.collect()
+}
+
+/// ADR 0005 and ADR 0008: the road is right, and the log says the same in the end.
+fn agrees_with_road(
+    log: &Log,
+    logged: &BTreeMap<PlanId, (bool, BTreeSet<DeviceId>)>,
+    signs: &BTreeMap<&DeviceId, Sign>,
+    end: Timestamp,
+    found: &mut Vec<Violation>,
+) {
+    let mut report = |detail| {
+        found.push(Violation {
+            rule: "log-and-road",
+            at: end,
+            detail,
+        })
+    };
+    let mut overrides: BTreeMap<DeviceId, Vec<&OutputValue>> = BTreeMap::new();
+    for event in log.entities.values().flatten() {
+        if let Some(Change::Override(set)) = &event.change {
+            let values = overrides.entry(DeviceId::new(&set.device_id));
+            values.or_default().extend(&set.value);
+        }
+    }
+    for (device, sign) in signs {
+        let in_log = overrides.remove(*device).unwrap_or_default();
+        let held = &sign.operator;
+        if !in_log.iter().copied().eq(held) {
+            report(format!(
+                "{device} is held at {held:?}, but the log has {in_log:?}"
+            ));
+        }
+        for plan in &sign.plans {
+            if !logged.contains_key(&PlanId::new(plan)) {
+                report(format!(
+                    "{device} follows plan {plan}, which is not in the log"
+                ));
+            }
+        }
+    }
+    for (plan, _) in logged.iter().filter(|(_, (in_force, _))| *in_force) {
+        if !signs.values().any(|s| s.plans.contains(plan.as_str())) {
+            report(format!("the log has plan {plan}, which no sign follows"));
         }
     }
 }

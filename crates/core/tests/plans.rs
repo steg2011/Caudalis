@@ -208,11 +208,11 @@ fn an_alarm_when_a_sign_comes_back_that_the_plan_was_computed_around() {
     assert_eq!(proposal.skipped, ["s7".into()].into());
     let (plan, sent) = bench.confirm(id).unwrap();
     bench.obey(&sent);
-    bench.wait(10);
+    bench.wait(200);
     assert_eq!(bench.core.take_alarms(), []);
     bench.road.faulty.clear();
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     let device = "s7".into();
     let alarm = Alarm::SkippedSignReturned { plan, device };
     assert_eq!(bench.core.take_alarms(), [alarm]);
@@ -282,13 +282,13 @@ fn inv_13_14_an_alarm_when_a_sign_stops_following_its_plan() {
     let (plan, _) = in_force(&mut bench);
     bench.road.faulty.insert("s8".into());
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     assert_eq!(bench.core.take_alarms(), [lost(&plan)]);
     assert_eq!(bench.core.plan_status(&plan), partial);
     // It works again, and still has the claim.
     bench.road.faulty.clear();
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     assert_eq!(bench.core.plan_status(&plan), Some(PlanStatus::Applied));
     assert_eq!(bench.core.take_alarms(), []);
 
@@ -309,7 +309,7 @@ fn inv_13_14_an_alarm_when_a_sign_stops_following_its_plan() {
     bench.wait(8_000);
     bench.road.claims.get_mut("s8").unwrap().clear();
     bench.report();
-    bench.wait(1_100);
+    bench.wait(1_300);
     assert_eq!(bench.core.take_alarms(), [lost(&plan)]);
     assert_eq!(bench.core.plan_status(&plan), partial);
 }
@@ -325,7 +325,7 @@ fn inv_14_a_refusal_that_comes_later_is_reported_against_the_plan() {
     };
     bench.road.refusals.insert("s8".into(), refusal.clone());
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     let alarm = Alarm::Rejected {
         plan: plan.clone(),
         device: "s8".into(),
@@ -337,11 +337,11 @@ fn inv_14_a_refusal_that_comes_later_is_reported_against_the_plan() {
     // It is accepted after all, and refused once more.
     bench.road.refusals.clear();
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     assert_eq!(bench.core.plan_status(&plan), Some(PlanStatus::Applied));
     bench.road.refusals.insert("s8".into(), refusal);
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     assert_eq!(bench.core.take_alarms(), [alarm]);
 }
 
@@ -404,7 +404,7 @@ fn inv_19_21_a_plan_cleared_only_in_part_stays_in_force_and_raises_an_alarm() {
     let releases = bench.core.clear(at(bench.now), &plan).unwrap();
     assert_eq!(releases.len(), sent.len() - 1);
     bench.obey(&releases);
-    bench.wait(10);
+    bench.wait(200);
     let devices: BTreeSet<DeviceId> = ["s8".into()].into();
     let alarm = Alarm::NotAcknowledged {
         plan: plan.clone(),
@@ -422,7 +422,7 @@ fn inv_19_21_a_plan_cleared_only_in_part_stays_in_force_and_raises_an_alarm() {
     let releases = bench.core.clear(at(bench.now), &plan).unwrap();
     assert_eq!(releases.len(), sent.len());
     bench.obey(&releases);
-    bench.wait(10);
+    bench.wait(200);
     assert!(bench.core.active_plans(up(bench.now)).is_empty());
     assert_eq!(bench.core.plan_status(&plan), Some(PlanStatus::Applied));
 }
