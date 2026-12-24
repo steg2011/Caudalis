@@ -328,6 +328,62 @@ async fn takes(store: &EtcdStore, network: &str, endpoint: usize) -> bool {
     reply.is_some_and(|reply| matches!(reply.outcome, StoreOutcome::Granted { .. }))
 }
 
+/// Runs what stands in the runbook, in one block after the other.
+fn epoch_in_the_runbook(lab: &Lab, epoch: u64) -> String {
+    let runbook = include_str!("../../../docs/runbooks/nobody-in-control.md");
+    let (_, runbook) = runbook.split_once("### Check the epoch").unwrap();
+    let blocks = runbook.split("```sh\n").skip(1);
+    let blocks: Vec<_> = blocks.map(|b| b.split("```").next().unwrap()).collect();
+    let [look, set] = blocks[..] else {
+        panic!("{blocks:?}");
+    };
+    assert!(set.starts_with("epoch=1234\n"));
+    let tls = "--cacert=/pki/ca.pem --cert=/pki/node-a1.pem --key=/pki/node-a1.key";
+    let etcdctl = lab.docker.in_container("etcd-a1", "etcdctl", tls);
+    let set = set.replace("epoch=1234", &format!("epoch={epoch}"));
+    let script = format!("set -eu\n{etcdctl}{look}echo then\n{set}");
+    let done = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .output();
+    let done = done.unwrap();
+    assert!(done.status.success(), "{done:?}");
+    String::from_utf8(done.stdout).unwrap()
+}
+
+/// Spec 017, AC4: the lease store has lost everything, and starts again where it was.
+#[test]
+fn inv_04_the_epoch_goes_on_after_a_total_loss() {
+    let lab = Lab::new();
+    lab.lead_etcd_from("a1");
+    let scope = Scope("ring-road".into());
+    lab.runtime.block_on(async {
+        let members = lab.etcd_seen_from("a1");
+        let store = EtcdStore::new(&members, production("ring-road"), lab.etcd_tls("a1"));
+        let store = store.await.unwrap();
+        for (number, epoch) in [1_234, 1, 127, 128, 16_384, 3_000_000]
+            .into_iter()
+            .enumerate()
+        {
+            let done = epoch_in_the_runbook(&lab, epoch);
+            // There is nothing in a new store.
+            let (found, done) = done.split_once("then\n").unwrap();
+            assert_eq!(found.trim().is_empty(), number == 0, "{found}");
+            assert_eq!(done.trim(), "OK");
+            let acquire = StoreOp::Acquire {
+                lease: LeaseId(number as u64 + 1),
+                node: "b1".into(),
+                site: "b".into(),
+                ttl: seconds(1),
+            };
+            let outcome = ask(&store, number % 5, &scope, acquire).await;
+            let granted =
+                matches!(outcome, StoreOutcome::Granted { epoch: new, .. } if new == epoch + 1);
+            assert!(granted, "{outcome:?} after {epoch}");
+            tokio::time::sleep(Duration::from_millis(3_000)).await;
+        }
+    });
+}
+
 /// Spec 009, AC4: the first node to take a lease says which installation it is, and a node of
 /// another one never holds a lease there.
 #[test]

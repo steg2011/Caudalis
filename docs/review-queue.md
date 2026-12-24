@@ -264,3 +264,13 @@ value it takes one from the configuration.
   and only for certificates of our own programs), A9 (whoever reaches the address can read the page).
   The limits in the table are my guesses. Nobody has watched a real installation yet.
 - **Read first:** `crates/node/src/metrics.rs`, then "Metrics" in `deploy/README.md`.
+
+## M17 Runbooks
+
+- **Added:** `docs/runbooks/`, one page for each thing that goes wrong or is done on purpose, and a
+  test that every alarm is explained there, that every name of a metric, command, file and test exists,
+  and that each procedure says which test has played it, or that nobody has.
+- **Confirm:** 017 A1 to A4. **Several procedures have never been tried** (they say so): replacing
+  members of the lease store with `--force-new-cluster` and restoring a database are among them. Try
+  them on a test installation before somebody needs them.
+- **Read first:** `docs/runbooks/README.md`, then `nobody-in-control.md`.
