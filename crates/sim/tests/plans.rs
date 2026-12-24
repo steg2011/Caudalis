@@ -387,3 +387,47 @@ proptest! {
         }
     }
 }
+
+/// ADR 0007: a cabinet that nobody can reach gives its claims up (INV-16), and the taper
+/// has a hole.
+#[test]
+fn inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan() {
+    let mut world = corridor();
+    let node = world.controller().unwrap();
+    let (id, _) = world.propose(&node, accident("i1", 4_700, 3)).unwrap();
+    let plan = world.confirm(&node, id, false).unwrap();
+    world.run_for(seconds(1));
+    world.set_cut(&all_nodes(), &["fp4".into()], true);
+    world.run_for(seconds(65));
+    world.set_cut(&all_nodes(), &["fp4".into()], false);
+    world.run_for(seconds(20));
+    assert_eq!(world.showing("s8"), Some(kmh(100)));
+    let lost = |alarm: &Alarm| matches!(alarm, Alarm::SignLost { plan: p, device } if *p == plan && *device == "s8".into());
+    assert!(alarms(&world).iter().any(lost), "{:?}", alarms(&world));
+    assert!(matches!(
+        status(&world, &plan),
+        Some(PlanStatus::PartiallyApplied(_))
+    ));
+    assert_eq!(check(world.history()), []);
+}
+
+#[test]
+fn inv_14_a_plan_hidden_by_an_operator_and_then_refused() {
+    let mut world = corridor();
+    world.operator_command(&"s7".into(), kmh(50));
+    world.run_for(seconds(1));
+    world.block_sign(&"s7".into(), true);
+    let (_, plan) = respond(&mut world);
+    world.run_for(seconds(5));
+    assert_eq!(alarms(&world), []);
+    world.operator_release(&"s7".into());
+    world.run_for(seconds(20));
+    assert_eq!(world.showing("s7"), Some(kmh(50)));
+    let alarms = alarms(&world);
+    let expected = |alarm: &Alarm| matches!(alarm, Alarm::Rejected { plan: p, device, .. } if *p == plan && *device == "s7".into());
+    assert!(
+        matches!(&alarms[..], [alarm] if expected(alarm)),
+        "{alarms:?}"
+    );
+    assert_eq!(check(world.history()), []);
+}

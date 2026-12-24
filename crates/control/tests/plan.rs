@@ -11,6 +11,7 @@ use caudalis_control::{
 };
 use caudalis_proto::DeviceId;
 use caudalis_proto::field::output_value::Value;
+use caudalis_proto::field::{LaneState, OutputValue};
 use proptest::prelude::*;
 
 fn incident(kind: IncidentKind, position_m: u32, blocked_lanes: &[u8]) -> Incident {
@@ -141,6 +142,61 @@ fn inv_20_the_older_plan_may_hold_the_arrow() {
     let first = incident(Accident, 4_900, &[3]);
     let proposal = overlapping(first, incident(Breakdown, 2_100, &[2]));
     assert_eq!(proposal.conflicts, []);
+}
+
+/// A sign that some plan closes shows no arrow, so its arrows contradict nothing.
+#[test]
+fn inv_20_an_arrow_under_a_closed_sign_is_no_conflict() {
+    use IncidentKind::Accident;
+    let lane = |state: LaneState| -> OutputValue { Value::Lane(state.into()).into() };
+    let new = || incident(Accident, 4_200, &[3]);
+    let arrow = replay([PlanEvent::Incident(new())]).remove(0);
+    let at_7 = |device: &str| arrow.devices.get(device).map(|d| d.value.clone());
+    assert_eq!(at_7("l7-3"), Some(lane(LaneState::MergeLeft)));
+    let conflicts = |others: &[(&str, &str, LaneState)]| {
+        let mut active: BTreeMap<_, PlanValues> = BTreeMap::new();
+        for (plan, device, state) in others {
+            let values = active.entry((*plan).into()).or_default();
+            values.insert((*device).into(), lane(*state));
+        }
+        replay([PlanEvent::Active(active), PlanEvent::Incident(new())])
+            .remove(0)
+            .conflicts
+            .len()
+    };
+    let opposing = ("p1", "l7-2", LaneState::MergeRight);
+    let into_closed = ("p1", "l7-2", LaneState::Closed);
+    assert_eq!(conflicts(&[opposing]), 1);
+    assert_eq!(conflicts(&[into_closed]), 1);
+    // The sign with the new arrow is closed by another plan.
+    let mine_closed = ("p2", "l7-3", LaneState::Closed);
+    assert_eq!(conflicts(&[opposing, mine_closed]), 0);
+    assert_eq!(conflicts(&[into_closed, mine_closed]), 0);
+    // The sign with the old arrow is closed by another plan: now only that counts.
+    let theirs_closed = ("p2", "l7-2", LaneState::Closed);
+    assert_eq!(conflicts(&[opposing, theirs_closed]), 1);
+}
+
+#[test]
+fn distances_are_rounded_as_a_driver_would_read_them() {
+    let first_text = |position_m| {
+        let event = PlanEvent::Incident(incident(IncidentKind::Accident, position_m, &[]));
+        let proposal = replay([event]).remove(0);
+        let nearest = proposal
+            .devices
+            .values()
+            .filter_map(|d| match &d.value.value {
+                Some(Value::Text(text)) => Some((d.distance_m, text.clone())),
+                _ => None,
+            });
+        nearest.min().unwrap()
+    };
+    let (distance, text) = first_text(4_250);
+    let (more, longer) = first_text(4_249);
+    assert_eq!((distance % 100, more % 100), (50, 49));
+    let rounded = |metres: u32| format!("{} M", (metres + 50) / 100 * 100);
+    assert!(text.ends_with(&rounded(distance)), "{text} at {distance}");
+    assert!(longer.ends_with(&rounded(more)), "{longer} at {more}");
 }
 
 #[test]

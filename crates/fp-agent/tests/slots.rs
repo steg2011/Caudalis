@@ -13,9 +13,10 @@ use caudalis_fp_agent::{
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
-    AckResult, Command, CommandAction, LaneState, OutputValue, PlanClaim, SourceClass, StateReport,
+    AckResult, AgentState, Command, CommandAction, DeviceState, LaneState, OutputValue, PlanClaim,
+    SourceClass, StateReport,
 };
-use caudalis_proto::{Bytes, DeviceId, Timestamp, Uptime};
+use caudalis_proto::{Bytes, DeviceId, Message, Timestamp, Uptime};
 use proptest::prelude::*;
 
 #[derive(Default)]
@@ -27,6 +28,8 @@ struct Cabinet {
     dark: bool,
     disk: Option<Bytes>,
     disk_full: bool,
+    /// How many more saves work.
+    saves_left: Option<u32>,
 }
 
 /// `OutputValue` has no order, so its text stands in for it.
@@ -66,6 +69,12 @@ impl StateStore for Bench {
         let mut cabinet = self.0.borrow_mut();
         if cabinet.disk_full {
             return Err(StoreError("disk full".into()));
+        }
+        if let Some(left) = &mut cabinet.saves_left {
+            if *left == 0 {
+                return Err(StoreError("disk full".into()));
+            }
+            *left -= 1;
         }
         cabinet.disk = Some(state);
         Ok(())
@@ -623,4 +632,153 @@ proptest! {
         });
         prop_assert_eq!(&shown[0], &shown[1]);
     }
+}
+
+/// The controller refuses the plan's frame, but nobody can see that yet.
+#[test]
+fn inv_14_a_claim_that_was_hidden_is_reported_when_it_is_refused() {
+    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let mut agent = bench.start(0);
+    agent.on_connect(at(0), "a".into());
+    apply(&mut agent, &centre.operator("m1", Some(text("FOG"))));
+    apply(&mut agent, &centre.plan("m1", "p2", Some(text("QUEUE"))));
+    let refusal = |agent: &mut Agent<Bench, Bench>, now| {
+        let report = agent.take_report(at(now))?;
+        let device = report.devices.into_iter().find(|d| d.device_id == "m1");
+        device?.refusal
+    };
+    assert_eq!(refusal(&mut agent, 0), None);
+    bench.refuse(&text("QUEUE"));
+    let release = centre.operator("m1", None);
+    let ack = agent.on_command(WALL, &release);
+    assert_eq!(ack.result(), AckResult::ControllerRejected);
+    let refused = refusal(&mut agent, 10).unwrap();
+    assert_eq!(refused.plan_id, "p2");
+    assert!(refused.reason.ends_with("bad frame"));
+    assert_eq!(refused.value, Some(text("QUEUE")));
+    // After a restart too.
+    drop(agent);
+    let mut agent = bench.start(1_000);
+    agent.on_connect(at(1_000), "a".into());
+    assert_eq!(refusal(&mut agent, 1_000), Some(refused));
+    // Until the controller takes it. That is reported at once.
+    bench.accept_everything();
+    agent.on_tick(at(2_000));
+    let report = agent.take_report(at(2_000)).unwrap();
+    assert!(!report.snapshot);
+    assert_eq!(reported(&report), ["m1"]);
+    assert_eq!(report.devices[0].refusal, None);
+    assert_eq!(report.devices[0].output, Some(text("QUEUE")));
+}
+
+#[test]
+fn inv_21_every_report_can_be_told_from_an_older_one() {
+    let bench = Bench::default();
+    let mut agent = bench.start(0);
+    agent.on_connect(at(0), "a".into());
+    let version = |report: &StateReport| (report.revision, report.serial);
+    let first = agent.take_report(at(0)).unwrap();
+    bench.0.borrow_mut().dark = true;
+    agent.on_tick(at(1_000));
+    let second = agent.take_report(at(1_000)).unwrap();
+    assert!(version(&second) > version(&first));
+    // The next process counts from one again, but has saved since.
+    drop(agent);
+    let mut agent = bench.start(2_000);
+    agent.on_connect(at(2_000), "a".into());
+    let third = agent.take_report(at(2_000)).unwrap();
+    assert!(version(&third) > version(&second));
+}
+
+#[test]
+fn inv_16_giving_up_is_reported_as_soon_as_a_site_is_back() {
+    for (alone, plans) in [(ALGORITHM_TIMEOUT, 1), (HOLD, 0)] {
+        let (bench, mut centre) = (Bench::default(), Centre::default());
+        let mut agent = bench.start(0);
+        agent.on_connect(at(0), "a".into());
+        apply(&mut agent, &centre.algorithm("s1", Some(kmh(70))));
+        apply(&mut agent, &centre.plan("m1", "p1", Some(text("QUEUE"))));
+        agent.take_report(at(0)).unwrap();
+        agent.on_disconnect(at(0), &"a".into());
+        agent.on_tick(at(alone));
+        agent.on_connect(at(alone), "a".into());
+        // The snapshot on connecting has it, whatever else is due.
+        let report = agent.take_report(at(alone)).unwrap();
+        assert!(report.snapshot);
+        let slots = |id: &str| {
+            let device = report.devices.iter().find(|d| d.device_id == id);
+            device.unwrap().slots.clone().unwrap()
+        };
+        assert_eq!(slots("s1").algorithm, None);
+        assert_eq!(slots("m1").plans.len(), plans);
+    }
+}
+
+#[test]
+fn inv_15_29_an_upgrade_from_a_release_without_slots_changes_no_sign() {
+    let old = |pending: Option<OutputValue>| AgentState {
+        highest_epoch: 3,
+        devices: vec![DeviceState {
+            device_id: "s1".into(),
+            applied_epoch: Some(3),
+            applied_sequence: Some(1),
+            output: Some(kmh(60)),
+            pending_output: pending,
+            ..DeviceState::default()
+        }],
+        ..AgentState::default()
+    };
+    for (pending, expected) in [(None, kmh(60)), (Some(kmh(80)), kmh(80))] {
+        let bench = Bench::default();
+        bench.0.borrow_mut().disk = Some(old(pending).encode_to_vec().into());
+        let agent = bench.start(0);
+        assert_eq!(bench.showing("s1"), expected);
+        assert_eq!(agent.slots("s1").unwrap().operator, Some(expected));
+        // A device that was never commanded has no claim on it.
+        assert_eq!(agent.slots("m1").unwrap().operator, None);
+    }
+}
+
+/// The disk fails between the acceptance of a command and its refusal, and is still full at
+/// the first restart.
+#[test]
+fn inv_12_a_command_stays_in_doubt_until_the_disk_knows_how_it_ended() {
+    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let mut agent = bench.start(0);
+    apply(&mut agent, &centre.plan("s1", "p1", Some(kmh(80))));
+    let command = centre.plan("s1", "p1", Some(kmh(60)));
+    bench.refuse(&kmh(60));
+    bench.0.borrow_mut().saves_left = Some(1);
+    let ack = agent.on_command(WALL, &command);
+    assert_eq!(ack.result(), AckResult::StorageFailed);
+    drop(agent);
+    let mut agent = bench.start(1_000);
+    assert_eq!(bench.showing("s1"), kmh(80));
+    assert!(agent.unsaved() && agent.in_doubt(&command));
+    let ack = agent.on_command(WALL, &command);
+    assert_eq!(ack.result(), AckResult::StorageFailed);
+    // Now it can be written down. From here on the answer is final.
+    bench.0.borrow_mut().saves_left = None;
+    agent.on_tick(at(2_000));
+    let ack = agent.on_command(WALL, &command);
+    assert_eq!(ack.result(), AckResult::ControllerRejected);
+    bench.accept_everything();
+    drop(agent);
+    let mut agent = bench.start(3_000);
+    assert_eq!(bench.showing("s1"), kmh(80));
+    let ack = agent.on_command(WALL, &command);
+    assert_eq!(ack.result(), AckResult::ControllerRejected);
+}
+
+#[test]
+fn inv_01_an_epoch_that_could_not_be_saved_is_not_remembered() {
+    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let mut agent = bench.start(0);
+    let command = centre.operator("s1", Some(kmh(60)));
+    bench.0.borrow_mut().disk_full = true;
+    let ack = agent.on_command(WALL, &command);
+    assert_eq!(ack.result(), AckResult::StorageFailed);
+    assert_eq!(agent.highest_epoch(), 0);
+    bench.0.borrow_mut().disk_full = false;
+    apply(&mut agent, &command);
 }

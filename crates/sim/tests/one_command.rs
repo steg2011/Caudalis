@@ -188,6 +188,7 @@ fn random_runs_keep_every_invariant() {
     for seed in 0..200 {
         let report = run_seed(seed);
         assert_eq!(report.violations, [], "just sim-replay {seed}");
+        let mut behind = BTreeSet::new();
         for entry in &report.history.entries {
             match &entry.event {
                 Event::Decided {
@@ -201,6 +202,22 @@ fn random_runs_keep_every_invariant() {
                     ..
                 } => unconfirmed += 1,
                 Event::Stopped { crashed: true, .. } => crashes += 1,
+                Event::Stopped { field, .. } if behind.contains(field) => {
+                    seen.insert("stopped with its disk behind");
+                }
+                Event::Unsaved { field, unsaved } => {
+                    behind.remove(field);
+                    behind.extend(unsaved.then_some(field));
+                }
+                Event::Issued { command, .. } if command.plan.is_some() => {
+                    let value = command.value.as_ref().and_then(|v| v.value.as_ref());
+                    if let Some(Value::Lane(lane)) = value
+                        && let Ok(LaneState::MergeLeft | LaneState::MergeRight) =
+                            LaneState::try_from(*lane)
+                    {
+                        seen.insert("merge arrow");
+                    }
+                }
                 Event::Confirmed { .. } => drop(seen.insert("confirmed")),
                 Event::Cleared { .. } => drop(seen.insert("cleared")),
                 Event::Refused { .. } => drop(seen.insert("refused")),
@@ -212,6 +229,7 @@ fn random_runs_keep_every_invariant() {
                 Event::Alarm { alarm, .. } => drop(seen.insert(match alarm {
                     Alarm::NotAcknowledged { .. } => "not acknowledged",
                     Alarm::Rejected { .. } => "rejected",
+                    Alarm::SignLost { .. } => "sign lost",
                     Alarm::SkippedSignReturned { .. } => "returned",
                 })),
                 _ => {}
@@ -234,5 +252,5 @@ fn random_runs_keep_every_invariant() {
     ];
     assert_eq!(results, BTreeSet::from(expected));
     assert!(unconfirmed > 0 && crashes > 0);
-    assert_eq!(seen.len(), 10, "{seen:?}");
+    assert_eq!(seen.len(), 13, "{seen:?}");
 }

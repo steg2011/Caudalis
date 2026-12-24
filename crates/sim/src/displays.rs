@@ -6,7 +6,7 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
     AckResult, Command, CommandAction, LaneState, OutputValue, SourceClass,
 };
-use caudalis_proto::{DeviceId, SiteId, Timestamp};
+use caudalis_proto::{DeviceId, PlanId, SiteId, Timestamp};
 
 use crate::{Entry, Event, History, Violation};
 
@@ -26,6 +26,24 @@ struct Want {
     priority: u32,
     distance_m: u32,
 }
+
+/// One sign at the end of a run.
+#[derive(Debug)]
+pub struct Sign<'a> {
+    /// The plans with a claim on it.
+    pub plans: BTreeSet<String>,
+    /// Nothing outranks the plans, so they decide, or the default does.
+    pub by_plan_or_default: bool,
+    /// What it shows.
+    pub shown: Option<&'a OutputValue>,
+    /// It shows what its slots call for.
+    pub as_wanted: bool,
+    /// It is dark.
+    pub dark: bool,
+}
+
+/// How long a refusal excuses a wrong display. The agent asks again every second.
+const EXCUSED: Duration = Duration::from_millis(1_500);
 
 type Wants = BTreeMap<DeviceId, BTreeMap<Who, Want>>;
 
@@ -52,12 +70,18 @@ struct Field<'a> {
 ///
 /// The rules are written here a second time, and differently, on purpose. This must not
 /// call the agent's own code.
-pub fn displays(history: &History, found: &mut Vec<Violation>) {
+///
+/// Returns every sign as it was at the end.
+pub fn displays<'a>(
+    history: &'a History,
+    found: &mut Vec<Violation>,
+) -> BTreeMap<&'a DeviceId, Sign<'a>> {
     let mut fields: BTreeMap<&str, Field> = BTreeMap::new();
     let mut owner: BTreeMap<&DeviceId, &str> = BTreeMap::new();
     let mut showing: BTreeMap<&DeviceId, &OutputValue> = BTreeMap::new();
     // What a controller refused last, if it has not changed since.
-    let mut refused: BTreeMap<&DeviceId, &OutputValue> = BTreeMap::new();
+    let mut refused: BTreeMap<&DeviceId, (&OutputValue, Timestamp)> = BTreeMap::new();
+    let mut dark: BTreeSet<&DeviceId> = BTreeSet::new();
     // Devices to look at once everything that happens at this moment has happened.
     let mut touched: BTreeSet<&DeviceId> = BTreeSet::new();
     let mut now = history.start;
@@ -66,14 +90,28 @@ pub fn displays(history: &History, found: &mut Vec<Violation>) {
     let end = [None];
     for entry in history.entries.iter().map(Some).chain(end) {
         if entry.is_none_or(|e| e.at > now) {
+            // A refusal is no excuse for giving up.
+            let next = entry.map_or(now, |e| e.at);
+            let overdue = refused.extract_if(.., |device, (value, at)| {
+                let field = owner.get(device).and_then(|f| fields.get(f));
+                next.since(*at) > EXCUSED
+                    && field.is_some_and(|f| f.running && f.wanted(device) == **value)
+            });
+            for (device, (value, at)) in overdue {
+                found.push(Violation {
+                    rule: "display",
+                    at: now,
+                    detail: format!("{device} was not asked for {value:?} again since {at}"),
+                });
+            }
             for device in std::mem::take(&mut touched) {
                 let Some(field) = owner.get(device).and_then(|f| fields.get(f)) else {
                     continue;
                 };
                 let wanted = field.wanted(device);
                 let shown = showing.get(device).copied();
-                if field.running && shown != Some(&wanted) && refused.get(device) != Some(&&wanted)
-                {
+                let excused = refused.get(device).is_some_and(|(v, _)| **v == wanted);
+                if field.running && shown != Some(&wanted) && !excused {
                     found.push(Violation {
                         rule: "display",
                         at: now,
@@ -194,7 +232,27 @@ pub fn displays(history: &History, found: &mut Vec<Violation>) {
                 report("start-failed", format!("{field}: {reason}"));
             }
             Event::Refused { device, value } => {
-                refused.insert(device, value);
+                refused.insert(device, (value, *at));
+            }
+            Event::Dark { device, dark: true } => {
+                dark.insert(device);
+            }
+            Event::Dark { device, .. } => {
+                dark.remove(device);
+            }
+            Event::Known {
+                node,
+                device,
+                plans,
+                ..
+            } => {
+                let field = owner.get(device).and_then(|f| fields.get(f));
+                let actual = field.map(|f| f.plans_on(device)).unwrap_or_default();
+                if !plans.iter().map(PlanId::as_str).eq(actual.iter()) {
+                    let detail =
+                        format!("{node} knows plans {plans:?} on {device}, not {actual:?}");
+                    report("INV-21", detail);
+                }
             }
             Event::Showed { device, value, .. } => {
                 let field = owner.get(device).and_then(|f| fields.get_mut(f));
@@ -225,6 +283,20 @@ pub fn displays(history: &History, found: &mut Vec<Violation>) {
         };
         field.overdue(now, &mut report);
     }
+    let sign = |(device, field): (&&'a DeviceId, &&str)| {
+        let (device, field) = (*device, fields.get(field)?);
+        let shown = showing.get(device).copied();
+        let highest = field.wants.get(device).and_then(|w| w.keys().next());
+        let sign = Sign {
+            plans: field.plans_on(device),
+            by_plan_or_default: matches!(highest, None | Some(Who::Plan(_))),
+            shown,
+            as_wanted: shown == Some(&field.wanted(device)),
+            dark: dark.contains(device),
+        };
+        Some((device, sign))
+    };
+    owner.iter().filter_map(sign).collect()
 }
 
 impl Want {
@@ -357,6 +429,16 @@ impl<'a> Field<'a> {
                 report("INV-16", format!("{id} did nothing after {alone:?} alone"));
             }
         }
+    }
+
+    /// The plans with a claim on a device.
+    fn plans_on(&self, device: &DeviceId) -> BTreeSet<String> {
+        let wants = self.wants.get(device).into_iter().flat_map(BTreeMap::keys);
+        let plans = wants.filter_map(|who| match who {
+            Who::Plan(id) => Some(id.clone()),
+            _ => None,
+        });
+        plans.collect()
     }
 
     /// What a device should show.

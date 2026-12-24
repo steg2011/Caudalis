@@ -33,7 +33,10 @@ pub enum ConfirmError {
     /// There is no such proposal, or it has been confirmed already.
     #[error("no such proposal")]
     Unknown,
-    /// The road, the plans in force or the signs it uses have changed since.
+    /// It would not change any sign, so there is nothing to put in force.
+    #[error("the proposal uses no signs")]
+    Empty,
+    /// The road, the plans in force or the signs it uses or avoids have changed since.
     #[error("the proposal is out of date")]
     Outdated,
     /// It contradicts itself or another plan, and the operator has not accepted that.
@@ -73,7 +76,7 @@ pub enum Alarm {
         /// The signs.
         devices: BTreeSet<DeviceId>,
     },
-    /// A sign refused its part of a plan (INV-14).
+    /// A sign refused its part of a plan, when it was told or later (INV-14).
     Rejected {
         /// The plan.
         plan: PlanId,
@@ -81,6 +84,15 @@ pub enum Alarm {
         device: DeviceId,
         /// Why.
         reason: String,
+    },
+    /// A sign had confirmed the plan and no longer shows it. It is dark or silent, in the
+    /// hands of somebody at the cabinet, or has dropped the plan. The operator should ask
+    /// for a new proposal (ADR 0007).
+    SignLost {
+        /// The plan.
+        plan: PlanId,
+        /// The sign.
+        device: DeviceId,
     },
     /// A sign the plan was computed around works again. It may show a higher limit than its
     /// neighbours, so the operator should ask for a new proposal.
@@ -102,6 +114,8 @@ struct SentPlan {
     skipped: BTreeSet<DeviceId>,
     sent_at: Uptime,
     commands: Vec<CommandId>,
+    /// Signs that do not do as they confirmed, or that nobody told. The operator knows.
+    astray: BTreeSet<DeviceId>,
     /// The timeout has passed, and the operator was told if need be.
     timed_out: bool,
 }
@@ -118,6 +132,8 @@ pub struct SiteCore {
     last_plan: u64,
     /// Plans sent in this tenure.
     plans: BTreeMap<PlanId, SentPlan>,
+    /// Refusals now on the road that the operator knows of.
+    refusals: BTreeSet<(PlanId, DeviceId)>,
     alarms: Vec<Alarm>,
 }
 
@@ -133,6 +149,7 @@ impl SiteCore {
             last_proposal: 0,
             last_plan: 0,
             plans: BTreeMap::new(),
+            refusals: BTreeSet::new(),
             alarms: Vec::new(),
         }
     }
@@ -202,13 +219,16 @@ impl SiteCore {
     ) -> Result<(PlanId, Vec<Dispatch>), ConfirmError> {
         let epoch = self.commander.authority(now.uptime).ok_or(NotInControl)?;
         let proposal = self.proposals.get(&id).ok_or(ConfirmError::Unknown)?;
-        let active: BTreeSet<_> = self.active_plans(now.uptime).into_keys().collect();
         let usable = |device| self.live.available(now.uptime, device);
-        if proposal.active != active
+        if proposal.active != self.active_plans(now.uptime)
             || proposal.road_version != self.planner.road.version
             || !proposal.devices.keys().all(usable)
+            || proposal.skipped.iter().any(usable)
         {
             return Err(ConfirmError::Outdated);
+        }
+        if proposal.devices.is_empty() {
+            return Err(ConfirmError::Empty);
         }
         if !proposal.conflicts.is_empty() && !accept_conflicts {
             return Err(ConfirmError::Conflicts(proposal.conflicts.clone()));
@@ -241,7 +261,7 @@ impl SiteCore {
         self.commander.authority(now.uptime).ok_or(NotInControl)?;
         let mut devices = self.live.devices_of(plan);
         if let Some(sent) = self.plans.get(plan) {
-            devices.extend(sent.values.keys().cloned());
+            devices.extend(sent.commands.iter().map(|id| id.device.clone()));
         }
         if devices.is_empty() {
             return Err(ClearError::Unknown);
@@ -277,6 +297,7 @@ impl SiteCore {
                 .iter()
                 .map(|d| CommandId::of(&d.command))
                 .collect(),
+            astray: BTreeSet::new(),
             timed_out: false,
         };
         self.plans.insert(plan.clone(), sent);
@@ -290,7 +311,7 @@ impl SiteCore {
 
     fn status(&self, plan: &SentPlan) -> PlanStatus {
         let mut pending = false;
-        let mut missing = BTreeSet::new();
+        let mut missing = plan.astray.clone();
         for (id, status) in self.statuses(plan) {
             match status {
                 Some(CommandStatus::Applied) => {}
@@ -329,8 +350,16 @@ impl SiteCore {
             if !plan.clearing {
                 let values = active.entry(id.clone()).or_default();
                 values.extend(plan.values.clone());
-            } else if self.status(plan) == PlanStatus::Applied {
-                active.remove(id);
+            } else if let Some(values) = active.get_mut(id) {
+                // Only the signs that have confirmed. There may be others.
+                for (command, status) in self.statuses(plan) {
+                    if status == Some(&CommandStatus::Applied) {
+                        values.remove(&command.device);
+                    }
+                }
+                if values.is_empty() {
+                    active.remove(id);
+                }
             }
         }
         active
@@ -354,13 +383,21 @@ impl SiteCore {
 
     /// Takes a reply to a command.
     pub fn on_ack(&mut self, ack: &CommandAck) {
-        if let Some(CommandStatus::Refused(_)) = self.commander.on_ack(ack)
-            && !ack.plan_id.is_empty()
-        {
+        if !matches!(self.commander.on_ack(ack), Some(CommandStatus::Refused(_))) {
+            return;
+        }
+        // The plan is looked up here. An older field processor does not name it.
+        let command = CommandId {
+            device: DeviceId::new(&ack.device_id),
+            epoch: ack.epoch,
+            sequence: ack.sequence,
+        };
+        let mut plans = self.plans.iter();
+        if let Some((plan, _)) = plans.find(|(_, plan)| plan.commands.contains(&command)) {
             let result = ack.result();
             self.alarms.push(Alarm::Rejected {
-                plan: PlanId::new(&ack.plan_id),
-                device: DeviceId::new(&ack.device_id),
+                plan: plan.clone(),
+                device: command.device,
                 reason: format!("{result:?}: {}", ack.detail),
             });
         }
@@ -383,6 +420,8 @@ impl SiteCore {
             }
             self.not_acknowledged(plan, devices);
         }
+        self.watch_refusals(now.uptime);
+        self.watch_signs(now.uptime);
         for (id, plan) in &mut self.plans {
             let returned: Vec<_> = plan
                 .skipped
@@ -399,6 +438,91 @@ impl SiteCore {
             }
         }
         request
+    }
+
+    /// INV-14: tells of every claim that a sign accepted and its controller then refused.
+    fn watch_refusals(&mut self, now: Uptime) {
+        let mut refusals = BTreeSet::new();
+        if self.commander.authority(now).is_some() {
+            for (device, report) in self.live.devices() {
+                let Some(refusal) = report.refusal.as_ref().filter(|r| !r.plan_id.is_empty())
+                else {
+                    continue;
+                };
+                let (plan, device) = (PlanId::new(&refusal.plan_id), device.clone());
+                let refused = (plan.clone(), device.clone());
+                if !self.refusals.contains(&refused) {
+                    let reason = refusal.reason.clone();
+                    warn!(%plan, %device, reason, "a sign cannot show its plan");
+                    self.alarms.push(Alarm::Rejected {
+                        plan,
+                        device,
+                        reason,
+                    });
+                }
+                refusals.insert(refused);
+            }
+        }
+        self.refusals = refusals;
+    }
+
+    /// Compares what the signs confirmed with what they do. A sign may fail, or let go of a
+    /// plan because both sites were out of its reach (INV-16). A plan may turn out to be on a
+    /// sign that was not told to drop it.
+    fn watch_signs(&mut self, now: Uptime) {
+        if self.plans.is_empty() {
+            return;
+        }
+        let claims = self.live.plans();
+        let mut lost = Vec::new();
+        let mut leftover = Vec::new();
+        let mut changed = Vec::new();
+        for (id, plan) in &self.plans {
+            // Reports may still be on their way.
+            let settled = now.since(plan.sent_at) >= STALE_AFTER;
+            let claimed = |device: &DeviceId| {
+                let values = claims.get(id);
+                values.is_some_and(|values| values.contains_key(device))
+            };
+            let mut astray = BTreeSet::new();
+            if plan.clearing {
+                let told = |device: &DeviceId| plan.commands.iter().any(|c| c.device == *device);
+                let holders = claims.get(id).into_iter().flat_map(BTreeMap::keys);
+                let holders = holders.filter(|d| self.live.heard(now, d));
+                astray.extend(holders.filter(|d| settled || !told(d)).cloned());
+                let new = astray.difference(&plan.astray).cloned();
+                leftover.push((id.clone(), new.collect()));
+            } else if plan.timed_out {
+                for (command, status) in self.statuses(plan) {
+                    let device = &command.device;
+                    let refused = self.refusals.contains(&(id.clone(), device.clone()));
+                    let dropped = settled && !claimed(device);
+                    let gone = !self.live.available(now, device) || dropped;
+                    // The others were in the alarm when the plan timed out.
+                    if status == Some(&CommandStatus::Applied) && (gone || refused) {
+                        astray.insert(device.clone());
+                        if gone && !plan.astray.contains(device) {
+                            lost.push((id.clone(), device.clone()));
+                        }
+                    }
+                }
+            }
+            if astray != plan.astray {
+                changed.push((id.clone(), astray));
+            }
+        }
+        for (id, astray) in changed {
+            if let Some(plan) = self.plans.get_mut(&id) {
+                plan.astray = astray;
+            }
+        }
+        for (plan, device) in lost {
+            warn!(%plan, %device, "a sign no longer shows its plan");
+            self.alarms.push(Alarm::SignLost { plan, device });
+        }
+        for (plan, devices) in leftover {
+            self.not_acknowledged(plan, devices);
+        }
     }
 
     fn unconfirmed(&self, plan: &SentPlan) -> BTreeSet<DeviceId> {

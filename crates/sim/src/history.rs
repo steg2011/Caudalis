@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
 use std::fmt;
 
+use caudalis_control::RoadModel;
 use caudalis_core::{Alarm, CommandId, CommandStatus};
 use caudalis_fp_agent::{AgentConfig, AgentEvent};
 use caudalis_proto::field::output_value::Value;
@@ -100,6 +102,15 @@ pub enum Event {
         /// The alarm.
         alarm: Alarm,
     },
+    /// The road that every node knows from now on.
+    Road(RoadModel),
+    /// A sign went dark, or works again.
+    Dark {
+        /// The sign.
+        device: DeviceId,
+        /// True if it is dark.
+        dark: bool,
+    },
     /// A sign controller refused a value.
     Refused {
         /// The sign.
@@ -143,6 +154,8 @@ pub enum Event {
         device: DeviceId,
         /// What it was reported to show.
         value: Option<OutputValue>,
+        /// The plans it was reported to follow.
+        plans: BTreeSet<PlanId>,
     },
     /// What the core believed about a command at the end.
     Settled {
@@ -275,11 +288,15 @@ impl fmt::Display for Event {
             Self::Confirmed { node, plan } => write!(f, "{node} confirmed plan {plan}"),
             Self::Cleared { node, plan } => write!(f, "{node} cleared plan {plan}"),
             Self::Alarm { node, alarm } => write!(f, "{node} alarm: {alarm:?}"),
+            Self::Road(road) => write!(f, "road model {}", road.version),
+            Self::Dark { device, dark: true } => write!(f, "{device} goes dark"),
+            Self::Dark { device, .. } => write!(f, "{device} works again"),
             Self::Refused { device, value } => write!(f, "{device} refuses {}", Shown(value)),
             Self::Known {
                 node,
                 device,
                 value,
+                ..
             } => match value {
                 Some(value) => write!(f, "{node} knows {device} shows {}", Shown(value)),
                 None => write!(f, "{node} knows nothing of {device}"),

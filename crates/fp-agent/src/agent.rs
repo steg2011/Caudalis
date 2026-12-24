@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
-    AckResult, AgentState, Command, CommandAck, DeviceReport, DeviceState, OutputValue,
+    self, AckResult, AgentState, Command, CommandAck, DeviceReport, DeviceState, OutputValue,
     SourceClass, StateReport,
 };
 use caudalis_proto::{
@@ -114,6 +114,8 @@ struct Device {
     slots: Slots,
     /// What the device is known to show.
     shown: Option<OutputValue>,
+    /// What its slots call for but the controller refuses, and why.
+    refused: Option<(OutputValue, String)>,
     faulty: bool,
 }
 
@@ -141,6 +143,8 @@ pub struct Agent<D, S> {
     retry_at: Uptime,
     snapshot_at: Uptime,
     changed: BTreeSet<DeviceId>,
+    /// How many reports this process has made.
+    reports: u64,
 }
 
 impl<D: SignDriver, S: StateStore> Agent<D, S> {
@@ -173,6 +177,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             retry_at: now,
             snapshot_at: now,
             changed: BTreeSet::new(),
+            reports: 0,
         };
         let mut saved_devices = BTreeMap::new();
         for device in saved.devices {
@@ -188,13 +193,22 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             let saved = saved_devices.remove(&id).unwrap_or_default();
             agent.restore(id, saved);
         }
-        if agent.unsaved {
-            agent.save_or_mark();
-        }
+        // Settles a command that was pending, and puts this process's reports after those of
+        // the last one.
+        agent.save_or_mark();
         Ok(agent)
     }
 
-    fn restore(&mut self, id: DeviceId, saved: DeviceState) {
+    fn restore(&mut self, id: DeviceId, mut saved: DeviceState) {
+        if saved.slots.is_none() && saved.applied_epoch.is_some() {
+            // Saved before there were slots, when every command came from an operator.
+            let by_operator = |value| field::Slots {
+                operator: Some(value),
+                ..field::Slots::default()
+            };
+            saved.slots = saved.output.clone().map(by_operator);
+            saved.pending_slots = saved.pending_output.map(by_operator);
+        }
         let applied = match (saved.applied_epoch, saved.applied_sequence) {
             (Some(epoch), Some(sequence)) => Some(Applied { epoch, sequence }),
             _ => None,
@@ -204,11 +218,12 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             rejection: saved.controller_rejection,
             slots: self.usable(&id, saved.slots),
             shown: saved.output,
+            refused: None,
             faulty: false,
         };
         // Finish a command that was saved but perhaps not shown.
         if let Some(pending) = saved.pending_slots {
-            self.unsaved = true;
+            self.unfinished = applied.map(|applied| (id.clone(), applied));
             let pending = self.usable(&id, Some(pending));
             let value = self.wanted(&id, &pending);
             match self.driver.show(&id, &value) {
@@ -226,14 +241,17 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         match self.driver.show(&id, &value) {
             Ok(()) => device.shown = Some(value),
             // Leave it for the retry. The controller holds its own frame meanwhile.
-            Err(rejection) => warn!(device = %id, %rejection, "saved output refused at start"),
+            Err(rejection) => {
+                warn!(device = %id, %rejection, "saved output refused at start");
+                device.refused = Some((value, rejection.to_string()));
+            }
         }
         self.devices.insert(id, device);
     }
 
     /// Reads saved slots, leaving out any value the device cannot show. That happens only
     /// if a device was replaced by one of another kind.
-    fn usable(&self, id: &DeviceId, slots: Option<caudalis_proto::field::Slots>) -> Slots {
+    fn usable(&self, id: &DeviceId, slots: Option<field::Slots>) -> Slots {
         let mut slots = slots.map(Slots::from_proto).unwrap_or_default();
         let kind = self.config.devices.get(id).map(|c| c.kind);
         let suits = |value: &OutputValue| kind.is_some_and(|kind| kind.suits(value));
@@ -323,6 +341,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 before.slots.clone()
             },
             shown: before.shown.clone(),
+            refused: before.refused.clone(),
             faulty: before.faulty,
         };
         self.devices.insert(id.clone(), accepted);
@@ -343,6 +362,9 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             warn!(device = %id, epoch, plan, %rejection, "controller refused the command");
             // The sequence stays used, and the sign keeps what it was showing.
             device.rejection = Some(rejection.to_string());
+            if release {
+                device.refused = Some((value, rejection.to_string()));
+            }
             self.save_or_mark();
             if self.unsaved {
                 // The disk does not know of the refusal, so a restart will ask the controller
@@ -352,6 +374,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             return command.ack(AckResult::ControllerRejected, rejection.to_string());
         }
         device.slots = slots;
+        device.refused = None;
         info!(device = %id, epoch, plan, sequence = applied.sequence, "command applied");
         command.ack(AckResult::Applied, "")
     }
@@ -381,7 +404,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             .get(id)
             .map(|d| self.wanted(id, &d.slots))
             .unwrap_or_default();
-        self.show_if_new(id, &value)?;
+        self.drive(id, &value)?;
         Ok(())
     }
 
@@ -478,8 +501,22 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             output: device.shown.clone(),
             slots: Some(device.slots.to_proto()),
             faulty: device.faulty,
+            refusal: device
+                .refused
+                .as_ref()
+                .map(|(value, reason)| field::Refusal {
+                    value: Some(value.clone()),
+                    reason: reason.clone(),
+                    plan_id: device
+                        .slots
+                        .deciding_plan()
+                        .map(|id| id.as_str().to_owned())
+                        .unwrap_or_default(),
+                }),
         });
+        self.reports += 1;
         Some(StateReport {
+            serial: self.reports,
             field_processor_id: self.config.id.as_str().to_owned(),
             revision: self.revision,
             snapshot,
@@ -524,14 +561,24 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             .map(|(id, d)| (id.clone(), self.wanted(id, &d.slots)))
             .collect();
         for (id, value) in wanted {
-            match self.show_if_new(&id, &value) {
-                Ok(true) => {
-                    self.changed.insert(id);
-                }
-                Ok(false) => {}
-                Err(rejection) => warn!(device = %id, %rejection, "controller refuses still"),
+            if let Err(rejection) = self.drive(&id, &value) {
+                warn!(device = %id, %rejection, "controller refuses still");
             }
         }
+    }
+
+    /// Has a device show what its slots call for. A change is reported, and so is a refusal.
+    fn drive(&mut self, id: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection> {
+        let result = self.show_if_new(id, value);
+        let refused = result.as_ref().err();
+        let refused = refused.map(|rejection| (value.clone(), rejection.to_string()));
+        if let Some(device) = self.devices.get_mut(id)
+            && (device.refused != refused || matches!(result, Ok(true)))
+        {
+            device.refused = refused;
+            self.changed.insert(id.clone());
+        }
+        result.map(drop)
     }
 
     /// Has the device show a value, unless it does already. Returns whether it changed.
@@ -569,6 +616,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             output: device.shown.clone(),
             controller_rejection: device.rejection.clone(),
             slots: Some(device.slots.to_proto()),
+            pending_output: None,
             pending_slots: pending
                 .filter(|(p, _)| *p == id)
                 .map(|(_, slots)| slots.to_proto()),
