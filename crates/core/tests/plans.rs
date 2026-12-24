@@ -1,185 +1,18 @@
 //! Response plans in the core: INV-14, INV-18, INV-19, INV-21 and INV-32.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+mod common;
 
-use caudalis_control::{Conflict, Incident, IncidentKind, PlanState, Proposal, RoadModel, fixture};
+use std::collections::BTreeSet;
+
+use caudalis_control::{Conflict, fixture};
 use caudalis_core::{
-    Alarm, ClearError, CommandStatus, Commander, ConfirmError, DEFAULT_VALIDITY, Dispatch,
-    PlanStatus, ProposalId, SiteConfig, SiteCore,
+    Alarm, ClearError, CommandStatus, ConfirmError, DEFAULT_VALIDITY, Dispatch, PlanStatus,
 };
-use caudalis_lease::{LeaseConfig, LeaseManager, MemoryStore, Scope, StoreReply};
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{
-    AckResult, CommandAction, DeviceReport, PlanClaim, PlanValue, Refusal, Slots, StateReport,
-};
-use caudalis_proto::{DeviceId, Now, PlanId, Timestamp, Uptime};
-
-const PLAN_TIMEOUT: u64 = 3_000;
-
-fn up(millis: u64) -> Uptime {
-    Uptime::from_millis(millis)
-}
-
-fn at(millis: u64) -> Now {
-    Now {
-        wall: Timestamp::from_millis(1_000_000 + millis),
-        uptime: up(millis),
-    }
-}
-
-fn road_devices(road: &RoadModel) -> BTreeSet<DeviceId> {
-    road.corridors[fixture::CORRIDOR]
-        .gantries
-        .iter()
-        .flat_map(|g| g.speed.iter().chain(g.lanes.values()).chain(&g.message))
-        .cloned()
-        .collect()
-}
-
-/// Every device of the fixture road, on one obedient field processor.
-struct Road {
-    revision: u64,
-    claims: BTreeMap<DeviceId, BTreeMap<String, PlanValue>>,
-    faulty: BTreeSet<DeviceId>,
-    refusals: BTreeMap<DeviceId, Refusal>,
-}
-
-impl Road {
-    fn new() -> Self {
-        let devices = road_devices(&fixture::road());
-        Self {
-            revision: 0,
-            claims: devices.into_iter().map(|d| (d, BTreeMap::new())).collect(),
-            faulty: BTreeSet::new(),
-            refusals: BTreeMap::new(),
-        }
-    }
-
-    fn apply(&mut self, dispatch: &Dispatch) {
-        let command = &dispatch.command;
-        let claims = self.claims.get_mut(command.device_id.as_str()).unwrap();
-        let plan: PlanClaim = command.plan.clone().unwrap();
-        self.revision += 1;
-        if command.action() == CommandAction::Release {
-            claims.remove(&plan.plan_id);
-        } else {
-            let value = PlanValue {
-                claim: Some(plan.clone()),
-                value: command.value.clone(),
-            };
-            claims.insert(plan.plan_id, value);
-        }
-    }
-
-    fn report(&self) -> StateReport {
-        let devices = self.claims.iter().map(|(device, claims)| DeviceReport {
-            device_id: device.as_str().into(),
-            output: None,
-            slots: Some(Slots {
-                plans: claims.values().cloned().collect(),
-                ..Slots::default()
-            }),
-            faulty: self.faulty.contains(device),
-            refusal: self.refusals.get(device).cloned(),
-        });
-        StateReport {
-            field_processor_id: "fp1".into(),
-            revision: self.revision,
-            serial: 0,
-            snapshot: true,
-            devices: devices.collect(),
-        }
-    }
-}
-
-struct Bench {
-    now: u64,
-    store: MemoryStore,
-    core: SiteCore,
-    road: Road,
-}
-
-impl Bench {
-    /// A node in control that has heard from every device.
-    fn new() -> Self {
-        let mut bench = Self {
-            now: 0,
-            store: MemoryStore::default(),
-            core: core("a1", 100),
-            road: Road::new(),
-        };
-        bench.wait(5);
-        bench.core.on_report(up(bench.now), &bench.road.report());
-        bench
-    }
-
-    /// Lets time pass with a tick every millisecond.
-    fn wait(&mut self, millis: u64) {
-        for _ in 0..millis {
-            self.now += 1;
-            self.tick();
-        }
-    }
-
-    fn tick(&mut self) {
-        let now = at(self.now);
-        if let Some(request) = self.core.on_tick(now) {
-            let outcome = self.store.apply(now.uptime, &request.scope, &request.op);
-            let id = request.id;
-            self.core
-                .on_store_reply(now.uptime, &StoreReply { id, outcome });
-        }
-    }
-
-    fn propose(&mut self, incident: Incident) -> (ProposalId, Proposal) {
-        let (id, proposal) = self.core.propose(at(self.now), incident).unwrap();
-        (id, proposal.clone())
-    }
-
-    fn confirm(&mut self, id: ProposalId) -> Result<(PlanId, Vec<Dispatch>), ConfirmError> {
-        self.core.confirm(at(self.now), id, false)
-    }
-
-    /// The signs do as they are told, answer, and report.
-    fn obey(&mut self, dispatches: &[Dispatch]) {
-        for dispatch in dispatches {
-            self.road.apply(dispatch);
-            let ack = dispatch.command.ack(AckResult::Applied, "");
-            self.core.on_ack(&ack);
-        }
-        self.report();
-    }
-
-    fn report(&mut self) {
-        self.core.on_report(up(self.now), &self.road.report());
-    }
-}
-
-fn core(node: &str, boot: u64) -> SiteCore {
-    let config = LeaseConfig::new(Scope("all".into()), node.into(), "a".into(), 3);
-    let lease = LeaseManager::new(config, boot, up(0));
-    let commander = Commander::new(lease, vec!["a1".into(), "b1".into()], DEFAULT_VALIDITY);
-    let planner = PlanState {
-        road: fixture::road(),
-        ..PlanState::default()
-    };
-    let config = SiteConfig {
-        plan_timeout: Duration::from_millis(PLAN_TIMEOUT),
-    };
-    SiteCore::new(config, commander, planner)
-}
-
-fn incident(id: &str, position_m: u32, lane: u8) -> Incident {
-    Incident {
-        id: id.into(),
-        kind: IncidentKind::Accident,
-        corridor: fixture::CORRIDOR.into(),
-        position_m,
-        blocked_lanes: [lane].into(),
-    }
-}
+use caudalis_proto::field::{AckResult, CommandAction, Refusal};
+use caudalis_proto::{DeviceId, PlanId};
+use common::{Bench, Disk, PLAN_TIMEOUT, at, core, incident, up};
 
 fn speed_on(dispatches: &[Dispatch], device: &str) -> Option<Value> {
     let command = dispatches.iter().find(|d| d.command.device_id == device);
@@ -345,7 +178,7 @@ fn inv_21_another_node_learns_the_plans_from_reports_and_can_clear_them() {
     bench.obey(&sent);
 
     // The node dies. Another starts with nothing but the lease store.
-    bench.core = core("a2", 200);
+    bench.core = core("a2", 200, Disk::default());
     bench.now += 10_000;
     bench.wait(5);
     assert!(bench.core.active_plans(up(bench.now)).is_empty());
@@ -375,11 +208,11 @@ fn an_alarm_when_a_sign_comes_back_that_the_plan_was_computed_around() {
     assert_eq!(proposal.skipped, ["s7".into()].into());
     let (plan, sent) = bench.confirm(id).unwrap();
     bench.obey(&sent);
-    bench.wait(10);
+    bench.wait(200);
     assert_eq!(bench.core.take_alarms(), []);
     bench.road.faulty.clear();
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     let device = "s7".into();
     let alarm = Alarm::SkippedSignReturned { plan, device };
     assert_eq!(bench.core.take_alarms(), [alarm]);
@@ -417,7 +250,7 @@ fn inv_02_19_losing_control_ends_the_wait_for_answers() {
 /// A new node has taken over from the one that confirmed the plan. It has heard from every
 /// device that `heard` accepts.
 fn take_over(bench: &mut Bench, heard: impl Fn(&str) -> bool) {
-    bench.core = core("a2", 200);
+    bench.core = core("a2", 200, Disk::default());
     bench.now += 10_000;
     bench.wait(5);
     let mut report = bench.road.report();
@@ -449,13 +282,13 @@ fn inv_13_14_an_alarm_when_a_sign_stops_following_its_plan() {
     let (plan, _) = in_force(&mut bench);
     bench.road.faulty.insert("s8".into());
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     assert_eq!(bench.core.take_alarms(), [lost(&plan)]);
     assert_eq!(bench.core.plan_status(&plan), partial);
     // It works again, and still has the claim.
     bench.road.faulty.clear();
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     assert_eq!(bench.core.plan_status(&plan), Some(PlanStatus::Applied));
     assert_eq!(bench.core.take_alarms(), []);
 
@@ -476,7 +309,7 @@ fn inv_13_14_an_alarm_when_a_sign_stops_following_its_plan() {
     bench.wait(8_000);
     bench.road.claims.get_mut("s8").unwrap().clear();
     bench.report();
-    bench.wait(1_100);
+    bench.wait(1_300);
     assert_eq!(bench.core.take_alarms(), [lost(&plan)]);
     assert_eq!(bench.core.plan_status(&plan), partial);
 }
@@ -492,7 +325,7 @@ fn inv_14_a_refusal_that_comes_later_is_reported_against_the_plan() {
     };
     bench.road.refusals.insert("s8".into(), refusal.clone());
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     let alarm = Alarm::Rejected {
         plan: plan.clone(),
         device: "s8".into(),
@@ -504,11 +337,11 @@ fn inv_14_a_refusal_that_comes_later_is_reported_against_the_plan() {
     // It is accepted after all, and refused once more.
     bench.road.refusals.clear();
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     assert_eq!(bench.core.plan_status(&plan), Some(PlanStatus::Applied));
     bench.road.refusals.insert("s8".into(), refusal);
     bench.report();
-    bench.wait(10);
+    bench.wait(200);
     assert_eq!(bench.core.take_alarms(), [alarm]);
 }
 
@@ -571,7 +404,7 @@ fn inv_19_21_a_plan_cleared_only_in_part_stays_in_force_and_raises_an_alarm() {
     let releases = bench.core.clear(at(bench.now), &plan).unwrap();
     assert_eq!(releases.len(), sent.len() - 1);
     bench.obey(&releases);
-    bench.wait(10);
+    bench.wait(200);
     let devices: BTreeSet<DeviceId> = ["s8".into()].into();
     let alarm = Alarm::NotAcknowledged {
         plan: plan.clone(),
@@ -589,7 +422,7 @@ fn inv_19_21_a_plan_cleared_only_in_part_stays_in_force_and_raises_an_alarm() {
     let releases = bench.core.clear(at(bench.now), &plan).unwrap();
     assert_eq!(releases.len(), sent.len());
     bench.obey(&releases);
-    bench.wait(10);
+    bench.wait(200);
     assert!(bench.core.active_plans(up(bench.now)).is_empty());
     assert_eq!(bench.core.plan_status(&plan), Some(PlanStatus::Applied));
 }
@@ -642,4 +475,24 @@ fn inv_21_a_late_report_does_not_undo_a_newer_one() {
     report.revision += 1;
     bench.core.on_report(up(bench.now), &report);
     assert!(bench.core.live().available(up(bench.now), &"s8".into()));
+}
+
+/// The node that confirmed the plan is gone. The next one knows it from the event log.
+#[test]
+fn inv_14_a_sign_that_stops_following_a_plan_of_an_earlier_tenure() {
+    let mut bench = Bench::new();
+    let (plan, _) = in_force(&mut bench);
+    let disk = bench.disk.clone();
+    bench.replace("a2", disk);
+    bench.wait_and_report(15);
+    assert_eq!(bench.core.take_alarms(), []);
+    let lost = |sign: &str| Alarm::SignLost {
+        plan: plan.clone(),
+        device: sign.into(),
+    };
+    bench.road.faulty.insert("s8".into());
+    bench.wait_and_report(1);
+    bench.road.claims.get_mut("s7").unwrap().clear();
+    bench.wait_and_report(6);
+    assert_eq!(bench.core.take_alarms(), [lost("s8"), lost("s7")]);
 }

@@ -9,11 +9,13 @@
 //! previous release (ADR 0011).
 
 mod check;
+mod event;
 mod ids;
 mod time;
 
 pub use bytes::Bytes;
 pub use check::{CommandHeader, Instruction, MissingField};
+pub use event::{BadEvent, EventId};
 pub use ids::{CorridorId, DeviceId, FieldProcessorId, IncidentId, NodeId, PlanId, SiteId};
 pub use prost::{DecodeError, Message};
 pub use time::{Now, Timestamp, Uptime};
@@ -23,3 +25,15 @@ pub use time::{Now, Timestamp, Uptime};
 pub mod field {
     include!(concat!(env!("OUT_DIR"), "/caudalis.field.v1.rs"));
 }
+
+/// The operator event log, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod log {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.log.v1.rs"));
+}
+
+/// Encoded descriptors of the present schema.
+pub const SCHEMA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/current.bin"));
+
+/// Encoded descriptors of the previous release's schema (`frozen/README.md`).
+pub const FROZEN_SCHEMA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/frozen.bin"));

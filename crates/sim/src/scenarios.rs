@@ -7,7 +7,7 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::{DeviceId, Timestamp};
 
 use crate::{
-    Endpoint, Event, History, LinkProfile, NodeClock, Report, Rng, Violation, WITNESS, World,
+    Endpoint, Event, History, LinkProfile, Mix, NodeClock, Report, Rng, Violation, WITNESS, World,
     WorldConfig, check,
 };
 
@@ -34,11 +34,14 @@ pub struct Scenario {
     limit: Duration,
 }
 
+/// INV-28: the longest interruption when control is moved on purpose.
+const PLANNED: Duration = Duration::from_secs(1);
+
 /// INV-26: the longest interruption that any single failure may cause.
 const SINGLE_FAILURE: Duration = Duration::from_secs(5);
 
 /// Every scenario of the suite.
-pub const SCENARIOS: [Scenario; 9] = [
+pub const SCENARIOS: [Scenario; 11] = [
     Scenario {
         name: "active-node-loss",
         fault: |world, active| world.crash_node(active),
@@ -104,6 +107,25 @@ pub const SCENARIOS: [Scenario; 9] = [
         holder: Holder::OtherSiteTakesOver,
         limit: SINGLE_FAILURE,
     },
+    Scenario {
+        name: "planned-handover",
+        fault: |world, active| hand_over(world, &other_site(active)),
+        holder: Holder::OtherSiteTakesOver,
+        limit: PLANNED,
+    },
+    // The other site has just lost its links to the active one, which cannot know yet. It
+    // lacks the last events, so control must not go there.
+    Scenario {
+        name: "handover-called-off",
+        fault: |world, active| {
+            let others = other_site(active);
+            world.set_cut(&site_of(active), &others, true);
+            world.operator_command(&"speed1".into(), Value::SpeedKmh(70).into());
+            hand_over(world, &others);
+        },
+        holder: Holder::Stays,
+        limit: PLANNED,
+    },
 ];
 
 /// Runs a scenario. The seed varies the clocks, the latencies, the moment of the fault, the
@@ -111,13 +133,16 @@ pub const SCENARIOS: [Scenario; 9] = [
 ///
 /// An operator tries to command one sign every 50 ms throughout. Interruption is the longest
 /// time between two of those commands taking effect on the road.
-pub fn run_scenario(scenario: &Scenario, seed: u64) -> Report {
+///
+/// With a `mix`, some machines are on another release.
+pub fn run_scenario(scenario: &Scenario, seed: u64, mix: Option<Mix>) -> Report {
     let mut rng = Rng::new(seed);
     let field_links = LinkProfile {
         max_ms: 40,
         ..LinkProfile::steady(5)
     };
     let mut config = WorldConfig::small(field_links);
+    config.mix = mix;
     let members = ["a1", "a2", "b1", "b2", WITNESS];
     config.etcd_leader = members[(seed % 5) as usize].into();
     let mut world = World::new(config, rng.bits());
@@ -271,6 +296,14 @@ fn peer(node: &Endpoint) -> Endpoint {
         .into_iter()
         .find(|n| n != node)
         .unwrap_or_else(|| node.clone())
+}
+
+/// An operator hands control to a site. If that is refused the scenario fails, because
+/// nobody else takes over.
+fn hand_over(world: &mut World, site: &[Endpoint]) {
+    if let Some(node) = site.first() {
+        let _ = world.hand_over(&node.as_str()[..1]);
+    }
 }
 
 fn crash_site(world: &mut World, site: &[Endpoint]) {

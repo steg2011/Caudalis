@@ -7,6 +7,7 @@ use caudalis_proto::{DeviceId, Timestamp};
 
 use crate::displays::displays;
 use crate::outcome::outcome;
+use crate::replication::replication;
 use crate::{Endpoint, Entry, Event, History};
 
 /// A history broke a rule.
@@ -36,7 +37,8 @@ pub fn check(history: &History) -> Vec<Violation> {
     decisions(history, &mut found);
     plans(history, &mut found);
     let signs = displays(history, &mut found);
-    outcome(history, &signs, &mut found);
+    let log = replication(history, &mut found);
+    outcome(history, &signs, log.as_ref(), &mut found);
     knowledge(history, &mut found);
     beliefs(history, &mut found);
     found
@@ -79,6 +81,10 @@ fn authority(history: &History, found: &mut Vec<Violation>) {
                     }
                 }
                 fences.insert(node, (*epoch, *until));
+            }
+            // It gave the lease up, or was told that it is gone.
+            Event::TenureEnded { node } => {
+                fences.remove(node);
             }
             Event::Issued { node, command } => {
                 let id = CommandId::of(command);
@@ -132,6 +138,9 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
             });
         };
         if *in_doubt {
+            // It was saved before it was refused, and its epoch with it.
+            let seen = highest_seen.entry(field).or_default();
+            *seen = id.epoch.max(*seen);
             last_used.insert(id.device.clone(), ((id.epoch, id.sequence), *result));
         }
         // These are refused before they count as seen.

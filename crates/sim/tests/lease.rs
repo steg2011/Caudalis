@@ -34,7 +34,7 @@ fn epochs(history: &History) -> Vec<u64> {
 fn inv_26_27_every_scenario_ends_as_it_should() {
     for scenario in &SCENARIOS {
         for seed in 0..10 {
-            let report = run_scenario(scenario, seed);
+            let report = run_scenario(scenario, seed, None);
             assert_eq!(
                 report.violations,
                 [],

@@ -1,0 +1,149 @@
+syntax = "proto3";
+
+// The operator event log, and the messages that core nodes send each other to keep it equal
+// everywhere (ADR 0008).
+//
+// Fields are only ever added. Never renumber or reuse one (ADR 0011).
+package caudalis.log.v1;
+
+import "caudalis/field/v1/field.proto";
+
+// Names an event. Only the holder of an epoch writes under it.
+message EventId {
+  uint64 epoch = 1;
+  // Counts from 1 in each epoch, without gaps.
+  uint64 index = 2;
+}
+
+// An event as it is stored and passed on.
+message LogRecord {
+  EventId id = 1;
+  // An encoded Event. Passed on byte for byte, also by a node that cannot read it.
+  bytes event = 2;
+}
+
+// Something an operator did, or that followed from it. It carries the whole new state of
+// one entity. For each entity the event with the highest name decides, except that a
+// deletion is final and a recovered plan gives way to any other.
+message Event {
+  // Names the entity. Never used again after a deletion.
+  string entity_id = 1;
+  // The part of the road it is about. Projections are compared per corridor.
+  string corridor = 2;
+  // The node that wrote it, and when by its clock. For people. Nothing depends on them.
+  string node = 3;
+  uint64 at_ms = 4;
+  // Absent if the writer knows a kind of entity that this release does not.
+  oneof change {
+    Deletion deletion = 5;
+    Incident incident = 6;
+    Plan plan = 7;
+    Override override = 8;
+  }
+}
+
+// The entity is gone for good. Its last event stays in the log as a tombstone.
+message Deletion {
+  // Why, for people.
+  string reason = 1;
+}
+
+enum IncidentKind {
+  INCIDENT_KIND_UNSPECIFIED = 0;
+  INCIDENT_KIND_ACCIDENT = 1;
+  INCIDENT_KIND_BREAKDOWN = 2;
+  INCIDENT_KIND_ROADWORKS = 3;
+  INCIDENT_KIND_QUEUE = 4;
+}
+
+// Something on the road that may call for a plan.
+message Incident {
+  string incident_id = 1;
+  IncidentKind kind = 2;
+  uint32 position_m = 3;
+  repeated uint32 blocked_lanes = 4;
+}
+
+// A plan that an operator confirmed.
+message Plan {
+  string plan_id = 1;
+  // Empty if the event was made up from what the road showed.
+  string incident_id = 2;
+  uint64 road_version = 3;
+  // The claims exactly as confirmed (INV-18).
+  repeated PlanSign signs = 4;
+  // Signs that could not be used when it was computed.
+  repeated string skipped = 5;
+  // Made up by a new holder from the claims on the road, because it had no event for the
+  // plan. An event that an operator caused beats it, whatever their names.
+  bool recovered = 6;
+}
+
+// One sign's part in a plan.
+message PlanSign {
+  string device_id = 1;
+  caudalis.field.v1.PlanValue claim = 2;
+}
+
+// An operator's own setting of one device.
+message Override {
+  string device_id = 1;
+  caudalis.field.v1.OutputValue value = 2;
+}
+
+// What one core node sends another.
+message PeerMessage {
+  string node_id = 1;
+  oneof body {
+    Status status = 2;
+    Records records = 3;
+    Hashes hashes = 4;
+    CorridorRequest corridor_request = 5;
+    Corridor corridor = 6;
+  }
+}
+
+// How far a node's log goes.
+message Status {
+  // The last event of each epoch.
+  repeated EventId last = 1;
+  // It has caught up since it last started.
+  bool ready = 2;
+  // If not zero, a question: answer with a status that repeats this number.
+  uint64 question = 3;
+  // The question this answers. Zero if none.
+  uint64 answer = 4;
+}
+
+// Events that the receiver lacks, in order within each epoch.
+message Records {
+  repeated LogRecord records = 1;
+}
+
+// Hashes of the active node's projection.
+message Hashes {
+  // How far its log went when they were made.
+  repeated EventId last = 1;
+  repeated CorridorHash corridors = 2;
+  // Events it has set aside. A node that set aside others cannot compare.
+  repeated EventId set_aside = 3;
+}
+
+message CorridorHash {
+  string corridor = 1;
+  fixed64 hash = 2;
+}
+
+// Asks the active node for one corridor of its projection.
+message CorridorRequest {
+  string corridor = 1;
+}
+
+// One corridor of the active node's projection, rebuilt from its log.
+message Corridor {
+  string corridor = 1;
+  // How far its log went.
+  repeated EventId last = 2;
+  // The event that decides each entity.
+  repeated LogRecord records = 3;
+}

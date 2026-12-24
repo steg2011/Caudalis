@@ -32,6 +32,8 @@ struct Want {
 pub struct Sign<'a> {
     /// The plans with a claim on it.
     pub plans: BTreeSet<String>,
+    /// What an operator set it to.
+    pub operator: Option<OutputValue>,
     /// Nothing outranks the plans, so they decide, or the default does.
     pub by_plan_or_default: bool,
     /// What it shows.
@@ -289,6 +291,11 @@ pub fn displays<'a>(
         let highest = field.wants.get(device).and_then(|w| w.keys().next());
         let sign = Sign {
             plans: field.plans_on(device),
+            operator: field
+                .wants
+                .get(device)
+                .and_then(|wants| wants.get(&Who::Operator))
+                .map(|want| want.value.clone()),
             by_plan_or_default: matches!(highest, None | Some(Who::Plan(_))),
             shown,
             as_wanted: shown == Some(&field.wanted(device)),

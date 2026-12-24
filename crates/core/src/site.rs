@@ -1,16 +1,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use caudalis_control::{Conflict, Incident, PlanEvent, PlanState, PlanValues, Proposal, step};
+use caudalis_control::{
+    Conflict, Incident, PlanEvent, PlanState, PlanValues, Proposal, RoadModel, step,
+};
 use caudalis_lease::{StoreReply, StoreRequest};
 use caudalis_proto::field::{CommandAck, OutputValue, PlanClaim, StateReport};
-use caudalis_proto::{DeviceId, Now, PlanId, Uptime};
-use tracing::{info, warn};
-
-use crate::{
-    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, LiveState, NotInControl, Order,
-    STALE_AFTER,
+use caudalis_proto::log::event::Change;
+use caudalis_proto::log::{Deletion, Event, Override, PeerMessage, Plan};
+use caudalis_proto::{
+    CorridorId, DeviceId, EventId, IncidentId, NodeId, Now, PlanId, SiteId, Uptime,
 };
+use tracing::{error, info, warn};
+
+use crate::journal::{corridor_of, incident_event, plan_event, sign};
+use crate::projection::{incident_entity, override_entity, plan_entity};
+use crate::{
+    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, LiveState, LogStore, NotInControl,
+    Order, Projection, Replica, STALE_AFTER,
+};
+
+/// PROVISIONAL. The default of `plan_timeout` is an open question in `docs/architecture.md`,
+/// listed in `docs/review-queue.md`.
+pub const PROVISIONAL_PLAN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Settings of the core.
 #[derive(Clone, Copy, Debug)]
@@ -18,11 +30,47 @@ pub struct SiteConfig {
     /// How long the signs of a plan have to acknowledge before the operator is told
     /// (INV-19).
     pub plan_timeout: Duration,
+    /// How often the active node compares the event log with the road.
+    pub reconcile_every: Duration,
+    /// How long a handover may take to begin before it is called off (INV-28).
+    pub handover_timeout: Duration,
+}
+
+impl Default for SiteConfig {
+    fn default() -> Self {
+        Self {
+            plan_timeout: PROVISIONAL_PLAN_TIMEOUT,
+            reconcile_every: Duration::from_secs(5),
+            handover_timeout: Duration::from_millis(500),
+        }
+    }
 }
 
 /// Names one proposal on one node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProposalId(u64);
+
+/// Nothing was proposed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProposeError {
+    /// This node is still catching up with the others (INV-24).
+    #[error("this node is not ready")]
+    NotReady,
+    /// The incident was closed, and its ID cannot be used again (INV-22).
+    #[error("the incident is closed")]
+    Closed,
+}
+
+/// Control stays where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HandoverError {
+    /// This node may not command, so it has nothing to hand over.
+    #[error(transparent)]
+    NotInControl(#[from] NotInControl),
+    /// No node at that site can take over now.
+    #[error("no node at that site is ready")]
+    NotReady,
+}
 
 /// A proposal was not confirmed. Nothing was sent.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -39,19 +87,22 @@ pub enum ConfirmError {
     /// The road, the plans in force or the signs it uses or avoids have changed since.
     #[error("the proposal is out of date")]
     Outdated,
+    /// The incident has been closed, perhaps at another node.
+    #[error("the incident is closed")]
+    Closed,
     /// It contradicts itself or another plan, and the operator has not accepted that.
     #[error("the proposal has conflicts that were not accepted")]
     Conflicts(Vec<Conflict>),
 }
 
-/// A plan was not cleared. Nothing was sent.
+/// A plan was not cleared, or an incident not closed. Nothing was sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ClearError {
     /// This node may not command.
     #[error(transparent)]
     NotInControl(#[from] NotInControl),
-    /// No device is known to have a claim of this plan.
-    #[error("no such plan")]
+    /// There is none.
+    #[error("no such plan or incident")]
     Unknown,
 }
 
@@ -69,7 +120,8 @@ pub enum PlanStatus {
 /// Something an operator must be told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Alarm {
-    /// These signs have not confirmed the plan in time (INV-19).
+    /// These signs have not confirmed the plan, or its removal, in time (INV-19). After a
+    /// takeover: they do not show what the event log says they should.
     NotAcknowledged {
         /// The plan.
         plan: PlanId,
@@ -102,6 +154,32 @@ pub enum Alarm {
         /// The sign.
         device: DeviceId,
     },
+    /// An event could not be processed and was set aside (INV-25).
+    EventSetAside {
+        /// The event.
+        event: EventId,
+        /// Why.
+        reason: String,
+    },
+    /// Two nodes made different pictures from the same events (INV-23). It is repaired, but
+    /// it should not have happened.
+    Drift {
+        /// Where they differed.
+        corridor: CorridorId,
+    },
+    /// This node cannot save events. If it stops, those that no other node has are lost.
+    LogDiskFailed,
+    /// A device did not hold what the event log said an operator had set. The log now says
+    /// what the device holds.
+    OverrideDiffers {
+        /// The device.
+        device: DeviceId,
+    },
+    /// Control could not be handed over. It has stayed here, unless the lease was lost.
+    HandoverFailed {
+        /// The site it should have gone to.
+        to: SiteId,
+    },
 }
 
 /// What this node last sent for one plan.
@@ -110,8 +188,6 @@ struct SentPlan {
     /// True once the operator has cleared it. The commands are then releases.
     clearing: bool,
     values: PlanValues,
-    /// Signs it was computed around that have not come back.
-    skipped: BTreeSet<DeviceId>,
     sent_at: Uptime,
     commands: Vec<CommandId>,
     /// Signs that do not do as they confirmed, or that nobody told. The operator knows.
@@ -120,36 +196,77 @@ struct SentPlan {
     timed_out: bool,
 }
 
+/// How long a report may take to arrive. One that comes this long after a command has expired
+/// shows whether the command was carried out.
+const REPORT_DELAY: Duration = Duration::from_secs(1);
+
+/// How often to compare what the signs report with the plans.
+const WATCH_EVERY: Duration = Duration::from_millis(200);
+
+/// What a node has done since it took control.
+#[derive(Clone, Debug)]
+struct Tenure {
+    /// From then on, reports show everything that earlier holders sent.
+    settled_at: Uptime,
+    /// When to compare the event log with the road next.
+    reconcile_at: Uptime,
+    /// Signs that were missing from a plan the first time have been reported.
+    checked: bool,
+    /// Signs that do not follow a plan of an earlier tenure. The operator knows.
+    astray: BTreeSet<(PlanId, DeviceId)>,
+    /// Signs that came back into use, or still hold a cleared plan, already reported.
+    told: BTreeSet<(PlanId, DeviceId)>,
+    /// When an operator last commanded each device.
+    overridden: BTreeMap<DeviceId, Uptime>,
+    /// Where control is about to go, and since when.
+    handover: Option<(SiteId, Uptime)>,
+}
+
 /// One node's core: what it may command, what it knows, and what it proposes.
 #[derive(Clone, Debug)]
-pub struct SiteCore {
+pub struct SiteCore<S> {
     config: SiteConfig,
     commander: Commander,
     live: LiveState,
+    replica: Replica<S>,
     planner: PlanState,
     proposals: BTreeMap<ProposalId, Proposal>,
     last_proposal: u64,
     last_plan: u64,
     /// Plans sent in this tenure.
     plans: BTreeMap<PlanId, SentPlan>,
+    tenure: Option<Tenure>,
+    /// Desks of tenures that have ended.
+    ended: Vec<CommandDesk>,
     /// Refusals now on the road that the operator knows of.
     refusals: BTreeSet<(PlanId, DeviceId)>,
+    /// When to compare the plans with the signs next.
+    watch_at: Uptime,
     alarms: Vec<Alarm>,
 }
 
-impl SiteCore {
-    /// Starts knowing the road and nothing else.
-    pub fn new(config: SiteConfig, commander: Commander, planner: PlanState) -> Self {
+impl<S: LogStore> SiteCore<S> {
+    /// Starts knowing the road, what is in its copy of the event log, and nothing else.
+    pub fn new(
+        config: SiteConfig,
+        commander: Commander,
+        replica: Replica<S>,
+        planner: PlanState,
+    ) -> Self {
         Self {
             config,
             commander,
             live: LiveState::default(),
+            replica,
             planner,
             proposals: BTreeMap::new(),
             last_proposal: 0,
             last_plan: 0,
             plans: BTreeMap::new(),
+            tenure: None,
+            ended: Vec::new(),
             refusals: BTreeSet::new(),
+            watch_at: Uptime::default(),
             alarms: Vec::new(),
         }
     }
@@ -164,6 +281,91 @@ impl SiteCore {
         &self.live
     }
 
+    /// This node's copy of the event log.
+    pub fn replica(&self) -> &Replica<S> {
+        &self.replica
+    }
+
+    /// The same, for tests that damage it.
+    pub fn replica_mut(&mut self) -> &mut Replica<S> {
+        &mut self.replica
+    }
+
+    /// The incidents, plans and overrides that exist.
+    pub fn projection(&self) -> &Projection {
+        self.replica.projection()
+    }
+
+    /// Takes a message from another core node.
+    pub fn on_peer(&mut self, now: Uptime, message: &PeerMessage) {
+        let active = self.commander.authority(now).is_some();
+        self.replica.on_message(now, message, active);
+    }
+
+    /// Takes the messages for other core nodes.
+    pub fn take_messages(&mut self) -> Vec<(NodeId, PeerMessage)> {
+        self.replica.take_messages()
+    }
+
+    /// The epoch to act under, unless control is about to go elsewhere.
+    fn authority(&self, now: Uptime) -> Result<u64, NotInControl> {
+        let leaving = self.tenure.as_ref().is_none_or(|t| t.handover.is_some());
+        let epoch = self.commander.authority(now).ok_or(NotInControl)?;
+        if leaving {
+            Err(NotInControl)
+        } else {
+            Ok(epoch)
+        }
+    }
+
+    /// Writes an event under the present epoch.
+    fn write(&mut self, now: Now, epoch: u64, corridor: &str, entity: String, change: Change) {
+        let event = Event {
+            entity_id: entity,
+            corridor: corridor.to_owned(),
+            node: self.replica.node().as_str().to_owned(),
+            at_ms: now.wall.as_millis(),
+            change: Some(change),
+        };
+        if let Err(error) = self.replica.write(epoch, &event) {
+            // The command itself has gone out. The road will be compared with the log.
+            error!(%error, epoch, entity = event.entity_id, "event not written");
+        }
+    }
+
+    fn delete(&mut self, now: Now, epoch: u64, corridor: &str, entity: String, reason: &str) {
+        let reason = reason.to_owned();
+        let deletion = Change::Deletion(Deletion { reason });
+        self.write(now, epoch, corridor, entity, deletion);
+    }
+
+    fn corridor_of(&self, device: &DeviceId) -> String {
+        let corridor = corridor_of(&self.planner.road, device);
+        corridor.map(|c| c.as_str().to_owned()).unwrap_or_default()
+    }
+
+    /// Records what the operator slot of a device holds now, in place of what was there.
+    fn write_override(
+        &mut self,
+        now: Now,
+        epoch: u64,
+        device: &DeviceId,
+        value: Option<OutputValue>,
+    ) {
+        let corridor = self.corridor_of(device);
+        let mut old = self.projection().overrides();
+        let old = old.remove(device).unwrap_or_default().into_iter();
+        for entity in old.map(|(id, _)| id.to_owned()).collect::<Vec<_>>() {
+            self.delete(now, epoch, &corridor, entity, "replaced or released");
+        }
+        if value.is_some() {
+            let entity = override_entity(device, self.replica.next_event(epoch));
+            let device_id = device.as_str().to_owned();
+            let set = Override { device_id, value };
+            self.write(now, epoch, &corridor, entity, Change::Override(set));
+        }
+    }
+
     /// Takes a report from a field processor.
     pub fn on_report(&mut self, now: Uptime, report: &StateReport) {
         self.live.on_report(now, report);
@@ -176,21 +378,30 @@ impl SiteCore {
         device: &DeviceId,
         value: Option<OutputValue>,
     ) -> Result<Dispatch, NotInControl> {
-        self.commander.issue(now, device, Order::operator(value))
+        let epoch = self.authority(now.uptime)?;
+        let order = Order::operator(value.clone());
+        let dispatch = self.commander.issue(now, device, order)?;
+        if let Some(tenure) = &mut self.tenure {
+            tenure.overridden.insert(device.clone(), now.uptime);
+        }
+        self.write_override(now, epoch, device, value);
+        Ok(dispatch)
     }
 
-    /// Passes on a control algorithm's command. No value empties the algorithm slot.
+    /// Passes on a control algorithm's command. No value empties the algorithm slot. This
+    /// is no operator event, so it is not logged.
     pub fn algorithm_command(
         &mut self,
         now: Now,
         device: &DeviceId,
         value: Option<OutputValue>,
     ) -> Result<Dispatch, NotInControl> {
+        self.authority(now.uptime)?;
         self.commander.issue(now, device, Order::algorithm(value))
     }
 
     /// Replaces the road model. Plans already confirmed are not touched (INV-18).
-    pub fn load_road(&mut self, road: caudalis_control::RoadModel) {
+    pub fn load_road(&mut self, road: RoadModel) {
         self.plan_event(PlanEvent::Road(road));
     }
 
@@ -198,15 +409,61 @@ impl SiteCore {
     ///
     /// Nothing is sent. Only [`SiteCore::confirm`] does that, and only an operator may call
     /// it (INV-32). An earlier proposal for the same incident is withdrawn.
-    pub fn propose(&mut self, now: Now, incident: Incident) -> Option<(ProposalId, &Proposal)> {
+    ///
+    /// The active node also records the incident.
+    pub fn propose(
+        &mut self,
+        now: Now,
+        incident: Incident,
+    ) -> Result<(ProposalId, &Proposal), ProposeError> {
+        let authority = self.authority(now.uptime);
+        if authority.is_err() && !self.replica.ready() {
+            return Err(ProposeError::NotReady);
+        }
+        if self.is_closed(&incident.id) {
+            return Err(ProposeError::Closed);
+        }
+        if let Ok(epoch) = authority {
+            self.write_incident(now, epoch, &incident);
+        }
         self.proposals
             .retain(|_, old| old.incident.id != incident.id);
         self.plan_event(PlanEvent::Active(self.active_plans(now.uptime)));
         self.plan_event(PlanEvent::Unavailable(self.unavailable(now.uptime)));
-        let proposal = self.plan_event(PlanEvent::Incident(incident)).pop()?;
+        let mut proposals = self.plan_event(PlanEvent::Incident(incident));
+        // An incident always gives one proposal, if only an empty one.
+        let proposal = proposals.pop().ok_or(ProposeError::Closed)?;
         self.last_proposal += 1;
         let id = ProposalId(self.last_proposal);
-        Some((id, self.proposals.entry(id).or_insert(proposal)))
+        Ok((id, self.proposals.entry(id).or_insert(proposal)))
+    }
+
+    fn is_closed(&self, incident: &IncidentId) -> bool {
+        self.projection().is_deleted(&incident_entity(incident))
+    }
+
+    /// Records an incident, unless the log has it just so.
+    fn write_incident(&mut self, now: Now, epoch: u64, incident: &Incident) {
+        let event = incident_event(incident);
+        if self.projection().incident(&incident.id) != Some(&event) {
+            let entity = incident_entity(&incident.id);
+            let corridor = incident.corridor.as_str();
+            self.write(now, epoch, corridor, entity, Change::Incident(event));
+        }
+    }
+
+    /// Closes an incident for good. Plans made for it stay until they are cleared.
+    pub fn close_incident(&mut self, now: Now, id: &IncidentId) -> Result<(), ClearError> {
+        let epoch = self.authority(now.uptime)?;
+        if self.projection().incident(id).is_none() {
+            return Err(ClearError::Unknown);
+        }
+        self.proposals.retain(|_, old| old.incident.id != *id);
+        let entity = incident_entity(id);
+        let corridor = self.projection().corridor_of(&entity).unwrap_or_default();
+        let corridor = corridor.to_owned();
+        self.delete(now, epoch, &corridor, entity, "closed");
+        Ok(())
     }
 
     /// Puts a proposal in force: gives it a plan ID and returns all of its commands, to be
@@ -217,8 +474,11 @@ impl SiteCore {
         id: ProposalId,
         accept_conflicts: bool,
     ) -> Result<(PlanId, Vec<Dispatch>), ConfirmError> {
-        let epoch = self.commander.authority(now.uptime).ok_or(NotInControl)?;
+        let epoch = self.authority(now.uptime)?;
         let proposal = self.proposals.get(&id).ok_or(ConfirmError::Unknown)?;
+        if self.is_closed(&proposal.incident.id) {
+            return Err(ConfirmError::Closed);
+        }
         let usable = |device| self.live.available(now.uptime, device);
         if proposal.active != self.active_plans(now.uptime)
             || proposal.road_version != self.planner.road.version
@@ -241,40 +501,60 @@ impl SiteCore {
         info!(%plan, epoch, incident = %proposal.incident.id, road_version = proposal.road_version, "plan confirmed");
         let mut values = PlanValues::new();
         let mut orders = Vec::new();
-        for (device, proposed) in proposal.devices {
+        let mut signs = Vec::new();
+        for (device, proposed) in &proposal.devices {
             let claim = PlanClaim {
                 plan_id: plan.as_str().to_owned(),
                 priority: proposal.priority,
                 distance_m: proposed.distance_m,
             };
-            values.insert(device.clone(), proposed.value.clone());
-            orders.push((device, Order::plan(claim, Some(proposed.value))));
+            let value = proposed.value.clone();
+            values.insert(device.clone(), value.clone());
+            signs.push(sign(device, claim.clone(), value.clone()));
+            orders.push((device.clone(), Order::plan(claim, Some(value))));
         }
-        let skipped = proposal.skipped;
-        let dispatches = self.send_plan(now, &plan, false, values, skipped, orders)?;
+        let dispatches = self.send_plan(now, &plan, false, values, orders)?;
+        // A standby may have made the proposal, and could not record the incident then.
+        self.write_incident(now, epoch, &proposal.incident);
+        let change = Change::Plan(plan_event(&plan, &proposal, signs));
+        let corridor = proposal.incident.corridor.as_str();
+        self.write(now, epoch, corridor, plan_entity(&plan), change);
         Ok((plan, dispatches))
     }
 
     /// Takes a plan off the road. Works for a plan that another node confirmed too, from
-    /// the claims the field processors report.
+    /// the event log and the claims the field processors report.
     pub fn clear(&mut self, now: Now, plan: &PlanId) -> Result<Vec<Dispatch>, ClearError> {
-        self.commander.authority(now.uptime).ok_or(NotInControl)?;
+        let epoch = self.authority(now.uptime)?;
+        let entity = plan_entity(plan);
         let mut devices = self.live.devices_of(plan);
+        let known = self.projection().plans().get(plan).copied().cloned();
+        let signs = known.iter().flat_map(|plan| &plan.signs);
+        devices.extend(signs.map(|sign| DeviceId::new(&sign.device_id)));
         if let Some(sent) = self.plans.get(plan) {
             devices.extend(sent.commands.iter().map(|id| id.device.clone()));
         }
-        if devices.is_empty() {
+        if devices.is_empty() && known.is_none() {
             return Err(ClearError::Unknown);
         }
-        info!(%plan, "plan cleared");
+        info!(%plan, epoch, "plan cleared");
+        if !self.projection().is_deleted(&entity) {
+            let corridor = match self.projection().corridor_of(&entity) {
+                Some(corridor) => corridor.to_owned(),
+                None => devices
+                    .first()
+                    .map(|d| self.corridor_of(d))
+                    .unwrap_or_default(),
+            };
+            self.delete(now, epoch, &corridor, entity, "cleared");
+        }
         let claim = PlanClaim {
             plan_id: plan.as_str().to_owned(),
             ..PlanClaim::default()
         };
         let orders = devices.into_iter();
         let orders = orders.map(|device| (device, Order::plan(claim.clone(), None)));
-        let (values, skipped) = Default::default();
-        Ok(self.send_plan(now, plan, true, values, skipped, orders.collect())?)
+        Ok(self.send_plan(now, plan, true, PlanValues::new(), orders.collect())?)
     }
 
     fn send_plan(
@@ -283,7 +563,6 @@ impl SiteCore {
         plan: &PlanId,
         clearing: bool,
         values: PlanValues,
-        skipped: BTreeSet<DeviceId>,
         orders: Vec<(DeviceId, Order)>,
     ) -> Result<Vec<Dispatch>, NotInControl> {
         let issue = |(device, order)| self.commander.issue(now, &device, order);
@@ -291,7 +570,6 @@ impl SiteCore {
         let sent = SentPlan {
             clearing,
             values,
-            skipped,
             sent_at: now.uptime,
             commands: dispatches
                 .iter()
@@ -403,9 +681,50 @@ impl SiteCore {
         }
     }
 
+    /// Hands control over to a site (INV-28).
+    ///
+    /// This node stops commanding at once. It releases the lease as soon as a node there
+    /// has the whole event log. If that takes too long it carries on and raises an alarm.
+    pub fn hand_over(&mut self, now: Uptime, to: &SiteId) -> Result<(), HandoverError> {
+        self.authority(now)?;
+        if !self.replica.can_take_over(now, to, false) {
+            return Err(HandoverError::NotReady);
+        }
+        info!(%to, "handing over");
+        if let Some(tenure) = &mut self.tenure {
+            tenure.handover = Some((to.clone(), now));
+        }
+        Ok(())
+    }
+
+    fn continue_handover(&mut self, now: Uptime) {
+        let tenure = self.tenure.as_mut();
+        let Some((to, since)) = tenure.and_then(|t| t.handover.clone()) else {
+            return;
+        };
+        if self.replica.can_take_over(now, &to, true) {
+            let unconfirmed = self.all_unconfirmed();
+            if let Some(desk) = self.commander.release(now, to) {
+                if let Some(tenure) = &mut self.tenure {
+                    tenure.handover = None;
+                }
+                self.end_tenure(desk, unconfirmed);
+            }
+        } else if now.since(since) >= self.config.handover_timeout {
+            warn!(%to, "handover called off");
+            if let Some(tenure) = &mut self.tenure {
+                tenure.handover = None;
+            }
+            self.alarms.push(Alarm::HandoverFailed { to });
+        }
+    }
+
     /// Does what is due. Returns the next request for the lease store.
     pub fn on_tick(&mut self, now: Now) -> Option<StoreRequest> {
-        let request = self.commander.on_tick(now);
+        let authority = self.commander.authority(now.uptime);
+        self.replica.on_tick(now.uptime, authority.is_some());
+        self.continue_handover(now.uptime);
+        let request = self.commander.on_tick(now, self.replica.ready());
         let due = |plan: &SentPlan| {
             !plan.timed_out && now.uptime.since(plan.sent_at) >= self.config.plan_timeout
         };
@@ -420,24 +739,195 @@ impl SiteCore {
             }
             self.not_acknowledged(plan, devices);
         }
-        self.watch_refusals(now.uptime);
-        self.watch_signs(now.uptime);
-        for (id, plan) in &mut self.plans {
-            let returned: Vec<_> = plan
-                .skipped
-                .iter()
-                .filter(|device| self.live.available(now.uptime, device))
-                .cloned()
-                .collect();
-            for device in returned {
-                plan.skipped.remove(&device);
-                warn!(plan = %id, %device, "a skipped sign works again");
-                let plan = id.clone();
+        if now.uptime >= self.watch_at {
+            self.watch_at = now.uptime + WATCH_EVERY;
+            self.watch_refusals(now.uptime);
+            self.watch_signs(now.uptime);
+        }
+        if let Ok(epoch) = self.authority(now.uptime) {
+            self.find_returned_signs(now.uptime);
+            let due = |tenure: &Tenure| now.uptime >= tenure.reconcile_at;
+            if self.tenure.as_ref().is_some_and(due) {
+                self.reconcile(now, epoch);
+            }
+        }
+        request
+    }
+
+    fn find_returned_signs(&mut self, now: Uptime) {
+        let mut returned = Vec::new();
+        for (id, plan) in self.replica.projection().plans() {
+            let skipped = plan.skipped.iter().map(DeviceId::new);
+            let back = skipped.filter(|device| self.live.available(now, device));
+            returned.extend(back.map(|device| (id.clone(), device)));
+        }
+        for (plan, device) in returned {
+            if self.tell_once(&plan, &device) {
+                warn!(%plan, %device, "a skipped sign works again");
                 self.alarms
                     .push(Alarm::SkippedSignReturned { plan, device });
             }
         }
-        request
+    }
+
+    /// Returns true the first time in this tenure.
+    fn tell_once(&mut self, plan: &PlanId, device: &DeviceId) -> bool {
+        let tenure = self.tenure.as_mut();
+        tenure.is_some_and(|t| t.told.insert((plan.clone(), device.clone())))
+    }
+
+    /// Makes the event log agree with the road, which is right (ADR 0005, ADR 0008), and
+    /// tells the operator where plans did not arrive.
+    fn reconcile(&mut self, now: Now, epoch: u64) {
+        let Some(tenure) = &mut self.tenure else {
+            return;
+        };
+        tenure.reconcile_at = now.uptime + self.config.reconcile_every;
+        let first = !std::mem::replace(&mut tenure.checked, true);
+        self.reconcile_plans(now, epoch, first);
+        self.reconcile_overrides(now, epoch);
+    }
+
+    fn reconcile_plans(&mut self, now: Now, epoch: u64, first: bool) {
+        // Commands and reports may still be on their way.
+        let recent = |plan: &PlanId| {
+            let sent = self.plans.get(plan);
+            sent.is_some_and(|sent| now.uptime.since(sent.sent_at) < STALE_AFTER)
+        };
+        let mut claims: BTreeMap<PlanId, BTreeMap<DeviceId, _>> = BTreeMap::new();
+        for (device, report) in self.live.devices() {
+            for plan in report.slots.iter().flat_map(|slots| &slots.plans) {
+                if let Some(claim) = &plan.claim {
+                    let id = PlanId::new(&claim.plan_id);
+                    let signs = claims.entry(id).or_default();
+                    signs.insert(device.clone(), plan.clone());
+                }
+            }
+        }
+        let settled_at = self.settled_at();
+        let known = self.projection().plans();
+        let mut gone = Vec::new();
+        let mut incomplete = Vec::new();
+        for (id, plan) in known.iter().filter(|(id, _)| !recent(id)) {
+            let signs = plan.signs.iter().map(|s| DeviceId::new(&s.device_id));
+            let signs: BTreeSet<_> = signs.collect();
+            let holders = claims.get(id);
+            let sent_at = self
+                .plans
+                .get(id)
+                .map(|sent| self.carried_out(sent.sent_at));
+            let since = sent_at.unwrap_or(settled_at);
+            let heard = |d| self.live.heard_since(now.uptime, d, since);
+            if holders.is_none() && signs.iter().all(heard) {
+                gone.push((id.clone(), signs));
+            } else {
+                let holds = |device: &DeviceId| holders.is_some_and(|h| h.contains_key(device));
+                let lacking = signs.into_iter().filter(|device| !holds(device));
+                incomplete.push((id.clone(), lacking.collect::<BTreeSet<_>>()));
+            }
+        }
+        let mut lost = Vec::new();
+        let mut leftover = Vec::new();
+        for (id, signs) in claims.iter().filter(|(id, _)| !recent(id)) {
+            let heard = signs.keys().filter(|d| self.live.heard(now.uptime, d));
+            if self.plans.contains_key(id) {
+                // Watched all the time.
+            } else if self.projection().is_deleted(&plan_entity(id)) {
+                leftover.extend(heard.map(|device| (id.clone(), device.clone())));
+            } else if !known.contains_key(id) && heard.count() > 0 {
+                let sign = |(device, claim): (&DeviceId, &_)| {
+                    let (device_id, claim) =
+                        (device.as_str().to_owned(), Some(Clone::clone(claim)));
+                    caudalis_proto::log::PlanSign { device_id, claim }
+                };
+                let plan = Plan {
+                    plan_id: id.as_str().to_owned(),
+                    signs: signs.iter().map(sign).collect(),
+                    recovered: true,
+                    ..Plan::default()
+                };
+                lost.push((id.clone(), plan));
+            }
+        }
+        for (plan, mut signs) in gone {
+            info!(%plan, epoch, "no sign holds this plan any more");
+            // The operator knows of some, and of all that were told in this tenure.
+            if let Some(tenure) = &self.tenure {
+                signs.retain(|d| !tenure.astray.contains(&(plan.clone(), d.clone())));
+            }
+            if !self.plans.contains_key(&plan) {
+                self.not_acknowledged(plan.clone(), signs);
+            }
+            let entity = plan_entity(&plan);
+            let corridor = self.projection().corridor_of(&entity).unwrap_or_default();
+            let corridor = corridor.to_owned();
+            self.delete(now, epoch, &corridor, entity, "no sign holds it");
+        }
+        for (id, plan) in lost {
+            warn!(plan = %id, epoch, "a plan on the road was not in the event log");
+            let first = plan.signs.first().map(|s| DeviceId::new(&s.device_id));
+            let corridor = first.map(|d| self.corridor_of(&d)).unwrap_or_default();
+            let change = Change::Plan(plan);
+            self.write(now, epoch, &corridor, plan_entity(&id), change);
+        }
+        if first {
+            for (plan, devices) in incomplete {
+                let astray = devices.iter().map(|device| (plan.clone(), device.clone()));
+                if let Some(tenure) = &mut self.tenure {
+                    tenure.astray.extend(astray);
+                }
+                self.not_acknowledged(plan, devices);
+            }
+        }
+        let mut signs: BTreeMap<PlanId, BTreeSet<DeviceId>> = BTreeMap::new();
+        for (plan, device) in leftover {
+            if self.tell_once(&plan, &device) {
+                signs.entry(plan).or_default().insert(device);
+            }
+        }
+        for (plan, devices) in signs {
+            self.not_acknowledged(plan, devices);
+        }
+    }
+
+    fn reconcile_overrides(&mut self, now: Now, epoch: u64) {
+        let known = self.projection().overrides();
+        let mut wrong = Vec::new();
+        for (device, report) in self.live.devices() {
+            let tenure = self.tenure.as_ref();
+            let sent_at = tenure.and_then(|t| t.overridden.get(device));
+            let recent = sent_at.is_some_and(|at| now.uptime.since(*at) < STALE_AFTER);
+            let since = sent_at.map_or(self.settled_at(), |at| self.carried_out(*at));
+            if recent || !self.live.heard_since(now.uptime, device, since) {
+                continue;
+            }
+            let shown = report.slots.as_ref().and_then(|s| s.operator.clone());
+            let logged = known.get(device).map(Vec::as_slice).unwrap_or_default();
+            let agrees = match (&shown, logged) {
+                (None, []) => true,
+                (Some(shown), [(_, only)]) => only.value.as_ref() == Some(shown),
+                _ => false,
+            };
+            if !agrees {
+                wrong.push((device.clone(), shown));
+            }
+        }
+        for (device, value) in wrong {
+            warn!(%device, epoch, "override in the event log set to what the device holds");
+            self.write_override(now, epoch, &device, value);
+            self.alarms.push(Alarm::OverrideDiffers { device });
+        }
+    }
+
+    /// When reports show whether a command sent at this moment was carried out.
+    fn carried_out(&self, sent_at: Uptime) -> Uptime {
+        sent_at + self.commander.validity() + REPORT_DELAY
+    }
+
+    /// The same for everything that earlier holders sent.
+    fn settled_at(&self) -> Uptime {
+        let tenure = self.tenure.as_ref();
+        tenure.map(|tenure| tenure.settled_at).unwrap_or_default()
     }
 
     /// INV-14: tells of every claim that a sign accepted and its controller then refused.
@@ -470,11 +960,8 @@ impl SiteCore {
     /// plan because both sites were out of its reach (INV-16). A plan may turn out to be on a
     /// sign that was not told to drop it.
     fn watch_signs(&mut self, now: Uptime) {
-        if self.plans.is_empty() {
-            return;
-        }
         let claims = self.live.plans();
-        let mut lost = Vec::new();
+        let mut lost = self.watch_earlier_plans(now, &claims);
         let mut leftover = Vec::new();
         let mut changed = Vec::new();
         for (id, plan) in &self.plans {
@@ -525,6 +1012,34 @@ impl SiteCore {
         }
     }
 
+    /// Does the same for the plans of earlier tenures, once they have been compared with the
+    /// road. Returns the signs that no longer follow them.
+    fn watch_earlier_plans(
+        &mut self,
+        now: Uptime,
+        claims: &BTreeMap<PlanId, PlanValues>,
+    ) -> Vec<(PlanId, DeviceId)> {
+        let Some(tenure) = self.tenure.as_mut().filter(|tenure| tenure.checked) else {
+            return Vec::new();
+        };
+        let mut astray = BTreeSet::new();
+        for (id, plan) in self.replica.projection().plans() {
+            if self.plans.contains_key(&id) {
+                continue;
+            }
+            for sign in &plan.signs {
+                let device = DeviceId::new(&sign.device_id);
+                let claimed = claims.get(&id).is_some_and(|v| v.contains_key(&device));
+                if !claimed || !self.live.available(now, &device) {
+                    astray.insert((id.clone(), device));
+                }
+            }
+        }
+        let lost = astray.difference(&tenure.astray).cloned().collect();
+        tenure.astray = astray;
+        lost
+    }
+
     fn unconfirmed(&self, plan: &SentPlan) -> BTreeSet<DeviceId> {
         self.statuses(plan)
             .filter(|(_, status)| *status != Some(&CommandStatus::Applied))
@@ -539,28 +1054,57 @@ impl SiteCore {
         }
     }
 
-    /// Takes a reply from the lease store.
-    ///
-    /// Returns the desk of a tenure that has ended, with what was known of its commands. An
-    /// operator is told at once about a plan that was still unconfirmed, because no later
+    /// Takes a reply from the lease store. See [`take_ended`](Self::take_ended).
+    pub fn on_store_reply(&mut self, now: Uptime, reply: &StoreReply) {
+        let unconfirmed = self.all_unconfirmed();
+        let epoch = self.commander.desk().map(CommandDesk::epoch);
+        if let Some(desk) = self.commander.on_store_reply(now, reply) {
+            self.end_tenure(desk, unconfirmed);
+        }
+        if self.commander.desk().map(CommandDesk::epoch) != epoch && self.commander.desk().is_some()
+        {
+            self.tenure = Some(Tenure {
+                settled_at: now + self.commander.validity() + REPORT_DELAY,
+                // By then the commands of the last holder have run out and every field
+                // processor has reported.
+                reconcile_at: now + STALE_AFTER,
+                checked: false,
+                astray: BTreeSet::new(),
+                told: BTreeSet::new(),
+                overridden: BTreeMap::new(),
+                handover: None,
+            });
+        }
+    }
+
+    fn all_unconfirmed(&self) -> Vec<(PlanId, BTreeSet<DeviceId>)> {
+        let open = self.plans.iter().filter(|(_, plan)| !plan.timed_out);
+        open.map(|(id, plan)| (id.clone(), self.unconfirmed(plan)))
+            .collect()
+    }
+
+    /// An operator is told at once about a plan that was still unconfirmed, because no later
     /// reply can be matched to it.
-    pub fn on_store_reply(&mut self, now: Uptime, reply: &StoreReply) -> Option<CommandDesk> {
-        let unconfirmed: Vec<_> = self
-            .plans
-            .iter()
-            .filter(|(_, plan)| !plan.timed_out)
-            .map(|(id, plan)| (id.clone(), self.unconfirmed(plan)))
-            .collect();
-        let ended = self.commander.on_store_reply(now, reply)?;
+    fn end_tenure(&mut self, desk: CommandDesk, unconfirmed: Vec<(PlanId, BTreeSet<DeviceId>)>) {
+        if let Some((to, _)) = self.tenure.take().and_then(|tenure| tenure.handover) {
+            warn!(%to, "lease lost before it was handed over");
+            self.alarms.push(Alarm::HandoverFailed { to });
+        }
         self.plans.clear();
         for (plan, devices) in unconfirmed {
             self.not_acknowledged(plan, devices);
         }
-        Some(ended)
+        self.ended.push(desk);
+    }
+
+    /// Takes the desks of tenures that have ended, with what was known of their commands.
+    pub fn take_ended(&mut self) -> Vec<CommandDesk> {
+        std::mem::take(&mut self.ended)
     }
 
     /// Takes the alarms raised since the last call.
     pub fn take_alarms(&mut self) -> Vec<Alarm> {
+        self.alarms.extend(self.replica.take_alarms());
         std::mem::take(&mut self.alarms)
     }
 }

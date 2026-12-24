@@ -13,6 +13,7 @@ pub const STALE_AFTER: Duration = Duration::from_secs(12);
 struct Live {
     /// Revision and serial number of the report.
     version: (u64, u64),
+    boot: u64,
     heard_at: Uptime,
     report: DeviceReport,
 }
@@ -32,14 +33,17 @@ impl LiveState {
         let version = (report.revision, report.serial);
         for device in &report.devices {
             let id = DeviceId::new(&device.device_id);
-            // A device that has been silent this long may have a new field processor, which
-            // counts from the beginning again.
             let old = self.devices.get(&id).is_some_and(|live| {
-                version < live.version && now.since(live.heard_at) < STALE_AFTER
+                // After a long silence, another start may be of a new field processor, which
+                // counts from the beginning again.
+                let same = report.boot != 0 && report.boot == live.boot;
+                let believed = same || now.since(live.heard_at) < STALE_AFTER;
+                version < live.version && believed
             });
             if !old {
                 let live = Live {
                     version,
+                    boot: report.boot,
                     heard_at: now,
                     report: device.clone(),
                 };
@@ -57,6 +61,12 @@ impl LiveState {
     pub fn heard(&self, now: Uptime, device: &DeviceId) -> bool {
         let live = self.devices.get(device);
         live.is_some_and(|live| now.since(live.heard_at) < STALE_AFTER)
+    }
+
+    /// Has this device been reported on lately, and later than the given moment?
+    pub fn heard_since(&self, now: Uptime, device: &DeviceId, moment: Uptime) -> bool {
+        let live = self.devices.get(device);
+        self.heard(now, device) && live.is_some_and(|live| live.heard_at >= moment)
     }
 
     /// Every device ever reported on.
@@ -136,6 +146,22 @@ mod tests {
         assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(80)));
         // The same late report was news about another device.
         assert_eq!(shows(&live, "s2"), Some(Value::SpeedKmh(70)));
+    }
+
+    /// Found by seed 3285: a delayed report took a plan off a sign that still showed it.
+    #[test]
+    fn inv_21_a_very_late_report_is_still_late() {
+        let mut live = LiveState::default();
+        let from = |boot, revision, kmh| StateReport {
+            boot,
+            ..report(revision, vec![device("s1", kmh)])
+        };
+        live.on_report(at(0), &from(7, 5, 80));
+        live.on_report(at(60_000), &from(7, 3, 60));
+        assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(80)));
+        assert!(!live.heard(at(60_000), &"s1".into()));
+        live.on_report(at(60_001), &from(8, 1, 100));
+        assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(100)));
     }
 
     #[test]

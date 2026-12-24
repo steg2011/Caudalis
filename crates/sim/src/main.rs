@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use caudalis_sim::{Report, SCENARIOS, run_scenario, run_seed};
+use caudalis_sim::{Mix, Report, SCENARIOS, run_scenario, run_seed_with};
 
 const USAGE: &str = "usage: caudalis-sim run [SEEDS]
        caudalis-sim replay SEED [SCENARIO]";
@@ -34,27 +34,41 @@ fn usage() -> ExitCode {
 /// The name of the random workload, beside the names of the scenarios.
 const RANDOM: &str = "random";
 
+/// Added to a name to have some machines on another release. The seed decides which.
+const MIXED: &str = "-mixed";
+
 fn run_one(name: &str, seed: u64) -> Option<Report> {
+    let mix = Mix::ALL[(seed % Mix::ALL.len() as u64) as usize];
+    let (name, mix) = match name.strip_suffix(MIXED) {
+        Some(name) => (name, Some(mix)),
+        None => (name, None),
+    };
     if name == RANDOM {
-        return Some(run_seed(seed));
+        return Some(run_seed_with(seed, mix));
     }
     let scenario = SCENARIOS.iter().find(|s| s.name == name)?;
-    Some(run_scenario(scenario, seed))
+    Some(run_scenario(scenario, seed, mix))
 }
 
-/// Runs the random workload over many seeds, and every scenario over a tenth as many. Uses
+/// Runs the random workload over many seeds, and every scenario over a tenth as many. Runs a
+/// fifth of the random seeds, and a fiftieth of each scenario's, again on mixed releases. Uses
 /// one thread per core. Each run is single-threaded, so the result does not depend on how
 /// they are shared out.
 fn run(seeds: u64) -> ExitCode {
-    let mut jobs: Vec<(&str, u64)> = Vec::new();
+    let mut jobs: Vec<(String, u64)> = Vec::new();
+    let mut add = |name: &str, seeds| {
+        jobs.extend((0..seeds).map(|seed| (name.to_owned(), seed)));
+    };
     for scenario in &SCENARIOS {
-        jobs.extend((0..seeds.div_ceil(10)).map(|seed| (scenario.name, seed)));
+        add(scenario.name, seeds.div_ceil(10));
+        add(&format!("{}{MIXED}", scenario.name), seeds.div_ceil(50));
     }
-    jobs.extend((0..seeds).map(|seed| (RANDOM, seed)));
+    add(RANDOM, seeds);
+    add(&format!("{RANDOM}{MIXED}"), seeds.div_ceil(5));
 
     let next = AtomicUsize::new(0);
     let failures = Mutex::new(Vec::new());
-    let worst = Mutex::new(BTreeMap::<&str, Duration>::new());
+    let worst = Mutex::new(BTreeMap::<String, Duration>::new());
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     std::thread::scope(|scope| {
         for _ in 0..threads {
@@ -66,13 +80,13 @@ fn run(seeds: u64) -> ExitCode {
                     if let Some(gap) = report.interruption
                         && let Ok(mut worst) = worst.lock()
                     {
-                        let entry = worst.entry(*name).or_default();
+                        let entry = worst.entry(name.clone()).or_default();
                         *entry = gap.max(*entry);
                     }
                     if let Some(violation) = report.violations.into_iter().next()
                         && let Ok(mut failures) = failures.lock()
                     {
-                        failures.push((*name, *seed, violation));
+                        failures.push((name.clone(), *seed, violation));
                     }
                 }
             });
@@ -81,7 +95,7 @@ fn run(seeds: u64) -> ExitCode {
     let mut failures = failures
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    failures.sort_by_key(|(name, seed, _)| (*name, *seed));
+    failures.sort_by_key(|(name, seed, _)| (name.clone(), *seed));
     for (name, seed, violation) in failures.iter().take(20) {
         println!("{name} seed {seed}: {violation}");
     }

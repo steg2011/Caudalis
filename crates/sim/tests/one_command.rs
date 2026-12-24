@@ -2,13 +2,14 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use caudalis_core::{Alarm, CommandStatus};
 use caudalis_fp_agent::AgentEvent;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, Command, CommandAck, LaneState, SourceClass};
-use caudalis_sim::{Event, History, LinkProfile, World, WorldConfig, check, run_seed};
+use caudalis_sim::{Event, History, LinkProfile, Report, World, WorldConfig, check, run_seed};
 
 /// A world with no faults, in which a node is already in control.
 fn quiet_world() -> World {
@@ -178,6 +179,22 @@ fn the_same_seed_gives_the_same_bytes() {
     );
 }
 
+/// Runs seeds from 0, several at a time.
+fn run_seeds(seeds: u64) -> Vec<Report> {
+    let next = AtomicU64::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let work = || {
+        let mine = std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)));
+        let mine = mine.take_while(|seed| *seed < seeds);
+        mine.map(run_seed).collect::<Vec<_>>()
+    };
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        let reports = workers.into_iter().flat_map(|w| w.join().unwrap());
+        reports.collect()
+    })
+}
+
 /// The fast tier of the random suite. `just sim` runs many more seeds.
 #[test]
 fn random_runs_keep_every_invariant() {
@@ -185,8 +202,8 @@ fn random_runs_keep_every_invariant() {
     let mut unconfirmed = 0;
     let mut crashes = 0;
     let mut seen = BTreeSet::new();
-    for seed in 0..200 {
-        let report = run_seed(seed);
+    for report in run_seeds(200) {
+        let seed = report.seed;
         assert_eq!(report.violations, [], "just sim-replay {seed}");
         let mut behind = BTreeSet::new();
         for entry in &report.history.entries {
@@ -218,6 +235,11 @@ fn random_runs_keep_every_invariant() {
                         seen.insert("merge arrow");
                     }
                 }
+                Event::NodeDown {
+                    killed_by: Some(_), ..
+                } => drop(seen.insert("killed by an event")),
+                Event::HandingOver { .. } => drop(seen.insert("handover")),
+                Event::Ready { ready: false, .. } => drop(seen.insert("catching up")),
                 Event::Confirmed { .. } => drop(seen.insert("confirmed")),
                 Event::Cleared { .. } => drop(seen.insert("cleared")),
                 Event::Refused { .. } => drop(seen.insert("refused")),
@@ -230,6 +252,11 @@ fn random_runs_keep_every_invariant() {
                     Alarm::NotAcknowledged { .. } => "not acknowledged",
                     Alarm::Rejected { .. } => "rejected",
                     Alarm::SignLost { .. } => "sign lost",
+                    Alarm::EventSetAside { .. } => "event set aside",
+                    Alarm::Drift { .. } => "drift",
+                    Alarm::LogDiskFailed => "disk failed",
+                    Alarm::OverrideDiffers { .. } => "override differs",
+                    Alarm::HandoverFailed { .. } => "handover failed",
                     Alarm::SkippedSignReturned { .. } => "returned",
                 })),
                 _ => {}
@@ -252,5 +279,7 @@ fn random_runs_keep_every_invariant() {
     ];
     assert_eq!(results, BTreeSet::from(expected));
     assert!(unconfirmed > 0 && crashes > 0);
-    assert_eq!(seen.len(), 13, "{seen:?}");
+    // One run in a hundred. The scenario `handover-called-off` sees to it.
+    seen.remove("handover failed");
+    assert_eq!(seen.len(), 19, "{seen:?}");
 }

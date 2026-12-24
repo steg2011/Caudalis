@@ -14,7 +14,8 @@ mod slots;
 
 pub use acceptance::{Applied, Refusal, accept};
 pub use agent::{
-    Agent, AgentConfig, AgentEvent, DeviceConfig, DeviceKind, MaintenanceError, StartError,
+    Agent, AgentConfig, AgentEvent, DeviceConfig, DeviceKind, MaintenanceError,
+    PROVISIONAL_ALGORITHM_TIMEOUT, PROVISIONAL_CLAIM_HOLD, StartError,
 };
 pub use ports::{ControllerRejection, SignDriver, StateStore, StoreError};
 pub use slots::{Claim, Slots};

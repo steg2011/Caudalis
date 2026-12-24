@@ -4,9 +4,13 @@ use caudalis_control::{Incident, IncidentKind, fixture};
 use caudalis_fp_agent::DeviceKind;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
+use caudalis_proto::log::event::Change;
+use caudalis_proto::log::{Deletion, Event};
+use caudalis_proto::{IncidentId, Message};
 
 use crate::{
-    Endpoint, History, LinkProfile, NodeClock, Rng, Violation, WITNESS, World, WorldConfig, check,
+    DEADLY, Endpoint, History, LinkProfile, Mix, NodeClock, Rng, Violation, WITNESS, World,
+    WorldConfig, check,
 };
 
 /// The outcome of one random run.
@@ -28,6 +32,11 @@ pub struct Report {
 /// ask for, and what breaks when. Several things may be broken at once. Everything is
 /// repaired well before the end, by which time some node must be in control again.
 pub fn run_seed(seed: u64) -> Report {
+    run_seed_with(seed, None)
+}
+
+/// The same, with some machines on another release.
+pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
     let mut rng = Rng::new(seed);
     let links = LinkProfile {
         min_ms: 1,
@@ -38,6 +47,7 @@ pub fn run_seed(seed: u64) -> Report {
         stall_ms: rng.between(0, 20_000),
     };
     let mut config = WorldConfig::small(links);
+    config.mix = mix;
     // The lease store's own traffic suffers too.
     config.wan = LinkProfile {
         min_ms: 5,
@@ -102,14 +112,21 @@ const SITE_NODES: [&str; 4] = ["a1", "a2", "b1", "b2"];
 fn random_step(world: &mut World) {
     match world.rng.between(0, 99) {
         0..=3 => site_fault(world),
-        4..=11 => {
+        4 => replication_fault(world),
+        5..=11 => {
             let fields = world.field_names();
             if let Some(field) = world.rng.pick(&fields).cloned() {
                 field_fault(world, field);
             }
         }
         12..=24 => random_plan(world),
-        25..=34 => {
+        25..=26 => {
+            let site = if world.rng.chance(500) { "a" } else { "b" };
+            // Refused if the site is not ready.
+            let _ = world.hand_over(site);
+        }
+        27..=29 => close_incident(world),
+        30..=34 => {
             if let Some(node) = world.controller() {
                 let plans = world.active_plans(&node);
                 if let Some(plan) = world.rng.pick(&plans).cloned() {
@@ -156,7 +173,7 @@ fn random_plan(world: &mut World) {
         IncidentKind::Queue,
     ];
     let incident = Incident {
-        id: format!("i{}", world.rng.between(0, 5)).as_str().into(),
+        id: format!("i{}", world.rng.between(0, 30)).as_str().into(),
         kind: world
             .rng
             .pick(&kinds)
@@ -169,13 +186,59 @@ fn random_plan(world: &mut World) {
     let Some(node) = world.controller() else {
         return;
     };
-    if let Some((id, _)) = world.propose(&node, incident) {
+    // It may be closed already.
+    if let Ok((id, _)) = world.propose(&node, incident) {
         let wait = Duration::from_millis(world.rng.between(0, 3_000));
         world.after(wait, move |world| {
             // Out of date by now, perhaps.
             let _ = world.confirm(&node, id, true);
         });
     }
+}
+
+/// An operator at any node closes any incident that the node knows.
+fn close_incident(world: &mut World) {
+    let node = Endpoint::new(world.rng.pick(&SITE_NODES).copied().unwrap_or_default());
+    let Some(core) = world.core(&node) else {
+        return;
+    };
+    let live = core.projection().entities().0;
+    let incidents = live.iter().filter_map(|e| e.strip_prefix("incident/"));
+    let incidents: Vec<IncidentId> = incidents.map(IncidentId::new).collect();
+    if let Some(incident) = world.rng.pick(&incidents).cloned() {
+        // Refused unless the node is in control.
+        let _ = world.close_incident(&node, &incident);
+    }
+}
+
+/// Something goes wrong with a copy of the event log.
+fn replication_fault(world: &mut World) {
+    let node = Endpoint::new(world.rng.pick(&SITE_NODES).copied().unwrap_or_default());
+    match world.rng.between(0, 5) {
+        // Not an event at all, one without an entity, or one that kills whoever reads it.
+        0 => world.inject(&node, vec![0xff; 9]),
+        1 => world.inject(&node, Vec::new()),
+        2 => world.inject(&node, deadly_event()),
+        _ => {
+            let duration = Duration::from_millis(world.rng.between(100, 10_000));
+            world.set_log_disk_full(&node, true);
+            world.after(duration, move |world| world.set_log_disk_full(&node, false));
+        }
+    }
+}
+
+/// The entity that a deadly event deletes.
+pub(crate) const DEADLY_ENTITY: &str = "incident/deadly";
+
+/// A well-formed event that kills the process that reads it.
+pub fn deadly_event() -> Vec<u8> {
+    let reason = String::from_utf8_lossy(DEADLY).into_owned();
+    let event = Event {
+        entity_id: DEADLY_ENTITY.into(),
+        change: Some(Change::Deletion(Deletion { reason })),
+        ..Event::default()
+    };
+    event.encode_to_vec()
 }
 
 /// Breaks one field processor for up to five seconds.
@@ -195,7 +258,7 @@ fn field_fault(world: &mut World, field: Endpoint) {
         1 => world.crash_field_on_next_command(&field, duration),
         2 => {
             world.set_disk_full(&field, true);
-            if world.rng.chance(300) {
+            if world.rng.chance(600) {
                 // It is restarted while its disk is behind.
                 let (wait, field) = (duration / 2, field.clone());
                 world.after(wait, move |world| {

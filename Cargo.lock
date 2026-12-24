@@ -93,6 +93,7 @@ dependencies = [
  "caudalis-control",
  "caudalis-lease",
  "caudalis-proto",
+ "proptest",
  "thiserror",
  "tracing",
 ]
@@ -132,6 +133,7 @@ dependencies = [
  "bytes",
  "prost",
  "prost-build",
+ "prost-types",
  "thiserror",
 ]
 
@@ -146,6 +148,7 @@ dependencies = [
  "caudalis-lease",
  "caudalis-proto",
  "proptest",
+ "prost-types",
 ]
 
 [[package]]

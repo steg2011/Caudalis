@@ -133,6 +133,9 @@ message StateReport {
   repeated DeviceReport devices = 4;
   // Orders the reports of one revision. Grows with every report.
   uint64 serial = 5;
+  // Random, and new each time the field processor starts. While it stays the same, a report
+  // older than one already received is out of date however late it comes.
+  uint64 boot = 6;
 }
 
 // The state of one device.

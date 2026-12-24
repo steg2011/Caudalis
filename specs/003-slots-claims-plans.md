@@ -23,8 +23,8 @@ model. The operator UI.
 
 Open questions in `docs/architecture.md`:
 
-- A1. The claim hold time, the algorithm timeout and the plan acknowledgement timeout have
-  no default in the code. Each must be configured. The simulator uses 60 s, 20 s and 3 s.
+- A1. The claim hold time, the algorithm timeout and the plan acknowledgement timeout are
+  configurable. Their defaults, 60 s, 20 s and 3 s, are constants marked `PROVISIONAL`.
 
 Slots and claims:
 

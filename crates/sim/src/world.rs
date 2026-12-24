@@ -3,22 +3,35 @@ use std::time::Duration;
 
 use caudalis_control::{Incident, PlanState, Proposal, RoadModel, fixture};
 use caudalis_core::{
-    ClearError, CommandDesk, Commander, ConfirmError, DEFAULT_VALIDITY, Dispatch, NotInControl,
-    ProposalId, SiteConfig, SiteCore,
+    Alarm, ClearError, CommandDesk, Commander, ConfirmError, DEFAULT_VALIDITY, Dispatch,
+    HandoverError, NotInControl, PROVISIONAL_PLAN_TIMEOUT, ProposalId, ProposeError, Replica,
+    ReplicaConfig, SiteConfig, SiteCore,
 };
-use caudalis_fp_agent::{Agent, AgentConfig, DeviceConfig, DeviceKind};
+use caudalis_fp_agent::{
+    Agent, AgentConfig, DeviceConfig, DeviceKind, PROVISIONAL_ALGORITHM_TIMEOUT,
+    PROVISIONAL_CLAIM_HOLD,
+};
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{Command, CommandAck, LaneState, OutputValue, StateReport};
+use caudalis_proto::log::peer_message::Body;
+use caudalis_proto::log::{LogRecord, PeerMessage, Records};
 use caudalis_proto::{
-    Bytes, DeviceId, FieldProcessorId, Message, Now, PlanId, SiteId, Timestamp, Uptime,
+    Bytes, DeviceId, EventId, FieldProcessorId, IncidentId, Message, Now, PlanId, SiteId,
+    Timestamp, Uptime,
 };
 
 use crate::etcd::EtcdCluster;
+use crate::log_disk::deadly;
 use crate::sessions::{Session, SessionChange};
 use crate::signs::SignChange;
-use crate::{Endpoint, Event, History, LinkProfile, Network, NodeClock, Rng, SimDisk, SimSigns};
+use crate::versions::translate;
+use crate::workload::DEADLY_ENTITY;
+use crate::{
+    Endpoint, Event, History, LinkProfile, Mix, Network, NodeClock, Release, Rng, SimDisk,
+    SimLogDisk, SimSigns,
+};
 
 /// The site nodes, and the site each is at.
 const NODES: [(&str, &str); 4] = [("a1", "a"), ("a2", "a"), ("b1", "b"), ("b2", "b")];
@@ -47,6 +60,8 @@ pub struct WorldConfig {
     pub fields: BTreeMap<FieldProcessorId, BTreeMap<DeviceId, DeviceConfig>>,
     /// The road every node starts with.
     pub road: RoadModel,
+    /// The machines that run another release, if any do.
+    pub mix: Option<Mix>,
     /// How long a field processor alone keeps its algorithm slots.
     pub algorithm_timeout: Duration,
     /// How long a field processor alone keeps operator and plan claims.
@@ -119,9 +134,10 @@ impl WorldConfig {
             etcd_leader: "a1".into(),
             fields,
             road,
-            algorithm_timeout: Duration::from_secs(20),
-            claim_hold: Duration::from_secs(60),
-            plan_timeout: Duration::from_secs(3),
+            mix: None,
+            algorithm_timeout: PROVISIONAL_ALGORITHM_TIMEOUT,
+            claim_hold: PROVISIONAL_CLAIM_HOLD,
+            plan_timeout: PROVISIONAL_PLAN_TIMEOUT,
         }
     }
 }
@@ -135,6 +151,19 @@ enum Channel {
     GatewayToCore,
     ReportToGateway,
     ReportToCore,
+    Peer,
+}
+
+impl Channel {
+    /// The message that travels on it.
+    fn message(self) -> &'static str {
+        match self {
+            Self::CoreToGateway | Self::GatewayToField => ".caudalis.field.v1.Command",
+            Self::FieldToGateway | Self::GatewayToCore => ".caudalis.field.v1.CommandAck",
+            Self::ReportToGateway | Self::ReportToCore => ".caudalis.field.v1.StateReport",
+            Self::Peer => ".caudalis.log.v1.PeerMessage",
+        }
+    }
 }
 
 /// What travels on the network. Our own messages are bytes, as on the real bus. The lease
@@ -164,8 +193,15 @@ struct SiteNode {
     clock: NodeClock,
     /// etcd members to ask, nearest first.
     endpoints: Vec<Endpoint>,
-    core: SiteCore,
+    core: SiteCore<SimLogDisk>,
     gateway: Gateway,
+    /// How much of the core's event log is in the history.
+    logged: BTreeMap<u64, u64>,
+    /// Whether it was ready, and what it knew, when last looked at.
+    ready: bool,
+    entities: BTreeSet<String>,
+    /// How often to look at its entities again.
+    look: u8,
 }
 
 struct FieldNode {
@@ -196,6 +232,7 @@ pub struct World {
     history: History,
     /// What a node starts with.
     road: RoadModel,
+    mix: Option<Mix>,
     plan_timeout: Duration,
     etcd: EtcdCluster,
     last_grant: Option<Event>,
@@ -208,6 +245,10 @@ pub struct World {
     boots: BTreeMap<Endpoint, u64>,
     /// How wrong the site nodes' clocks are, also while they are off.
     clocks: BTreeMap<Endpoint, NodeClock>,
+    /// The disks with the event log.
+    logs: BTreeMap<Endpoint, SimLogDisk>,
+    /// Bad events, written by nobody in particular under epoch 0.
+    injected: Vec<LogRecord>,
     /// Present while the machine is up.
     nodes: BTreeMap<Endpoint, SiteNode>,
     fields: BTreeMap<Endpoint, FieldNode>,
@@ -269,6 +310,7 @@ impl World {
                 entries: Vec::new(),
             },
             road: config.road,
+            mix: config.mix,
             plan_timeout: config.plan_timeout,
             etcd: EtcdCluster::new(
                 machines().map(|(name, _)| name.into()).collect(),
@@ -280,10 +322,19 @@ impl World {
             paused: BTreeMap::new(),
             boots: BTreeMap::new(),
             clocks: BTreeMap::from(NODES.map(|(node, _)| (node.into(), NodeClock::default()))),
+            logs: BTreeMap::from(NODES.map(|(node, _)| (node.into(), SimLogDisk::default()))),
+            injected: Vec::new(),
             nodes: BTreeMap::new(),
             fields,
         };
         world.record(Event::Road(world.road.clone()));
+        let machines = NODES.map(|(node, _)| Endpoint::new(node)).into_iter();
+        for machine in machines.chain(world.field_names()) {
+            let release = world.release_of(&machine);
+            if release != Release::Current {
+                world.record(Event::Runs { machine, release });
+            }
+        }
         for (node, _) in NODES {
             world.start_node(&node.into());
         }
@@ -389,7 +440,7 @@ impl World {
     fn issue(
         &mut self,
         node: &Endpoint,
-        order: impl FnOnce(&mut SiteCore, Now) -> Result<Dispatch, NotInControl>,
+        order: impl FnOnce(&mut SiteCore<SimLogDisk>, Now) -> Result<Dispatch, NotInControl>,
     ) -> bool {
         let dispatch = self.ask(node, order).and_then(Result::ok);
         let issued = dispatch.is_some();
@@ -401,14 +452,16 @@ impl World {
     fn ask<R>(
         &mut self,
         node: &Endpoint,
-        question: impl FnOnce(&mut SiteCore, Now) -> R,
+        question: impl FnOnce(&mut SiteCore<SimLogDisk>, Now) -> R,
     ) -> Option<R> {
         if self.paused.contains_key(node) {
             return None;
         }
         let site_node = self.nodes.get_mut(node)?;
         let now = site_node.clock.now(self.start, self.now);
-        Some(question(&mut site_node.core, now))
+        let answer = question(&mut site_node.core, now);
+        self.node_acted(node);
+        Some(answer)
     }
 
     /// Hands commands to every gateway.
@@ -435,11 +488,77 @@ impl World {
         &mut self,
         node: &Endpoint,
         incident: Incident,
-    ) -> Option<(ProposalId, Proposal)> {
-        self.ask(node, |core, now| {
+    ) -> Result<(ProposalId, Proposal), ProposeError> {
+        let answer = self.ask(node, |core, now| {
             let (id, proposal) = core.propose(now, incident)?;
-            Some((id, proposal.clone()))
-        })?
+            Ok((id, proposal.clone()))
+        });
+        answer.unwrap_or(Err(ProposeError::NotReady))
+    }
+
+    /// An operator closes an incident at a node.
+    pub fn close_incident(&mut self, node: &Endpoint, id: &IncidentId) -> Result<(), ClearError> {
+        let answer = self.ask(node, |core, now| core.close_incident(now, id));
+        answer.unwrap_or(Err(NotInControl.into()))
+    }
+
+    /// An operator tells the node in control to hand over to a site.
+    pub fn hand_over(&mut self, to: &str) -> Result<(), HandoverError> {
+        let node = self.controller().ok_or(NotInControl)?;
+        let to = SiteId::new(to);
+        let answer = self.ask(&node, |core, now| core.hand_over(now.uptime, &to));
+        answer.unwrap_or(Err(NotInControl.into()))?;
+        self.record(Event::HandingOver { node, to });
+        Ok(())
+    }
+
+    /// Makes a node's projection lose an entity, as a damaged database might.
+    pub fn damage(&mut self, node: &Endpoint, entity: &str) {
+        let lost = self.ask(node, |core, _| {
+            core.replica_mut().projection_mut().damage(entity)
+        });
+        if lost == Some(true) {
+            self.record(Event::Damaged {
+                node: node.clone(),
+                entity: entity.to_owned(),
+            });
+        }
+    }
+
+    /// Puts a bad event into the log at one node, as another node with a bug might. It
+    /// spreads from there.
+    pub fn inject(&mut self, node: &Endpoint, event: Vec<u8>) {
+        let index = self.injected.len() as u64 + 1;
+        let record = LogRecord {
+            id: Some(EventId { epoch: 0, index }.into()),
+            event: event.into(),
+        };
+        self.injected.push(record.clone());
+        self.record(Event::Injected { record });
+        let from = NODES.iter().find(|(name, _)| *name != node.as_str());
+        let message = PeerMessage {
+            node_id: from.map(|(name, _)| (*name).to_owned()).unwrap_or_default(),
+            body: Some(Body::Records(Records {
+                records: self.injected.clone(),
+            })),
+        };
+        self.ask(node, |core, now| core.on_peer(now.uptime, &message));
+    }
+
+    /// Gives a site node a release that deadly events do not harm.
+    pub fn set_immune(&mut self, node: &Endpoint) {
+        if let Some(disk) = self.logs.get(node) {
+            disk.set_immune();
+        }
+    }
+
+    /// Makes the disk with a site node's event log refuse every write, or work again.
+    pub fn set_log_disk_full(&mut self, node: &Endpoint, full: bool) {
+        if let Some(disk) = self.logs.get(node) {
+            disk.set_full(full);
+            let state = if full { "full" } else { "has room" };
+            self.note(format!("{node} disk {state}"));
+        }
     }
 
     /// An operator confirms a proposal at the node that made it.
@@ -481,7 +600,7 @@ impl World {
     }
 
     /// The core of a node that is up, to look at.
-    pub fn core(&self, node: &Endpoint) -> Option<&SiteCore> {
+    pub fn core(&self, node: &Endpoint) -> Option<&SiteCore<SimLogDisk>> {
         self.nodes.get(node).map(|n| &n.core)
     }
 
@@ -544,6 +663,15 @@ impl World {
     pub fn record_knowledge(&mut self) {
         let mut known = Vec::new();
         for (node, site_node) in &self.nodes {
+            let projection = site_node.core.projection();
+            known.push(Event::Entities {
+                node: node.clone(),
+                live: owned(projection.entities().0),
+            });
+            known.push(Event::Projected {
+                node: node.clone(),
+                hashes: projection.hashes(),
+            });
             for (device, _) in self.devices() {
                 let report = site_node.core.live().device(&device);
                 known.push(Event::Known {
@@ -587,7 +715,10 @@ impl World {
         if self.down.insert(node.clone()) {
             self.nodes.remove(node);
             self.paused.remove(node);
-            self.note(format!("{node} is down"));
+            self.record(Event::NodeDown {
+                node: node.clone(),
+                killed_by: None,
+            });
         }
     }
 
@@ -596,7 +727,7 @@ impl World {
         self.down.remove(node);
         let boot = self.boots.entry(node.clone()).or_default();
         *boot += 1;
-        self.note(format!("{node} is up"));
+        self.record(Event::NodeUp { node: node.clone() });
         let Some((_, site)) = NODES.into_iter().find(|(name, _)| *name == node.as_str()) else {
             return;
         };
@@ -607,30 +738,147 @@ impl World {
         endpoints.extend(nodes_at(site).into_iter().filter(|n| n != node));
         endpoints.push(WITNESS.into());
         endpoints.extend(nodes_at(if site == "a" { "b" } else { "a" }));
+        let Some(core) = self.new_core(node, site, clock, endpoints.len()) else {
+            return;
+        };
+        let site_node = SiteNode {
+            clock,
+            endpoints,
+            core,
+            gateway: Gateway::new(self.routes.clone()),
+            logged: BTreeMap::new(),
+            ready: false,
+            entities: BTreeSet::new(),
+            look: 0,
+        };
+        self.nodes.insert(node.clone(), site_node);
+        self.node_acted(node);
+    }
+
+    /// A core process that has just started.
+    fn new_core(
+        &mut self,
+        node: &Endpoint,
+        site: &str,
+        clock: NodeClock,
+        members: usize,
+    ) -> Option<SiteCore<SimLogDisk>> {
+        let now = clock.uptime(self.start, self.now);
         let config = LeaseConfig::new(
             Scope("network".into()),
             node.as_str().into(),
             site.into(),
-            endpoints.len(),
+            members,
         );
-        let lease = LeaseManager::new(config, self.rng.bits(), clock.uptime(self.start, self.now));
+        let lease = LeaseManager::new(config, self.rng.bits(), now);
         let gateways = NODES.iter().map(|(name, _)| (*name).into()).collect();
-        let site_node = SiteNode {
-            clock,
-            endpoints,
-            core: SiteCore::new(
-                SiteConfig {
-                    plan_timeout: self.plan_timeout,
-                },
-                Commander::new(lease, gateways, DEFAULT_VALIDITY),
-                PlanState {
-                    road: self.road.clone(),
-                    ..PlanState::default()
-                },
-            ),
-            gateway: Gateway::new(self.routes.clone()),
+        let peers = NODES.iter().filter(|(name, _)| *name != node.as_str());
+        let peers = peers.map(|(name, site)| ((*name).into(), (*site).into()));
+        let config = ReplicaConfig::new(node.as_str().into(), peers.collect());
+        let disk = self.logs.get(node)?.clone();
+        let replica = Replica::start(config, disk, self.rng.bits(), now).ok()?;
+        Some(SiteCore::new(
+            SiteConfig {
+                plan_timeout: self.plan_timeout,
+                ..SiteConfig::default()
+            },
+            Commander::new(lease, gateways, DEFAULT_VALIDITY),
+            replica,
+            PlanState {
+                road: self.road.clone(),
+                ..PlanState::default()
+            },
+        ))
+    }
+
+    /// Records and sends what followed from a call to a core. If an event killed it, it
+    /// starts again at once.
+    fn node_acted(&mut self, name: &Endpoint) {
+        let Some(node) = self.nodes.get_mut(name) else {
+            return;
         };
-        self.nodes.insert(node.clone(), site_node);
+        let disk = self.logs.get(name);
+        // Reading a deadly event kills however it came into the picture, counted or not.
+        let picture = node.core.projection().entities();
+        let read = picture.1.contains(DEADLY_ENTITY) && !disk.is_some_and(SimLogDisk::immune);
+        let killer = self.injected.iter().find(|r| read && deadly(r));
+        let killer = killer.map(LogRecord::event_id);
+        let killer = disk.and_then(SimLogDisk::take_killer).or(killer);
+        if let Some(event) = killer {
+            let (clock, members) = (node.clock, node.endpoints.len());
+            self.record(Event::NodeDown {
+                node: name.clone(),
+                killed_by: Some(event),
+            });
+            self.record(Event::NodeUp { node: name.clone() });
+            let site = NODES.iter().find(|(node, _)| *node == name.as_str());
+            let site = site.map_or("", |(_, site)| *site);
+            let core = self.new_core(name, site, clock, members);
+            if let Some(node) = self.nodes.get_mut(name)
+                && let Some(core) = core
+            {
+                node.core = core;
+                node.logged.clear();
+                (node.ready, node.look) = (false, 0);
+                node.entities.clear();
+            }
+            return self.node_acted(name);
+        }
+        let mut events = Vec::new();
+        for alarm in node.core.take_alarms() {
+            if matches!(alarm, Alarm::Drift { .. }) {
+                node.look = 3;
+            }
+            let node = name.clone();
+            events.push(Event::Alarm { node, alarm });
+        }
+        let replica = node.core.replica();
+        for id in replica.extent().to_proto() {
+            let from = node.logged.insert(id.epoch, id.index).unwrap_or_default();
+            if from < id.index {
+                node.look = 3;
+            }
+            for index in from + 1..=id.index {
+                let epoch = id.epoch;
+                let record = replica.event(EventId { epoch, index }).cloned();
+                let node = name.clone();
+                events.extend(record.map(|record| Event::Logged { node, record }));
+            }
+        }
+        if node.ready != replica.ready() {
+            node.ready = replica.ready();
+            events.push(Event::Ready {
+                node: name.clone(),
+                ready: node.ready,
+            });
+        }
+        let ended = node.core.take_ended();
+        let messages = node.core.take_messages();
+        for event in events {
+            self.record(event);
+        }
+        for desk in ended {
+            self.record(Event::TenureEnded { node: name.clone() });
+            self.settle(&desk);
+        }
+        for (to, message) in messages {
+            self.send(name, &to.as_str().into(), Channel::Peer, &message);
+        }
+    }
+
+    /// Records which entities a node sees, if that has changed. It takes a tick or two for
+    /// an event to get into the projection.
+    fn look_at_entities(&mut self, name: &Endpoint) {
+        let Some(node) = self.nodes.get_mut(name).filter(|node| node.look > 0) else {
+            return;
+        };
+        node.look -= 1;
+        let live = owned(node.core.projection().entities().0);
+        if live != node.entities {
+            node.entities.clone_from(&live);
+            let node = name.clone();
+            self.record(Event::Entities { node, live });
+        }
     }
 
     /// Freezes a machine, as a hypervisor may when it removes a snapshot. Its clock runs on.
@@ -779,8 +1027,19 @@ impl World {
         self.next_task += 1;
     }
 
+    fn release_of(&self, machine: &Endpoint) -> Release {
+        self.mix
+            .map(|mix| mix.release_of(machine))
+            .unwrap_or_default()
+    }
+
     fn send(&mut self, from: &Endpoint, to: &Endpoint, channel: Channel, message: &impl Message) {
-        let bytes = Bytes::from(message.encode_to_vec());
+        let (sender, receiver) = (self.release_of(from), self.release_of(to));
+        let mut bytes = message.encode_to_vec();
+        if from != to && (sender, receiver) != (Release::Current, Release::Current) {
+            bytes = translate(channel.message(), &bytes, sender, receiver);
+        }
+        let bytes = Bytes::from(bytes);
         self.transmit(from, to, Duration::ZERO, &Payload::Bus(channel, bytes));
     }
 
@@ -823,11 +1082,7 @@ impl World {
                 Ok(ack) if matches!(channel, Channel::FieldToGateway) => {
                     self.gateway_ack(&to, &from, &ack);
                 }
-                Ok(ack) => {
-                    if let Some(node) = self.nodes.get_mut(&to) {
-                        node.core.on_ack(&ack);
-                    }
-                }
+                Ok(ack) => drop(self.ask(&to, |core, _| core.on_ack(&ack))),
                 Err(error) => self.note(format!("undecodable reply: {error}")),
             },
             Channel::ReportToGateway | Channel::ReportToCore => match StateReport::decode(bytes) {
@@ -835,12 +1090,15 @@ impl World {
                     self.gateway_report(&to, &from, report);
                 }
                 Ok(report) => {
-                    let (start, now) = (self.start, self.now);
-                    if let Some(node) = self.nodes.get_mut(&to) {
-                        node.core.on_report(node.clock.uptime(start, now), &report);
-                    }
+                    self.ask(&to, |core, now| core.on_report(now.uptime, &report));
                 }
                 Err(error) => self.note(format!("undecodable report: {error}")),
+            },
+            Channel::Peer => match PeerMessage::decode(bytes) {
+                Ok(message) => {
+                    self.ask(&to, |core, now| core.on_peer(now.uptime, &message));
+                }
+                Err(error) => self.note(format!("undecodable message: {error}")),
             },
         }
     }
@@ -903,31 +1161,17 @@ impl World {
     }
 
     fn tick_nodes(&mut self) {
-        let mut requests = Vec::new();
-        let mut alarms = Vec::new();
-        for (name, node) in &mut self.nodes {
-            if self.paused.contains_key(name) {
-                continue;
-            }
-            let clock = node.clock.now(self.start, self.now);
-            if let Some(request) = node.core.on_tick(clock)
-                && let Some(member) = node.endpoints.get(request.endpoint)
+        for (name, _) in NODES {
+            let name = Endpoint::new(name);
+            let request = self.ask(&name, SiteCore::on_tick).flatten();
+            self.look_at_entities(&name);
+            if let Some(request) = request
+                && let Some(node) = self.nodes.get(&name)
+                && let Some(member) = node.endpoints.get(request.endpoint).cloned()
             {
-                requests.push((name.clone(), member.clone(), request));
+                let request = Payload::StoreRequest(request);
+                self.transmit(&name, &member, Duration::ZERO, &request);
             }
-            let raised = node.core.take_alarms().into_iter();
-            alarms.extend(raised.map(|alarm| (name.clone(), alarm)));
-        }
-        for (node, alarm) in alarms {
-            self.record(Event::Alarm { node, alarm });
-        }
-        for (node, member, request) in requests {
-            self.transmit(
-                &node,
-                &member,
-                Duration::ZERO,
-                &Payload::StoreRequest(request),
-            );
         }
     }
 
@@ -1039,15 +1283,12 @@ impl World {
             return;
         };
         let clock = node.clock.uptime(self.start, self.now);
-        let ended = node.core.on_store_reply(clock, reply);
+        node.core.on_store_reply(clock, reply);
         let commander = node.core.commander();
         let authority = commander.authority(clock);
         let authority = authority.zip(commander.lease().fence_at());
         let until = authority.map(|(epoch, fence)| (epoch, node.clock.truth(self.start, fence)));
-        if let Some(desk) = ended {
-            self.note(format!("{name} lost the lease"));
-            self.settle(&desk);
-        }
+        self.node_acted(name);
         if let Some((epoch, until)) = until {
             self.record(Event::Authority {
                 node: name.clone(),
@@ -1163,8 +1404,9 @@ impl World {
             return;
         };
         let clock = node.clock.uptime(self.start, self.now);
+        let boot = self.now.as_millis();
         let (config, signs, disk) = (node.config.clone(), node.signs.clone(), node.disk.clone());
-        match Agent::start(config, signs, disk, clock) {
+        match Agent::start(config, signs, disk, boot, clock) {
             Ok(agent) => {
                 // Has it be recorded either way: starting may settle a command in doubt.
                 node.unsaved = !agent.unsaved();
@@ -1197,6 +1439,10 @@ impl World {
             self.record(Event::Settled { id, status });
         }
     }
+}
+
+fn owned(names: BTreeSet<&str>) -> BTreeSet<String> {
+    names.into_iter().map(str::to_owned).collect()
 }
 
 fn nodes_at(site: &str) -> Vec<Endpoint> {

@@ -74,7 +74,10 @@ enum Message {
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    fn inv_01_02_04_one_authority_at_a_time(lucks in prop::collection::vec(luck(), 4)) {
+    fn inv_01_02_04_one_authority_at_a_time(
+        lucks in prop::collection::vec(luck(), 4),
+        releases in prop::collection::vec((0..25_000u64, 0..4usize), 0..40),
+    ) {
         let mut store = MemoryStore::default();
         let mut nodes: Vec<_> = lucks.iter().enumerate().map(|(i, l)| manager(i, l)).collect();
         let mut sent = [0usize; 4];
@@ -113,9 +116,14 @@ proptest! {
                     }
                 }
             }
+            for (at, node) in &releases {
+                if *at / STEP == now / STEP && !lucks[*node].paused(now) {
+                    nodes[*node].release(lucks[*node].clock(now), SiteId::new("b"));
+                }
+            }
             for (node, manager) in nodes.iter_mut().enumerate() {
                 if !lucks[node].paused(now)
-                    && let Some(request) = manager.poll(lucks[node].clock(now))
+                    && let Some(request) = manager.poll(lucks[node].clock(now), true)
                 {
                     outbox.push((node, Message::Request(request)));
                 }
@@ -137,7 +145,7 @@ proptest! {
 
 /// Runs one manager against a store that answers at once.
 fn drive(manager: &mut LeaseManager, store: &mut MemoryStore, now: Uptime) -> Option<LeaseEvent> {
-    let request = manager.poll(now)?;
+    let request = manager.poll(now, true)?;
     let outcome = store.apply(now, &request.scope, &request.op);
     manager.on_reply(
         now,
@@ -207,7 +215,7 @@ fn tries_every_endpoint_before_the_fence() {
     let mut asked = Vec::new();
     let mut now = at(5);
     while now < fence - Duration::from_millis(250) {
-        asked.extend(holder.poll(now).map(|r| r.endpoint));
+        asked.extend(holder.poll(now, true).map(|r| r.endpoint));
         now = now + Duration::from_millis(10);
     }
     assert_eq!(asked.get(..3), Some(&[0, 1, 2][..]));
@@ -219,7 +227,7 @@ fn a_lost_reply_to_an_acquire_is_recovered_with_the_true_time_left() {
     let mut node = manager(0, &steady());
     drive(&mut node, &mut store, at(0));
     // The acquire reaches the store but the reply is lost.
-    let request = node.poll(at(0)).unwrap();
+    let request = node.poll(at(0), true).unwrap();
     store.apply(at(0), &request.scope, &request.op);
     assert_eq!(
         drive(&mut node, &mut store, at(1_000)),
@@ -261,7 +269,7 @@ fn inv_02_the_fence_counts_from_sending_not_from_the_reply() {
     let mut node = manager(0, &steady());
     drive(&mut node, &mut store, at(0));
     let mut slowly = |node: &mut LeaseManager, now: u64| {
-        let request = node.poll(at(now)).unwrap();
+        let request = node.poll(at(now), true).unwrap();
         let outcome = store.apply(at(now), &request.scope, &request.op);
         let id = request.id;
         node.on_reply(at(now + 200), &StoreReply { id, outcome });
@@ -279,20 +287,20 @@ fn a_node_that_finds_it_holds_the_lease_already_takes_it_up() {
     let mut store = MemoryStore::default();
     let mut node = manager(0, &steady());
     drive(&mut node, &mut store, at(0));
-    let acquire = node.poll(at(0)).unwrap();
+    let acquire = node.poll(at(0), true).unwrap();
     // The request is slow. The node gives up on it and hears that the lease is still free.
-    let retry = node.poll(at(250)).unwrap();
+    let retry = node.poll(at(250), true).unwrap();
     node.on_reply(
         at(250),
         &StoreReply {
             id: retry.id,
-            outcome: StoreOutcome::Free,
+            outcome: StoreOutcome::Free { reserved_for: None },
         },
     );
     // Now the slow request arrives.
     store.apply(at(260), &acquire.scope, &acquire.op);
     let held = store.apply(at(300), &acquire.scope, &StoreOp::Read);
-    let request = node.poll(at(500)).unwrap();
+    let request = node.poll(at(500), true).unwrap();
     let id = request.id;
     node.on_reply(at(500), &StoreReply { id, outcome: held });
     let event = drive(&mut node, &mut store, at(510));
@@ -317,7 +325,7 @@ fn every_tenure_and_every_lost_race_uses_up_a_lease_id() {
     let mut answer = |node: &mut LeaseManager, outcome: StoreOutcome| {
         loop {
             now += 10;
-            let Some(request) = node.poll(at(now)) else {
+            let Some(request) = node.poll(at(now), true) else {
                 continue;
             };
             let id = request.id;
@@ -328,7 +336,7 @@ fn every_tenure_and_every_lost_race_uses_up_a_lease_id() {
             }
             let outcome = match request.op {
                 StoreOp::Renew { .. } => StoreOutcome::NotHeld,
-                _ => StoreOutcome::Free,
+                _ => StoreOutcome::Free { reserved_for: None },
             };
             node.on_reply(at(now), &StoreReply { id, outcome });
         }
@@ -347,4 +355,91 @@ fn every_tenure_and_every_lost_race_uses_up_a_lease_id() {
     answer(&mut node, granted);
     ids.dedup();
     assert_eq!(ids.len(), 3);
+}
+
+/// Runs managers in turn, every 10 ms. Returns who acquires the lease first, and when.
+fn first(
+    nodes: &mut [&mut LeaseManager],
+    store: &mut MemoryStore,
+    from: u64,
+) -> Option<(usize, u64)> {
+    (from..from + 5_000).step_by(10).find_map(|now| {
+        let mut nodes = nodes.iter_mut().enumerate();
+        let event = nodes.find_map(|(n, node)| Some((n, drive(node, store, at(now))?)));
+        event
+            .filter(|(_, e)| matches!(e, LeaseEvent::Acquired { .. }))
+            .map(|(n, _)| (n, now))
+    })
+}
+
+#[test]
+fn inv_28_a_released_lease_goes_to_the_chosen_site_at_once() {
+    let mut store = MemoryStore::default();
+    let mut holder = manager(0, &steady());
+    let (mut peer, mut remote) = (manager(1, &steady()), manager(2, &steady()));
+    assert_eq!(first(&mut [&mut holder], &mut store, 0), Some((0, 10)));
+    // Everybody knows who holds it.
+    for now in (20..1_000).step_by(10) {
+        for node in [&mut holder, &mut peer, &mut remote] {
+            assert_eq!(drive(node, &mut store, at(now)), None);
+        }
+    }
+    assert!(holder.release(at(1_000), "b".into()));
+    // INV-02: it stops before it tells anybody.
+    assert_eq!(holder.authority(at(1_000)), None);
+    assert!(!holder.release(at(1_000), "b".into()));
+    let mut all = [&mut holder, &mut peer, &mut remote];
+    let (winner, when) = first(&mut all, &mut store, 1_000).unwrap();
+    assert_eq!(winner, 2);
+    assert!(when <= 1_200, "{when}");
+
+    // The other way, but nobody is left at the chosen site.
+    assert!(remote.release(at(3_000), "a".into()));
+    let (_, when) = first(&mut [&mut remote], &mut store, 3_000).unwrap();
+    assert!((4_000..4_200).contains(&when), "{when}");
+}
+
+#[test]
+fn a_release_is_repeated_until_the_store_has_heard_it() {
+    let mut store = MemoryStore::default();
+    let mut node = manager(0, &steady());
+    first(&mut [&mut node], &mut store, 0);
+    // A renewal is on its way when the node releases, and its reply comes after.
+    let renewal = node.poll(at(500), true).unwrap();
+    let outcome = store.apply(at(500), &renewal.scope, &renewal.op);
+    node.release(at(500), "b".into());
+    let lost = node.poll(at(500), true).unwrap();
+    assert!(matches!(lost.op, StoreOp::Release { .. }));
+    let id = renewal.id;
+    node.on_reply(at(510), &StoreReply { id, outcome });
+    assert_eq!(node.authority(at(510)), None);
+    let again = node.poll(at(750), true).unwrap();
+    assert_eq!(again.op, lost.op);
+    assert_ne!(again.endpoint, lost.endpoint);
+    let outcome = store.apply(at(750), &again.scope, &again.op);
+    let id = again.id;
+    assert_eq!(
+        node.on_reply(at(750), &StoreReply { id, outcome }),
+        None,
+        "it knows already"
+    );
+    let next = node.poll(at(1_000), true).unwrap();
+    assert_eq!(next.op, StoreOp::Read);
+}
+
+#[test]
+fn inv_24_a_node_that_may_not_acquire_only_reads_but_keeps_what_it_has() {
+    let mut store = MemoryStore::default();
+    let mut node = manager(0, &steady());
+    for now in (0..5_000).step_by(10) {
+        if let Some(request) = node.poll(at(now), false) {
+            assert_eq!(request.op, StoreOp::Read);
+            let outcome = store.apply(at(now), &request.scope, &request.op);
+            let id = request.id;
+            node.on_reply(at(now), &StoreReply { id, outcome });
+        }
+    }
+    assert!(first(&mut [&mut node], &mut store, 5_000).is_some());
+    let renewal = (5_010..6_000).find_map(|now| node.poll(at(now), false));
+    assert!(matches!(renewal.unwrap().op, StoreOp::Renew { .. }));
 }
