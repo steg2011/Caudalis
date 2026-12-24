@@ -459,8 +459,10 @@ fn inv_19_the_metrics_tell_what_happens() {
     };
     for node in NODES {
         assert_eq!(number(node, "caudalis_in_control") == 1.0, node == holder);
+        // Each field processor has a session with one node of each site.
         let connected = r#"caudalis_field_processors{state="connected"}"#;
-        assert_eq!(number(node, connected), lab.field_names().len() as f64);
+        let connected = site_of(node).map(|node| number(node, connected));
+        assert_eq!(connected[0] + connected[1], lab.field_names().len() as f64);
         assert_eq!(
             number(node, r#"caudalis_signs{state="known"}"#),
             lab.sign_names().len() as f64

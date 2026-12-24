@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use caudalis_core::{Alarm, Tally};
 use caudalis_host::{Metrics, Times};
@@ -17,14 +16,15 @@ pub(crate) struct Counts {
     /// By kind.
     pub alarms: BTreeMap<&'static str, u64>,
     ticked_at: Option<Uptime>,
-    longest_gap: Duration,
+    /// Between two rounds of the loop.
+    gaps: Times,
 }
 
 impl Counts {
     /// The loop has come round.
     pub fn ticked(&mut self, now: Uptime) {
         if let Some(before) = self.ticked_at.replace(now) {
-            self.longest_gap = self.longest_gap.max(now.since(before));
+            self.gaps.add(now.since(before));
         }
     }
 }
@@ -32,7 +32,7 @@ impl Counts {
 /// Everything about a node (spec 016, AC2 and AC3). `fields` says how many field processors there
 /// are, and how many are connected here.
 pub(crate) fn page(
-    counts: &mut Counts,
+    counts: &Counts,
     now: Now,
     core: &Core,
     (fields, connected): (usize, usize),
@@ -44,11 +44,11 @@ pub(crate) fn page(
     let about = [("node", node), ("site", site), ("release", core.release())];
     page.gauge("caudalis_info", "Always 1. What this program is.")
         .add(&about, 1);
-    page.gauge(
+    page.times(
         "caudalis_loop_gap_seconds",
-        "The longest time in the last second in which the loop did not come round. It should be 0.02.",
-    )
-    .time(&[], std::mem::take(&mut counts.longest_gap));
+        "How long the loop took to come round, each time. It should be 0.02.",
+        &counts.gaps,
+    );
 
     let epoch = commander.authority(now.uptime);
     page.gauge("caudalis_in_control", "Whether this node has control.")
@@ -68,7 +68,8 @@ pub(crate) fn page(
     }
     page.counter(
         "caudalis_commands_total",
-        "Commands that this node has sent, and what became of them. Without probes.",
+        "Commands that this node has sent, and what became of each as far as the first answer told. \
+         Without probes.",
     )
     .add(&[("result", "issued")], tally.issued)
     .add(&[("result", "applied")], tally.applied)
@@ -76,7 +77,7 @@ pub(crate) fn page(
     .add(&[("result", "unconfirmed")], tally.unconfirmed);
     page.times(
         "caudalis_command_seconds",
-        "From the issue of a command to the answer of the field processor.",
+        "From the issue of a command to the first answer.",
         &counts.took,
     );
     let mut alarms = page.counter(
@@ -90,7 +91,8 @@ pub(crate) fn page(
 
     page.gauge(
         "caudalis_field_processors",
-        "Field processors on the road, and those with a session at this node.",
+        "Field processors on the road, and those with a session at this node. Each has one with one \
+         node of each site.",
     )
     .add(&[("state", "known")], count(fields))
     .add(&[("state", "connected")], count(connected));
@@ -145,7 +147,7 @@ pub(crate) fn page(
     let mut steps = page.gauge(
         "caudalis_shadow_steps",
         "Steps of the algorithms compared with a node in control, by its release, as the gate for \
-         upgrades counts them.",
+         upgrades counts them. Those agreed count for each corridor on its own.",
     );
     for (release, counts) in &shadows {
         for (result, value) in [

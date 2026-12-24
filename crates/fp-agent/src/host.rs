@@ -95,6 +95,24 @@ struct Counts {
     sites: Vec<(SiteId, bool, Duration)>,
 }
 
+/// Every answer that an agent gives, and what the metrics call it.
+const RESULTS: [(AckResult, &str); 9] = [
+    (AckResult::Applied, "applied"),
+    (AckResult::AlreadyApplied, "already_applied"),
+    (AckResult::StaleEpoch, "stale_epoch"),
+    (AckResult::StaleSequence, "stale_sequence"),
+    (AckResult::Expired, "expired"),
+    (AckResult::ControllerRejected, "controller_rejected"),
+    (AckResult::Malformed, "malformed"),
+    (AckResult::UnknownDevice, "unknown_device"),
+    (AckResult::StorageFailed, "storage_failed"),
+];
+
+fn result_name(result: AckResult) -> &'static str {
+    let known = RESULTS.iter().find(|(known, _)| *known == result);
+    known.map_or("other", |(_, name)| name)
+}
+
 type SharedCounts = Arc<Mutex<Counts>>;
 
 fn lock(counts: &SharedCounts) -> MutexGuard<'_, Counts> {
@@ -151,11 +169,13 @@ impl<D> FieldHandle<D> {
         page.gauge("caudalis_telemetry_bytes", "How much telemetry is kept.")
             .add(&[], u64::try_from(counts.held).unwrap_or(u64::MAX));
         let mut acks = page.counter(
-            "caudalis_commands_total",
-            "Commands that came, by what became of them.",
+            "caudalis_command_copies_total",
+            "Copies of commands that came, by the answer. Every command comes through each site, and \
+             so do the probes to a canary.",
         );
-        for (result, count) in &counts.acks {
-            acks.add(&[("result", result)], *count);
+        for (_, name) in RESULTS {
+            let count = counts.acks.get(name).copied();
+            acks.add(&[("result", name)], count.unwrap_or(0));
         }
         Ok((page, ready))
     }
@@ -621,7 +641,7 @@ impl<D> Sessions<D> {
                 }
                 *lock(&self.counts)
                     .acks
-                    .entry(ack.result().as_str_name())
+                    .entry(result_name(ack.result()))
                     .or_default() += 1;
                 let decided = FieldEvent::Decided(command, ack.result());
                 let _ = self.events.send(decided);

@@ -101,6 +101,31 @@ BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBvdK6WyWw4Cx6eX/SWMIhmRzJ5JNXs
 ";
     pub const EXPIRES_MS: u64 = 1_832_701_875_000;
 
+    /// Expires long after the other.
+    const LATER: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBdjCCAR2gAwIBAgIUXcn8cXb7LAyMhgygvKXIUgunE80wCgYIKoZIzj0EAwIw
+EDEOMAwGA1UEAwwFbGF0ZXIwIBcNMjYxMjI0MjAxNTU3WhgPMjA1MTA4MTUyMDE1
+NTdaMBAxDjAMBgNVBAMMBWxhdGVyMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
+B+QkA5KWvD1+Lgcv+MRkjamUxSmJ4xh9gBwKT+T0oAHQrHTTBhJz++WgPi+4v9s6
+jERTXNVfSSMv5IURExgthqNTMFEwHQYDVR0OBBYEFJYQtMdretp0sc6y7EnR/2Hq
+6wsqMB8GA1UdIwQYMBaAFJYQtMdretp0sc6y7EnR/2Hq6wsqMA8GA1UdEwEB/wQF
+MAMBAf8wCgYIKoZIzj0EAwIDRwAwRAIgOYybHAM/UEAhx6c9ATICGdbw6Vau6HA+
+tfUmcF76i3kCIF9WvCpHXu9xE2XNx3Gc+RgexzZgQz5g5lWF4Nyv7BMl
+-----END CERTIFICATE-----
+";
+
+    /// What is in a file is good only for as long as all of it is.
+    #[test]
+    fn the_first_of_several_to_expire_counts() {
+        let file = std::env::temp_dir().join(format!("caudalis-chain-{:x}", crate::random()));
+        for chain in [[LATER, EXAMPLE], [EXAMPLE, LATER]] {
+            std::fs::write(&file, chain.concat()).unwrap();
+            assert_eq!(crate::expires_at(&file).unwrap(), EXPIRES_MS);
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn the_end_is_found() {
         let certificate = CertificateDer::from_pem_slice(EXAMPLE.as_bytes()).unwrap();

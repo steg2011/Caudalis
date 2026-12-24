@@ -29,6 +29,9 @@ fn an_agent_without_a_site_lives_and_is_not_ready() {
         r#"caudalis_driver_up{driver="sample"} 0"#,
         r#"caudalis_signs{state="known"} 1"#,
         r#"caudalis_signs{state="maintenance"} 0"#,
+        r#"caudalis_command_copies_total{result="applied"} 0"#,
+        r#"caudalis_telemetry_waiting_seconds{site="a"} 0"#,
+        "caudalis_unsaved 0",
     ]);
 }
 
