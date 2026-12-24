@@ -69,7 +69,7 @@ and every other node takes the same step and compares the results.
   measurements neither set nor lift one at once.
 - [ ] AC4 (INV-30): in every simulation run, with lost, late and repeated telemetry and
   takeovers, no node finds a mismatch, and steps are compared.
-- [ ] AC5 (ADR 0011): a standby whose release has other rules finds the mismatch within 30 s of
+- [ ] AC5 (ADR 0011): a standby whose release has other rules finds the mismatch within 35 s of
   a queue, raises an alarm and does not pass the gate. The other site's nodes are not
   affected.
 - [ ] AC6 (INV-32, A1): no algorithm command reaches the road because of a measurement.

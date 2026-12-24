@@ -43,6 +43,11 @@ pub mod subject {
         format!("field.{field}.report")
     }
 
+    /// Field processor to gateway: what its detectors measured. `*` for any of them.
+    pub fn telemetry(field: impl Display) -> String {
+        format!("field.{field}.telemetry")
+    }
+
     /// The field processor that a message to a gateway is from.
     pub fn sender(subject: &str) -> Option<&str> {
         subject.strip_prefix("field.")?.split('.').next()
@@ -61,6 +66,11 @@ pub mod subject {
     /// Gateway to a node's core: a report.
     pub fn node_report(node: impl Display) -> String {
         format!("node.{node}.report")
+    }
+
+    /// Gateway to a node's core: what detectors measured.
+    pub fn node_telemetry(node: impl Display) -> String {
+        format!("node.{node}.telemetry")
     }
 
     /// Core to core: replication of the event log.

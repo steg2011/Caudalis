@@ -122,16 +122,15 @@ fn a_round_counts_once() {
 /// A queue grows against the direction of travel from station 8 to station 6, and dissolves.
 #[test]
 fn inv_30_golden_queue() {
-    let slow = |round: u64| match round {
-        0..=1 => 11..=10,
-        2..=4 => 8..=8,
-        5..=9 => 6..=8,
-        _ => 7..=6,
+    let slow = |round: u64, station: u32| match round {
+        2..=4 => station == 8,
+        5..=9 => (6..=8).contains(&station),
+        _ => false,
     };
     let mut state = SpeedState::default();
     let mut text = String::new();
     for round in 0..16u64 {
-        let speed = |n| if slow(round).contains(&n) { 25 } else { 98 };
+        let speed = |n| if slow(round, n) { 25 } else { 98 };
         let measurements: Vec<_> = (1..=10)
             .map(|n| measured(&format!("d{n}"), 1_000 + round, speed(n)))
             .collect();

@@ -1,7 +1,8 @@
 //! Core services: operator commands, response plans and projections (ADR 0007, ADR 0008).
 //!
 //! What belongs here: the command sequencer, plan confirmation and dispatch, the operator
-//! event log and the projections built from it, and each site's live view of its devices.
+//! event log and the projections built from it, each site's live view of its devices, and the
+//! comparison of what two nodes' algorithms work out.
 //!
 //! What does not: algorithms. Working out what a plan should contain is a pure function in
 //! `control`. This crate calls it, records the operator's decision and sends the result.
@@ -13,6 +14,7 @@ mod live;
 mod log;
 mod projection;
 mod replica;
+mod shadow;
 mod site;
 
 pub use commander::{Commander, Dispatch, NotInControl};
@@ -21,6 +23,7 @@ pub use live::{LiveState, STALE_AFTER};
 pub use log::{Extent, LogStore, LogStoreError, StoredLog};
 pub use projection::{Projection, checksum};
 pub use replica::{Replica, ReplicaConfig};
+pub use shadow::ShadowCounts;
 pub use site::{
     Alarm, ClearError, ConfirmError, HandoverError, PROVISIONAL_PLAN_TIMEOUT, PlanStatus,
     ProposalId, ProposeError, SiteConfig, SiteCore,

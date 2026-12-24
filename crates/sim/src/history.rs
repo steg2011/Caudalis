@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use caudalis_control::RoadModel;
-use caudalis_core::{Alarm, CommandId, CommandStatus};
+use caudalis_core::{Alarm, CommandId, CommandStatus, ShadowCounts};
 use caudalis_fp_agent::{AgentConfig, AgentEvent};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, Command, CommandAction, LaneState, OutputValue};
@@ -103,6 +103,18 @@ pub enum Event {
         node: Endpoint,
         /// The alarm.
         alarm: Alarm,
+    },
+    /// A site node has a release whose queue protection gives other results.
+    OtherRules {
+        /// The node.
+        node: Endpoint,
+    },
+    /// How often a site node repeated the steps of the active node, since it last started.
+    Compared {
+        /// The node.
+        node: Endpoint,
+        /// The outcome.
+        counts: ShadowCounts,
     },
     /// A site node started, with nothing but what is on its disk.
     NodeUp {
@@ -361,6 +373,8 @@ impl fmt::Display for Event {
             Self::Confirmed { node, plan } => write!(f, "{node} confirmed plan {plan}"),
             Self::Cleared { node, plan } => write!(f, "{node} cleared plan {plan}"),
             Self::Alarm { node, alarm } => write!(f, "{node} alarm: {alarm:?}"),
+            Self::OtherRules { node } => write!(f, "{node} has other rules for speed limits"),
+            Self::Compared { node, counts } => write!(f, "{node} compared steps: {counts:?}"),
             Self::NodeUp { node } => write!(f, "{node} is up"),
             Self::NodeDown {
                 node,

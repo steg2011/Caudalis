@@ -18,7 +18,7 @@ pub use check::{CommandHeader, Instruction, MissingField};
 pub use event::{BadEvent, EventId};
 pub use ids::{CorridorId, DeviceId, FieldProcessorId, IncidentId, NodeId, PlanId, SiteId};
 pub use prost::{DecodeError, Message};
-pub use time::{Now, Timestamp, Uptime};
+pub use time::{Now, ROUND_MS, Timestamp, Uptime, round_of};
 
 /// The field protocol, version 1.
 #[allow(missing_docs, clippy::all)]

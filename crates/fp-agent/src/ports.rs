@@ -15,6 +15,29 @@ pub trait SignDriver {
     fn healthy(&self, device: &DeviceId) -> bool;
 }
 
+/// What a detector station has counted since it was last read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    /// How many vehicles have passed.
+    pub vehicles: u32,
+    /// Their mean speed. Zero if none has passed.
+    pub speed_kmh: u32,
+    /// How much of the time a vehicle stood over the detector, in thousandths.
+    pub occupancy_permille: u32,
+}
+
+/// The southbound side: reads detector stations.
+pub trait Detectors {
+    /// What a station has counted since the last call. `None` if it does not answer.
+    fn read(&mut self, station: &DeviceId) -> Option<Reading>;
+}
+
+impl<D: Detectors + ?Sized> Detectors for Box<D> {
+    fn read(&mut self, station: &DeviceId) -> Option<Reading> {
+        (**self).read(station)
+    }
+}
+
 /// Saved state could not be read or written.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("state store: {0}")]

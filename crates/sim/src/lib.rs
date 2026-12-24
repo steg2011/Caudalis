@@ -33,7 +33,7 @@ pub use log_disk::{DEADLY, SimLogDisk};
 pub use net::{Endpoint, LinkProfile, Network};
 pub use rng::Rng;
 pub use scenarios::{SCENARIOS, Scenario, run_scenario};
-pub use signs::{SimDisk, SimSigns};
+pub use signs::{SimDetectors, SimDisk, SimSigns};
 pub use versions::{Mix, Release, new_fields};
 pub use workload::{Report, deadly_event, run_seed, run_seed_with};
 pub use world::{WITNESS, World, WorldConfig};

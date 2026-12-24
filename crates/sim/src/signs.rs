@@ -2,7 +2,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use caudalis_fp_agent::{ControllerRejection, SignDriver, StateStore, StoreError};
+use caudalis_fp_agent::{
+    ControllerRejection, Detectors, Reading, SignDriver, StateStore, StoreError,
+};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::{Bytes, DeviceId};
@@ -93,6 +95,27 @@ impl SimSigns {
     /// Takes what the controllers did since the last call.
     pub fn take_changes(&self) -> Vec<SignChange> {
         std::mem::take(&mut self.0.borrow_mut().changes)
+    }
+}
+
+/// Simulated detector stations. Clones share the same traffic.
+#[derive(Clone, Debug, Default)]
+pub struct SimDetectors(Rc<RefCell<BTreeMap<DeviceId, Reading>>>);
+
+impl SimDetectors {
+    /// Sets what a station measures from now on. `None` if it has failed.
+    pub fn set(&self, station: &DeviceId, reading: Option<Reading>) {
+        let stations = &mut self.0.borrow_mut();
+        match reading {
+            Some(reading) => stations.insert(station.clone(), reading),
+            None => stations.remove(station),
+        };
+    }
+}
+
+impl Detectors for SimDetectors {
+    fn read(&mut self, station: &DeviceId) -> Option<Reading> {
+        self.0.borrow().get(station).copied()
     }
 }
 

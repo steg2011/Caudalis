@@ -13,7 +13,7 @@ use caudalis_etcd::{EtcdError, EtcdStore};
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
 use caudalis_host::{Clock, Incoming, Link, LinkConfig, NotAToken, random, subject, token};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest};
-use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Welcome};
+use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, Welcome};
 use caudalis_proto::log::PeerMessage;
 use caudalis_proto::{FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -217,10 +217,12 @@ pub async fn start(
                 subject::node_command(id, "*"),
                 subject::node_ack(id),
                 subject::node_report(id),
+                subject::node_telemetry(id),
                 subject::node_peer(id),
                 subject::hello("*"),
                 subject::ack("*"),
                 subject::report("*"),
+                subject::telemetry("*"),
             ]
         } else {
             Vec::new()
@@ -394,6 +396,8 @@ impl Node {
             }
             (Some("node"), _, Some("report")) => StateReport::decode(payload)
                 .map(|report| self.core.on_report(self.clock.now().uptime, &report)),
+            (Some("node"), _, Some("telemetry")) => Telemetry::decode(payload)
+                .map(|telemetry| self.core.on_telemetry(self.clock.now().wall, &telemetry)),
             (Some("node"), _, Some("peer")) => PeerMessage::decode(payload)
                 .map(|message| self.core.on_peer(self.clock.now().uptime, &message)),
             (Some("field"), Some(field), Some(what)) => {
@@ -407,6 +411,10 @@ impl Node {
                     "report" => {
                         StateReport::decode(payload).map(|report| self.report_from(&field, report))
                     }
+                    "telemetry" => Telemetry::decode(payload).map(|telemetry| {
+                        let telemetry = self.gateway.filter_telemetry(&field, telemetry);
+                        self.send_to_site(|node| subject::node_telemetry(node), &telemetry);
+                    }),
                     _ => Ok(()),
                 }
             }
@@ -459,13 +467,18 @@ impl Node {
     /// Reports go to this site only. The field processor reports to the other site itself.
     fn report_from(&self, field: &FieldProcessorId, report: StateReport) {
         let report = self.gateway.filter_report(field, report);
+        self.send_to_site(|node| subject::node_report(node), &report);
+    }
+
+    /// Sends a message to every core of this site.
+    fn send_to_site(&self, subject: fn(&NodeId) -> String, message: &impl Message) {
         let here = self
             .nodes
             .iter()
             .filter(|(_, node)| node.site == self.site)
             .map(|(id, _)| id);
         for node in here {
-            self.send(node, subject::node_report(node), &report);
+            self.send(node, subject(node), message);
         }
     }
 }

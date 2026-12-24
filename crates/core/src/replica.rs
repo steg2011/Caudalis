@@ -198,6 +198,19 @@ impl<S: LogStore> Replica<S> {
         self.outbox.push((to.clone(), message));
     }
 
+    /// Sends a message to every other node.
+    pub(crate) fn send_to_all(&mut self, body: &Body) {
+        let peers: Vec<_> = self.peers.keys().cloned().collect();
+        for peer in peers {
+            self.send(&peer, body.clone());
+        }
+    }
+
+    /// Whether this is one of the other nodes.
+    pub(crate) fn knows(&self, node: &str) -> bool {
+        self.peers.contains_key(&NodeId::new(node))
+    }
+
     fn send_status(&mut self, to: &NodeId, answer: u64) {
         let answered = self.peers.get(to).is_some_and(|p| p.answer.is_some());
         let status = Status {

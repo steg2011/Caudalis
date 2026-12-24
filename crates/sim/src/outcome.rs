@@ -179,6 +179,7 @@ fn named(alarm: &Alarm) -> Vec<(&PlanId, &DeviceId)> {
         | Alarm::SkippedSignReturned { plan, device } => vec![(plan, device)],
         Alarm::EventSetAside { .. }
         | Alarm::Drift { .. }
+        | Alarm::ShadowMismatch { .. }
         | Alarm::LogDiskFailed
         | Alarm::OverrideDiffers { .. }
         | Alarm::HandoverFailed { .. } => Vec::new(),

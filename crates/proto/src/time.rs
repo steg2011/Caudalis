@@ -70,6 +70,14 @@ clock_reading! {
     Uptime
 }
 
+/// How long a round of measurements lasts, in milliseconds.
+pub const ROUND_MS: u64 = 10_000;
+
+/// The round of measurements that a moment falls in. All machines count alike.
+pub const fn round_of(at: Timestamp) -> u64 {
+    at.0 / ROUND_MS
+}
+
 /// Both clocks of one machine, read at the same moment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Now {

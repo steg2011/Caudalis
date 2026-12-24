@@ -8,11 +8,11 @@
 
 use std::collections::BTreeMap;
 
-use caudalis_proto::field::{AckResult, Command, CommandAck, StateReport};
+use caudalis_proto::field::{AckResult, Command, CommandAck, StateReport, Telemetry};
 use caudalis_proto::{DeviceId, FieldProcessorId};
 use tracing::warn;
 
-/// Which field processor each device is wired to.
+/// Which field processor each device is wired to, detector stations included.
 pub type Routes = BTreeMap<DeviceId, FieldProcessorId>;
 
 /// What to do with a command from the core.
@@ -95,6 +95,15 @@ impl Gateway {
             warn!(field_processor = %from, device, "report for a device it does not own");
         }
         allowed
+    }
+
+    /// Keeps the measurements that the sender may speak for.
+    pub fn filter_telemetry(&self, from: &FieldProcessorId, mut telemetry: Telemetry) -> Telemetry {
+        from.as_str().clone_into(&mut telemetry.field_processor_id);
+        telemetry
+            .measurements
+            .retain(|measured| self.authorises(from, &measured.station_id));
+        telemetry
     }
 
     /// Keeps the parts of a report that the sender may speak for.

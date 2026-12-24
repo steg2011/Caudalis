@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use caudalis_control::{Incident, PlanState, Proposal, RoadModel, fixture};
+use caudalis_control::{Incident, PlanState, Proposal, RoadModel, SpeedRules, fixture};
 use caudalis_core::{
     Alarm, ClearError, CommandDesk, Commander, ConfirmError, DEFAULT_VALIDITY, Dispatch,
     HandoverError, NotInControl, PROVISIONAL_PLAN_TIMEOUT, ProposalId, ProposeError, Replica,
@@ -9,12 +9,12 @@ use caudalis_core::{
 };
 use caudalis_fp_agent::{
     Agent, AgentConfig, DeviceConfig, DeviceKind, PROVISIONAL_ALGORITHM_TIMEOUT,
-    PROVISIONAL_CLAIM_HOLD,
+    PROVISIONAL_CLAIM_HOLD, Reading, Stations,
 };
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{Command, CommandAck, LaneState, OutputValue, StateReport};
+use caudalis_proto::field::{Command, CommandAck, LaneState, OutputValue, StateReport, Telemetry};
 use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{LogRecord, PeerMessage, Records};
 use caudalis_proto::{
@@ -29,8 +29,8 @@ use crate::signs::SignChange;
 use crate::versions::translate;
 use crate::workload::DEADLY_ENTITY;
 use crate::{
-    Endpoint, Event, History, LinkProfile, Mix, Network, NodeClock, Release, Rng, SimDisk,
-    SimLogDisk, SimSigns,
+    Endpoint, Event, History, LinkProfile, Mix, Network, NodeClock, Release, Rng, SimDetectors,
+    SimDisk, SimLogDisk, SimSigns,
 };
 
 /// The site nodes, and the site each is at.
@@ -58,6 +58,8 @@ pub struct WorldConfig {
     pub etcd_leader: Endpoint,
     /// The field processors and the devices on each.
     pub fields: BTreeMap<FieldProcessorId, BTreeMap<DeviceId, DeviceConfig>>,
+    /// The detector stations on each field processor.
+    pub stations: BTreeMap<FieldProcessorId, BTreeSet<DeviceId>>,
     /// The road every node starts with.
     pub road: RoadModel,
     /// The machines that run another release, if any do.
@@ -111,6 +113,7 @@ impl WorldConfig {
                 gantry.lanes = [(1, lane("")), (2, lane("b"))].into();
                 gantry.message = Some(DeviceId::new(format!("msg{n}")));
             }
+            corridor.stations = [("det1".into(), 750), ("det2".into(), 1_000)].into();
         }
         Self::on_road(road, 500, field_links)
     }
@@ -127,12 +130,20 @@ impl WorldConfig {
             let field = FieldProcessorId::new(format!("fp{}", position.div_ceil(metres_each)));
             fields.entry(field).or_default().insert(device, config);
         }
+        let mut stations: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for (station, position) in road.corridors.values().flat_map(|c| &c.stations) {
+            // At the end of the road there is a station after the last field processor.
+            let nearest = position.div_ceil(metres_each).min(fields.len() as u32);
+            let field = FieldProcessorId::new(format!("fp{nearest}"));
+            stations.entry(field).or_default().insert(station.clone());
+        }
         Self {
             field_links,
             wan: LinkProfile::steady(10),
             lan: LinkProfile::steady(1),
             etcd_leader: "a1".into(),
             fields,
+            stations,
             road,
             mix: None,
             algorithm_timeout: PROVISIONAL_ALGORITHM_TIMEOUT,
@@ -151,6 +162,8 @@ enum Channel {
     GatewayToCore,
     ReportToGateway,
     ReportToCore,
+    TelemetryToGateway,
+    TelemetryToCore,
     Peer,
 }
 
@@ -161,6 +174,7 @@ impl Channel {
             Self::CoreToGateway | Self::GatewayToField => ".caudalis.field.v1.Command",
             Self::FieldToGateway | Self::GatewayToCore => ".caudalis.field.v1.CommandAck",
             Self::ReportToGateway | Self::ReportToCore => ".caudalis.field.v1.StateReport",
+            Self::TelemetryToGateway | Self::TelemetryToCore => ".caudalis.field.v1.Telemetry",
             Self::Peer => ".caudalis.log.v1.PeerMessage",
         }
     }
@@ -208,10 +222,13 @@ struct FieldNode {
     clock: NodeClock,
     config: AgentConfig,
     signs: SimSigns,
+    detectors: SimDetectors,
+    stations: BTreeSet<DeviceId>,
     disk: SimDisk,
     crash_downtime: Duration,
     /// `None` while the agent is stopped.
     agent: Option<Agent<SimSigns, SimDisk>>,
+    counter: Option<Stations<SimDetectors>>,
     /// Whether the agent's disk was behind when last looked at.
     unsaved: bool,
     /// One per site.
@@ -234,6 +251,8 @@ pub struct World {
     road: RoadModel,
     mix: Option<Mix>,
     plan_timeout: Duration,
+    /// Nodes whose queue protection has other settings.
+    speed_rules: BTreeMap<Endpoint, SpeedRules>,
     etcd: EtcdCluster,
     last_grant: Option<Event>,
     routes: Routes,
@@ -274,7 +293,8 @@ impl World {
             }
         }
         for (field, devices) in config.fields {
-            for device in devices.keys() {
+            let stations = config.stations.get(&field).cloned().unwrap_or_default();
+            for device in devices.keys().chain(&stations) {
                 routes.insert(device.clone(), field.clone());
             }
             let node = FieldNode {
@@ -288,9 +308,12 @@ impl World {
                     snapshot_every: Duration::from_secs(5),
                 },
                 signs: SimSigns::default(),
+                detectors: SimDetectors::default(),
+                stations,
                 disk: SimDisk::default(),
                 crash_downtime: Duration::ZERO,
                 agent: None,
+                counter: None,
                 unsaved: false,
                 sessions: ["a", "b"]
                     .map(|site| Session::new(nodes_at(site), start))
@@ -312,6 +335,7 @@ impl World {
             road: config.road,
             mix: config.mix,
             plan_timeout: config.plan_timeout,
+            speed_rules: BTreeMap::new(),
             etcd: EtcdCluster::new(
                 machines().map(|(name, _)| name.into()).collect(),
                 config.etcd_leader,
@@ -395,6 +419,13 @@ impl World {
             .collect();
         for desk in desks {
             self.settle(&desk);
+        }
+        let nodes = self.nodes.iter();
+        let counts: Vec<_> = nodes
+            .map(|(node, n)| (node.clone(), n.core.shadow_counts()))
+            .collect();
+        for (node, counts) in counts {
+            self.record(Event::Compared { node, counts });
         }
         self.history
     }
@@ -641,6 +672,28 @@ impl World {
         }
     }
 
+    /// Every detector station.
+    pub fn stations(&self) -> Vec<DeviceId> {
+        let all = self.fields.values().flat_map(|f| &f.stations);
+        all.cloned().collect()
+    }
+
+    /// Sets the traffic at a detector station. `None` if it has failed.
+    pub fn set_traffic(&mut self, station: &DeviceId, traffic: Option<Reading>) {
+        let mut fields = self.fields.values();
+        if let Some(field) = fields.find(|f| f.stations.contains(station)) {
+            field.detectors.set(station, traffic);
+            self.note(format!("traffic at {station}: {traffic:?}"));
+        }
+    }
+
+    /// Gives a site node a release with other settings for queue protection. Call it while
+    /// the node is off.
+    pub fn set_speed_rules(&mut self, node: &Endpoint, rules: SpeedRules) {
+        self.speed_rules.insert(node.clone(), rules);
+        self.record(Event::OtherRules { node: node.clone() });
+    }
+
     /// Makes a sign fail, or repairs it.
     pub fn set_dark(&mut self, device: &DeviceId, dark: bool) {
         if let Some(field) = self.field_of(device).and_then(|f| self.fields.get(&f)) {
@@ -780,6 +833,7 @@ impl World {
         Some(SiteCore::new(
             SiteConfig {
                 plan_timeout: self.plan_timeout,
+                speed_rules: self.speed_rules.get(node).cloned().unwrap_or_default(),
                 ..SiteConfig::default()
             },
             Commander::new(lease, gateways, DEFAULT_VALIDITY),
@@ -1094,6 +1148,17 @@ impl World {
                 }
                 Err(error) => self.note(format!("undecodable report: {error}")),
             },
+            Channel::TelemetryToGateway | Channel::TelemetryToCore => {
+                match Telemetry::decode(bytes) {
+                    Ok(telemetry) if matches!(channel, Channel::TelemetryToGateway) => {
+                        self.gateway_telemetry(&to, &from, telemetry);
+                    }
+                    Ok(telemetry) => {
+                        self.ask(&to, |core, now| core.on_telemetry(now.wall, &telemetry));
+                    }
+                    Err(error) => self.note(format!("undecodable telemetry: {error}")),
+                }
+            }
             Channel::Peer => match PeerMessage::decode(bytes) {
                 Ok(message) => {
                     self.ask(&to, |core, now| core.on_peer(now.uptime, &message));
@@ -1151,11 +1216,17 @@ impl World {
             let Some(node) = self.fields.get_mut(&field) else {
                 continue;
             };
+            let wall = node.clock.read(self.start, self.now);
             let report = node.agent.as_mut().and_then(|a| a.take_report(clock));
-            let Some(report) = report else { continue };
+            let telemetry = node.counter.as_mut().and_then(|c| c.take(wall));
             let servers = node.sessions.iter().filter_map(|s| s.server().cloned());
             for server in servers.collect::<Vec<_>>() {
-                self.send(&field, &server, Channel::ReportToGateway, &report);
+                if let Some(report) = &report {
+                    self.send(&field, &server, Channel::ReportToGateway, report);
+                }
+                if let Some(telemetry) = &telemetry {
+                    self.send(&field, &server, Channel::TelemetryToGateway, telemetry);
+                }
             }
         }
     }
@@ -1332,9 +1403,20 @@ impl World {
         };
         let field = FieldProcessorId::new(field.as_str());
         let report = node.gateway.filter_report(&field, report);
-        let site = NODES.iter().find(|(node, _)| *node == gateway.as_str());
-        for core in site.map(|(_, site)| nodes_at(site)).unwrap_or_default() {
+        for core in peers_of(gateway) {
             self.send(gateway, &core, Channel::ReportToCore, &report);
+        }
+    }
+
+    /// The same for measurements.
+    fn gateway_telemetry(&mut self, gateway: &Endpoint, field: &Endpoint, telemetry: Telemetry) {
+        let Some(node) = self.nodes.get(gateway) else {
+            return;
+        };
+        let field = FieldProcessorId::new(field.as_str());
+        let telemetry = node.gateway.filter_telemetry(&field, telemetry);
+        for core in peers_of(gateway) {
+            self.send(gateway, &core, Channel::TelemetryToCore, &telemetry);
         }
     }
 
@@ -1411,6 +1493,9 @@ impl World {
                 // Has it be recorded either way: starting may settle a command in doubt.
                 node.unsaved = !agent.unsaved();
                 node.agent = Some(agent);
+                let field = node.config.id.clone();
+                let stations = node.stations.clone();
+                node.counter = Some(Stations::new(field, stations, node.detectors.clone()));
             }
             Err(error) => self.record(Event::StartFailed {
                 field: field.clone(),
@@ -1443,6 +1528,12 @@ impl World {
 
 fn owned(names: BTreeSet<&str>) -> BTreeSet<String> {
     names.into_iter().map(str::to_owned).collect()
+}
+
+/// The nodes at the site of this one, itself included.
+fn peers_of(node: &Endpoint) -> Vec<Endpoint> {
+    let site = NODES.iter().find(|(name, _)| *name == node.as_str());
+    site.map(|(_, site)| nodes_at(site)).unwrap_or_default()
 }
 
 fn nodes_at(site: &str) -> Vec<Endpoint> {
