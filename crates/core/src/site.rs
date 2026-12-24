@@ -192,6 +192,14 @@ pub enum Alarm {
     BusLost,
     /// This node cannot save events. If it stops, those that no other node has are lost.
     LogDiskFailed,
+    /// A sign refused what an operator asked of it, when it was told. The event log says what
+    /// was asked.
+    OverrideRefused {
+        /// The sign.
+        device: DeviceId,
+        /// Why.
+        reason: String,
+    },
     /// A device did not hold what the event log said an operator had set. The log now says
     /// what the device holds.
     OverrideDiffers {
@@ -240,7 +248,7 @@ struct Tenure {
     /// Signs that came back into use, or still hold a cleared plan, already reported.
     told: BTreeSet<(PlanId, DeviceId)>,
     /// When an operator last commanded each device.
-    overridden: BTreeMap<DeviceId, Uptime>,
+    overridden: BTreeMap<DeviceId, (Uptime, CommandId)>,
     /// Where control is about to go, and since when.
     handover: Option<(SiteId, Uptime)>,
 }
@@ -479,7 +487,13 @@ impl<S: LogStore> SiteCore<S> {
         let order = Order::operator(value.clone());
         let dispatch = self.commander.issue(now, device, order)?;
         if let Some(tenure) = &mut self.tenure {
-            tenure.overridden.insert(device.clone(), now.uptime);
+            let command = CommandId {
+                device: device.clone(),
+                epoch: dispatch.command.epoch(),
+                sequence: dispatch.command.sequence(),
+            };
+            let sent = (now.uptime, command);
+            tenure.overridden.insert(device.clone(), sent);
         }
         self.write_override(now, epoch, device, value);
         Ok(dispatch)
@@ -776,6 +790,15 @@ impl<S: LogStore> SiteCore<S> {
                 device: command.device,
                 reason: format!("{result:?}: {}", ack.detail),
             });
+            return;
+        }
+        let latest = self.tenure.as_ref();
+        let latest = latest.and_then(|t| t.overridden.get(&command.device));
+        if latest.is_some_and(|(_, latest)| *latest == command) {
+            self.alarms.push(Alarm::OverrideRefused {
+                device: command.device,
+                reason: format!("{:?}: {}", ack.result(), ack.detail),
+            });
         }
     }
 
@@ -1008,7 +1031,9 @@ impl<S: LogStore> SiteCore<S> {
         let mut wrong = Vec::new();
         for (device, report) in self.live.devices() {
             let tenure = self.tenure.as_ref();
-            let sent_at = tenure.and_then(|t| t.overridden.get(device));
+            let sent_at = tenure
+                .and_then(|t| t.overridden.get(device))
+                .map(|(at, _)| at);
             let recent = sent_at.is_some_and(|at| now.uptime.since(*at) < STALE_AFTER);
             let since = sent_at.map_or(self.settled_at(), |at| self.carried_out(*at));
             if recent || !self.live.heard_since(now.uptime, device, since) {

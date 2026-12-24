@@ -144,6 +144,6 @@ value it takes one from the configuration.
 - **Confirm:** 008 A2 (a node not in control refuses and names the site that is, it does not
   pass requests on), A5 (PROVISIONAL identity: a list of names, roles and token hashes in each
   node's configuration), A6 (a new field in the event log), A13 (a browser cannot sign in to
-  the WebSocket yet).
+  the WebSocket yet), A16 (limits on what an override may be, for example 200 km/h), A17.
 - **Read first:** `crates/proto/proto/caudalis/api/v1/api.proto`, then
   `crates/api/src/routes.rs`.

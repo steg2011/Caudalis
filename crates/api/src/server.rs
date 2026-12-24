@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use axum::Extension;
 use caudalis_core::{Dispatch, LogStore, SiteCore};
 use caudalis_host::random;
 use caudalis_node::{Core, LogFile, NodeEvent, NodeHandle, Stopped};
@@ -12,19 +13,18 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::net::TcpListener;
 use tokio::runtime::Builder;
-use tokio::sync::{Semaphore, broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot};
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 
 use crate::board::{Board, Seen, look};
+use crate::visitors::{Patient, Visitors};
 use crate::{Operators, routes};
 
 /// How often readers get something new.
 const REFRESH: Duration = Duration::from_millis(250);
 /// A node that takes longer to answer hangs.
 const HANGS: Duration = Duration::from_secs(1);
-/// How many connections there may be.
-const CONNECTIONS: usize = 512;
 /// How long a client may take to send the head of a request, or its next one.
 const HEAD: Duration = Duration::from_secs(20);
 
@@ -210,12 +210,11 @@ async fn run(site: impl Site, operators: Operators, listener: TcpListener) {
 }
 
 async fn accept(app: Arc<App<impl Site>>, listener: TcpListener) {
-    let service = TowerToHyperService::new(routes::router(app));
-    let connections = Arc::new(Semaphore::new(CONNECTIONS));
+    let router = routes::router(app);
+    let visitors = Visitors::new();
     loop {
-        let Ok(permit) = connections.clone().acquire_owned().await else {
-            return;
-        };
+        // Everybody is let in at once. A request that waits outside until there is a place
+        // could be carried out long after its sender has given up.
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
             Err(error) => {
@@ -225,16 +224,22 @@ async fn accept(app: Arc<App<impl Site>>, listener: TcpListener) {
                 continue;
             }
         };
-        let service = service.clone();
+        let (visitor, sent_away) = visitors.enter();
+        let service = router.clone().layer(Extension(visitor));
         tokio::spawn(async move {
-            let _permit = permit;
             let connection = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEAD)
-                .serve_connection(TokioIo::new(stream), service)
+                .serve_connection(
+                    TokioIo::new(Patient::new(stream)),
+                    TowerToHyperService::new(service),
+                )
                 .with_upgrades();
-            if let Err(error) = connection.await {
-                debug!(%error, "connection ended");
+            tokio::select! {
+                ended = connection => if let Err(error) = ended {
+                    debug!(%error, "connection ended");
+                },
+                () = sent_away => debug!("a stranger was sent away"),
             }
         });
     }
