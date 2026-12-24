@@ -42,6 +42,8 @@ impl Pki {
     /// One that has run out already.
     pub fn issue_expired(&self, site: &str, name: &str, also: &[&str]) -> Tls {
         self.run_with(&["certificate"], &[&[site, name], also].concat(), "0");
+        // It is valid for this second.
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
         self.of(name)
     }
 

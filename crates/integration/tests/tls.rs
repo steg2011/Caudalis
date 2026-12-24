@@ -184,8 +184,6 @@ fn inv_05_21_each_user_of_the_bus_has_its_own_rights() {
             ),
             ("a server", pki.of("bus-a1").client().unwrap()),
         ];
-        // The expired one was valid for this second.
-        tokio::time::sleep(Duration::from_secs(1)).await;
         for (who, tls) in strangers {
             let connected = User::connect(&server, tls).await;
             assert!(connected.is_err(), "{who}");
@@ -397,11 +395,14 @@ fn a_driver_has_only_its_own_signs() {
         );
         let wild = ["driver.*.*.shown", "driver.*.status", ">"];
         let all = [&everything[..], &wild].concat();
+        // All that its drivers say. What a driver may say has been tested above.
         assert_eq!(
             agent.may_subscribe(&all).await,
             these([
                 "driver.one.s1.shown",
+                "driver.one.s2.shown",
                 "driver.one.status",
+                "driver.two.s1.shown",
                 "driver.two.s2.shown",
                 "driver.two.status",
             ])
