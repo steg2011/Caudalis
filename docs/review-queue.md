@@ -112,6 +112,8 @@ value it takes one from the configuration.
   thresholds are provisional and need a traffic engineer), A11 (what the gate asks for:
   no mismatch, enough steps compared, and that the node by itself would set the same limits),
   A12 (whether changes of the road model go through the shadow step is not settled).
+- **Also fixed:** two faults of M4 that longer simulation runs found (006 A15): what a field
+  processor said before a restart, or could not save, was taken for final.
 - **To think about:** a release that changes the algorithm on purpose never passes the gate,
   because ADR 0011 allows no override. That needs a decision before the first such release.
 - **Read first:** `crates/control/src/speed.rs`, `crates/core/src/shadow.rs`.

@@ -140,10 +140,9 @@ impl Road {
         StateReport {
             field_processor_id: "fp1".into(),
             revision: self.revision,
-            serial: 0,
-            boot: 0,
             snapshot: true,
             devices: devices.collect(),
+            ..StateReport::default()
         }
     }
 }
