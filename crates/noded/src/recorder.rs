@@ -338,6 +338,8 @@ impl Writer {
                 open.insert((history, known))
             }
         };
+        // There may be nothing to write for a long time, and people should know all the same.
+        history.answers().await?;
         // First what nobody else might have.
         loop {
             let entries = self.waiting().audit.first(EVENTS);

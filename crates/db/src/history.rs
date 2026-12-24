@@ -60,6 +60,11 @@ impl History {
         rows.iter().map(read).collect()
     }
 
+    /// Fails if the database does not answer.
+    pub async fn answers(&self) -> Result<(), DbError> {
+        within(self.0.client.batch_execute("SELECT")).await
+    }
+
     /// Adds operator events, all or none. They must follow what is there without a gap.
     pub async fn add_events(&self, records: &[LogRecord]) -> Result<(), DbError> {
         let columns: Vec<_> = records.iter().map(EventColumns::new).collect();

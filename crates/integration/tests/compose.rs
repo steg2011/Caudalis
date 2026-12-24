@@ -587,12 +587,13 @@ fn inv_18_26_the_history_tells_what_happened() {
         .lines()
         .filter(|line| line.contains(", by operator"))
         .collect();
-    let values = ["speed 60", "speed 70", "speed 80"];
+    // These wait in memory only, and at 70 every node was killed before a database was back (A6).
+    let values = ["speed 60", "speed 80"];
     let same = |(line, value): (&&str, &str)| line.contains(value) && line.contains("command");
-    assert_eq!(set.len(), 3, "{shown}");
+    assert_eq!(set.len(), 2, "{shown}");
     assert!(set.iter().zip(values).all(same), "{shown}");
     let at = |time: &str| -> f64 { time.trim_end_matches('Z')[17..23].parse().unwrap() };
-    let apart = (at(&set[2][..24]) - at(&changed)).rem_euclid(60.0);
+    let apart = (at(&set[1][..24]) - at(&changed)).rem_euclid(60.0);
     assert!(!(2.0..58.0).contains(&apart), "{changed} {shown}");
 
     // One site alone knows the same, and says that it is alone.
