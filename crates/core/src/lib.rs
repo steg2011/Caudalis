@@ -22,6 +22,6 @@ pub use log::{Extent, LogStore, LogStoreError, StoredLog};
 pub use projection::Projection;
 pub use replica::{Replica, ReplicaConfig};
 pub use site::{
-    Alarm, ClearError, ConfirmError, HandoverError, PlanStatus, ProposalId, ProposeError,
-    SiteConfig, SiteCore,
+    Alarm, ClearError, ConfirmError, HandoverError, PROVISIONAL_PLAN_TIMEOUT, PlanStatus,
+    ProposalId, ProposeError, SiteConfig, SiteCore,
 };

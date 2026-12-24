@@ -15,8 +15,9 @@ value it takes one from the configuration.
 | Question | What the code does now |
 | --- | --- |
 | Break-glass procedure to force one site active | Nothing. A site without the other site and the witness stays passive. |
-| Claim hold time when both sites are unreachable | `hold_time` must be configured; there is no default. The simulator uses 60 s. |
-| Plan acknowledgement timeout | `plan_timeout` must be configured; there is no default. The simulator uses 3 s. |
+| Claim hold time when both sites are unreachable | `claim_hold` in `AgentConfig`. Provisional default 60 s, `PROVISIONAL_CLAIM_HOLD`. |
+| Plan acknowledgement timeout | `plan_timeout` in `SiteConfig`. Provisional default 3 s, `PROVISIONAL_PLAN_TIMEOUT`. |
+| How long the algorithm slot is kept then (not listed in `docs/architecture.md`, but no document gives it) | `algorithm_timeout` in `AgentConfig`. Provisional default 20 s, `PROVISIONAL_ALGORITHM_TIMEOUT`. |
 | Who may sign plugins | Not reached yet. |
 | Operator identity and sessions | Not reached yet. |
 | Operator UI stack | Out of scope of this run. |

@@ -4,10 +4,13 @@ use std::time::Duration;
 use caudalis_control::{Incident, PlanState, Proposal, RoadModel, fixture};
 use caudalis_core::{
     Alarm, ClearError, CommandDesk, Commander, ConfirmError, DEFAULT_VALIDITY, Dispatch,
-    HandoverError, NotInControl, ProposalId, ProposeError, Replica, ReplicaConfig, SiteConfig,
-    SiteCore,
+    HandoverError, NotInControl, PROVISIONAL_PLAN_TIMEOUT, ProposalId, ProposeError, Replica,
+    ReplicaConfig, SiteConfig, SiteCore,
 };
-use caudalis_fp_agent::{Agent, AgentConfig, DeviceConfig, DeviceKind};
+use caudalis_fp_agent::{
+    Agent, AgentConfig, DeviceConfig, DeviceKind, PROVISIONAL_ALGORITHM_TIMEOUT,
+    PROVISIONAL_CLAIM_HOLD,
+};
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_proto::field::output_value::Value;
@@ -130,9 +133,9 @@ impl WorldConfig {
             fields,
             road,
             mix: None,
-            algorithm_timeout: Duration::from_secs(20),
-            claim_hold: Duration::from_secs(60),
-            plan_timeout: Duration::from_secs(3),
+            algorithm_timeout: PROVISIONAL_ALGORITHM_TIMEOUT,
+            claim_hold: PROVISIONAL_CLAIM_HOLD,
+            plan_timeout: PROVISIONAL_PLAN_TIMEOUT,
         }
     }
 }

@@ -54,6 +54,13 @@ pub struct DeviceConfig {
     pub fallback: Option<OutputValue>,
 }
 
+/// PROVISIONAL. The default of `claim_hold` is an open question in `docs/architecture.md`,
+/// listed in `docs/review-queue.md`.
+pub const PROVISIONAL_CLAIM_HOLD: Duration = Duration::from_secs(60);
+
+/// PROVISIONAL. The documents give no default for `algorithm_timeout` either.
+pub const PROVISIONAL_ALGORITHM_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// Settings of one field processor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentConfig {

@@ -20,6 +20,10 @@ use crate::{
     Order, Projection, Replica, STALE_AFTER,
 };
 
+/// PROVISIONAL. The default of `plan_timeout` is an open question in `docs/architecture.md`,
+/// listed in `docs/review-queue.md`.
+pub const PROVISIONAL_PLAN_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Settings of the core.
 #[derive(Clone, Copy, Debug)]
 pub struct SiteConfig {
@@ -35,7 +39,7 @@ pub struct SiteConfig {
 impl Default for SiteConfig {
     fn default() -> Self {
         Self {
-            plan_timeout: Duration::from_secs(3),
+            plan_timeout: PROVISIONAL_PLAN_TIMEOUT,
             reconcile_every: Duration::from_secs(5),
             handover_timeout: Duration::from_millis(500),
         }
