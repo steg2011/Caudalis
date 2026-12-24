@@ -1,7 +1,7 @@
 # Spec 000: Workspace scaffold
 
 - Branch: `scaffold/workspace`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0004, 0012
 
 ## Goal
@@ -48,13 +48,13 @@ Any product behaviour. The crates hold only their doc comments. `just sim`,
   Test: run it twice by hand; CI runs it on a fresh runner.
 - [x] AC4: `just sim`, `just sim-replay 1` and `just integration` print
   "not implemented yet" and exit non-zero. Test: by hand.
-- [ ] AC5: CI runs `scripts/setup.sh` then `just check` on push and pull request.
+- [x] AC5: CI runs `scripts/setup.sh` then `just check` on push and pull request.
 - [x] AC6: The Stop hook blocks when `just check` fails and is silent when it passes.
   Test: `scripts/test-claude-hooks.sh`.
 - [x] AC7: The status line writes `rate_limits` to `.claude/usage.json`, which git ignores.
   Test: `scripts/test-claude-hooks.sh`.
 - [x] AC8 (INV-30): `HashMap`, `HashSet` and system clock calls in `crates/control` fail
-  clippy. Test: by hand, with a temporary violation.
+  clippy. Test: `scripts/test-control-lints.sh`.
 
 ## Plan
 
@@ -65,10 +65,12 @@ Any product behaviour. The crates hold only their doc comments. `just sim`,
 
 ## Handoff
 
-- **Done:** plan steps 1 to 4. `just check` passes. AC1 to AC4 and AC6 to AC8 verified by hand
-  or by `scripts/test-claude-hooks.sh`, including `setup.sh` run twice and its rustup step
-  run with an empty home directory.
-- **Next:** AC5: confirm the first CI run passes. Then milestone M1, spec 001.
+- **Done:** everything. CI passes. Reviewed by a fresh agent and its findings fixed: the Stop
+  hook failed on very long log lines, and the lints missed `elapsed()` and file access.
+- **Next:** milestone M1, spec 001.
 - **Failing:** nothing.
 - **Blocked:** nothing. This session's network policy refuses `get.nexte.st`,
   `sh.rustup.rs` and GitHub release downloads; `setup.sh` needs none of them.
+- **Not tested:** `setup.sh` in a bare Ubuntu container, and the status line in a live
+  terminal. If `CLAUDE_PROJECT_DIR` is not set for status line commands, the script is found
+  only when Claude Code was started in the repository root.

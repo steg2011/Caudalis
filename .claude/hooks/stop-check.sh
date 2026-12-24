@@ -22,5 +22,6 @@ fi
 if output="$(just check 2>&1)"; then
   exit 0
 fi
-jq -n --arg log "$(tail -n 60 <<<"$output")" \
-  '{decision: "block", reason: ("`just check` failed. Fix it, or record it as failing in the spec Handoff.\n\n" + $log)}'
+# The log goes through stdin and is cut by size: one argument may not exceed 128 KiB.
+tail -n 60 <<<"$output" | tail -c 8000 | jq -Rs \
+  '{decision: "block", reason: ("`just check` failed. Fix it, or record it as failing in the spec Handoff.\n\n" + .)}'

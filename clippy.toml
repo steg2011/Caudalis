@@ -3,4 +3,6 @@ allow-expect-in-tests = true
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "time comes from an injected clock (CLAUDE.md)" },
   { path = "std::time::Instant::now", reason = "time comes from an injected clock (CLAUDE.md)" },
+  { path = "std::time::SystemTime::elapsed", reason = "time comes from an injected clock (CLAUDE.md)" },
+  { path = "std::time::Instant::elapsed", reason = "time comes from an injected clock (CLAUDE.md)" },
 ]
