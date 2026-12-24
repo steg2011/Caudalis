@@ -26,8 +26,8 @@ carried out: `caudalis_commands_total` counts `applied`, `refused` and `unconfir
 means that nobody knows. The sign shows the truth, and the next report tells it, every 5 seconds.
 
 1. Only one cabinet? Look at its connection: `caudalis_site_connected` there.
-2. All of them? Then it is the node in control. `caudalis_loop_gap_seconds` above 0.5 means that the
-   machine is too slow, and `caudalis_bus_connected` tells whether it reaches the other servers.
+2. All of them? Then it is the node in control. If `caudalis_loop_gap_seconds` counts rounds longer
+   than 0.5 s, the machine is too slow, and `caudalis_bus_connected` tells whether it reaches the other servers.
    `caudalis handover` to the other site if that one is well.
 
 Tried by: `inv_19_the_metrics_tell_what_happens`

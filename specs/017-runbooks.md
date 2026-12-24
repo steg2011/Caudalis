@@ -54,6 +54,6 @@ the design hopes for, and tests keep the two together.
 ## Handoff
 
 - **Done:** both steps. The runbook for a lease store that has lost everything is played against a real one.
-- **Next:** the names of the metrics as the review of M16 left them, then a review of this.
+- **Next:** the review by a fresh agent.
 - **Failing:** nothing.
 - **Blocked:** nothing.
