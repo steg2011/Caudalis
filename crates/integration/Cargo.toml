@@ -13,6 +13,8 @@ workspace = true
 [features]
 # The tests need Docker. `just integration` turns this on.
 docker = []
+# The lab in deploy/lab, with an image of the programs. `just lab-test` turns this on.
+lab = []
 
 [dependencies]
 caudalis-api.workspace = true
@@ -45,3 +47,7 @@ required-features = ["docker"]
 [[test]]
 name = "api"
 required-features = ["docker"]
+
+[[test]]
+name = "compose"
+required-features = ["lab"]

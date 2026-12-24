@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Plays outages in the lab. COMPOSE_PROJECT_NAME says in which, by default that of `just lab`.
+set -euo pipefail
+export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-caudalis-lab}
+export COMPOSE_FILE=${BASH_SOURCE%/*}/compose.yaml
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: play kill MACHINE...    turns machines off: a1 a2 b1 b2 w fp1 fp2
+       play start MACHINE...   turns them on again
+       play cut NODE...        takes away the network between the sites
+       play mend NODE...       gives it back
+       play signs              what every sign shows
+USAGE
+  exit 2
+}
+
+# Every container on a machine, itself first.
+on() {
+  docker compose config --services | grep -xE "$1|[a-z]+-$1"
+}
+
+[ $# -ge 1 ] || usage
+what=$1
+shift
+case $what in
+  signs)
+    for cabinet in fp1 fp2; do
+      docker compose exec -T "driver-$cabinet" sh -c 'cd /signs && for s in *; do printf "%s: %s\n" "$s" "$(cat "$s")"; done'
+    done
+    exit
+    ;;
+  kill | start | cut | mend) [ $# -ge 1 ] || usage ;;
+  *) usage ;;
+esac
+for machine; do
+  mapfile -t containers < <(on "$machine")
+  [ ${#containers[@]} -gt 0 ] || usage
+  case $what in
+    kill) docker compose kill "${containers[@]}" ;;
+    # The machine first: the others join its network.
+    start) docker compose start "$machine" && docker compose start "${containers[@]}" ;;
+    cut) docker network disconnect "${COMPOSE_PROJECT_NAME}_sites" "$(docker compose ps -q "$machine")" ;;
+    mend) docker network connect --alias "$machine" "${COMPOSE_PROJECT_NAME}_sites" "$(docker compose ps -q "$machine")" ;;
+  esac
+done

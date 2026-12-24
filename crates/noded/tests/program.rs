@@ -1,0 +1,43 @@
+//! Spec 009, AC2 and AC3: the program itself, as systemd starts it. Nothing that it needs is there.
+#![allow(clippy::unwrap_used)]
+
+#[path = "../../host/tests/common/program.rs"]
+mod program;
+
+use program::Program;
+
+const EXE: &str = env!("CARGO_BIN_EXE_caudalis-node");
+
+const NODE: &str = "node a1
+network n
+installation production
+site-node a1 a 127.0.0.1:1
+site-node b1 b 127.0.0.1:2
+etcd http://127.0.0.1:3
+event-log DIR/events
+road DIR/road.conf
+operators DIR/operators.conf
+api 127.0.0.1:0
+health 127.0.0.1:HEALTH
+";
+
+#[test]
+fn a_node_that_is_alone_lives_and_is_not_ready() {
+    let files = [
+        (
+            "road.conf",
+            include_str!("../../../deploy/config/road.conf"),
+        ),
+        ("operators.conf", ""),
+    ];
+    let program = Program::start(EXE, "node", NODE, &files);
+    program.lives_but_is_not_ready();
+}
+
+#[test]
+fn a_mistake_keeps_it_from_starting() {
+    let error = Program::refused(EXE, "bad-node", &NODE.replace("network n", "network"), &[]);
+    assert!(error.contains("line 2: network"), "{error}");
+    let error = Program::refused(EXE, "no-road", NODE, &[]);
+    assert!(error.contains("road.conf"), "{error}");
+}

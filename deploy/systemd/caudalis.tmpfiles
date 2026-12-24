@@ -1,0 +1,3 @@
+# The tokens in operators.conf are hashes, but nobody else needs them.
+d /etc/caudalis 0750 root caudalis -
+d /var/lib/caudalis-etcd 0700 root root -

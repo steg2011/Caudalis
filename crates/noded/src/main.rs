@@ -1,0 +1,64 @@
+//! The program of a site node. Its first argument, or `CAUDALIS_CONFIG`, names the
+//! configuration file, which `deploy/config/node.conf` explains.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use caudalis_api::{Api, ApiConfig, Operators};
+use caudalis_host::{Clock, Health, SystemClock, run_program, start_logging};
+use caudalis_node::{NodeHandle, start};
+use caudalis_noded::{read_config, read_road};
+
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+type Failure = Box<dyn std::error::Error>;
+
+fn main() -> ExitCode {
+    run_program(run)
+}
+
+/// Reads a file, and names it in the error.
+fn read<T, E: std::fmt::Display>(
+    file: &Path,
+    parse: impl FnOnce(&str) -> Result<T, E>,
+) -> Result<T, Failure> {
+    let name = file.display();
+    let text = std::fs::read_to_string(file).map_err(|error| format!("{name}: {error}"))?;
+    parse(&text).map_err(|error| format!("{name}: {error}").into())
+}
+
+fn run(config: &str) -> Result<(), Failure> {
+    let mut config = read_config(config)?;
+    (config.node.road, config.node.routes) = read(&config.road, read_road)?;
+    let api = ApiConfig {
+        listen: config.api,
+        operators: read(&config.operators, str::parse::<Operators>)?,
+    };
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
+    start_logging(clock.clone());
+    let health = Health::new(clock.clone());
+    health.serve(config.health)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let (handle, runner) = start(config.node, clock).await?;
+        let _api = Api::start(handle.clone(), api)?;
+        health.watchdog()?;
+        tokio::select! {
+            () = runner.run() => {}
+            () = look(&handle, &health) => {}
+        }
+        Err("the node has stopped".into())
+    })
+}
+
+/// Asks the core again and again how it is. A node that hangs does not answer.
+async fn look(handle: &NodeHandle, health: &Health) {
+    while let Ok(ready) = handle.ask(|core, now| core.serves(now.uptime)).await {
+        health.turned(ready);
+        tokio::time::sleep(LOOK_EVERY).await;
+    }
+}

@@ -572,6 +572,11 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         events
     }
 
+    /// How many sites can be reached.
+    pub fn sites_connected(&self) -> usize {
+        self.connected.len()
+    }
+
     /// The report that is due to every connected site, if any (ADR 0005).
     pub fn take_report(&mut self, now: Uptime) -> Option<StateReport> {
         let snapshot = now >= self.snapshot_at;

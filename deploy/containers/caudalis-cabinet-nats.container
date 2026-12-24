@@ -1,0 +1,25 @@
+# The bus between the field processor agent and its drivers (spec 007).
+[Unit]
+Description=Caudalis bus of the cabinet
+# Only the agent and the drivers in this cabinet need it, so it does not wait for the way to the
+# sites.
+After=network.target
+StartLimitIntervalSec=0
+
+[Container]
+Image=registry.example.net/caudalis/nats:2.12.3
+ContainerName=caudalis-cabinet-nats
+Exec=--config /etc/nats/nats.conf
+Volume=/etc/caudalis/cabinet-nats.conf:/etc/nats/nats.conf:ro
+Network=host
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=always
+RestartSec=1
+CPUWeight=1000
+
+[Install]
+WantedBy=multi-user.target

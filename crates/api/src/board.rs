@@ -99,7 +99,7 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
         node_id: core.replica().node().as_str().to_owned(),
         site_id: lease.site().as_str().to_owned(),
         release: core.release().to_owned(),
-        ready: epoch.is_some() || core.replica().ready(),
+        ready: core.serves(now.uptime),
         in_control: epoch.is_some(),
         epoch: epoch.unwrap_or_default(),
         site_in_control: lease
@@ -107,6 +107,7 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
             .map(|site| site.as_str().to_owned())
             .unwrap_or_default(),
         shadow: shadow.collect(),
+        lab: core.lab(),
     }
 }
 
@@ -160,6 +161,14 @@ fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
             "",
             Vec::new(),
             "nothing reaches this node: its bus server has failed".to_owned(),
+        ),
+        CoreAlarm::WrongInstallation => (
+            "wrong_installation",
+            "",
+            Vec::new(),
+            "the lease store is of another installation, by its kind or its network: this node takes no \
+             control"
+                .to_owned(),
         ),
         CoreAlarm::LogDiskFailed => (
             "log_disk_failed",

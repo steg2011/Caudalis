@@ -137,7 +137,7 @@ value it takes one from the configuration.
 - **Read first:** `crates/proto/proto/caudalis/plugin/v1/plugin.proto`, then
   `crates/fp-agent/src/driver_link.rs` and `crates/plugin-sdk/src/single.rs`.
 
-## M8 Operator API
+## M8 Operator API: pull request 9, merged 2026-12-24 as fc77be2
 
 - **Added:** `crates/api`: HTTP with JSON made from protobuf messages, a WebSocket that sends
   a snapshot and then every change, three roles, and a client. Events now name the operator.
@@ -147,3 +147,14 @@ value it takes one from the configuration.
   the WebSocket yet), A16 (limits on what an override may be, for example 200 km/h), A17.
 - **Read first:** `crates/proto/proto/caudalis/api/v1/api.proto`, then
   `crates/api/src/routes.rs`.
+
+## M9 Programs, units, health and a lab in Docker
+
+- **Added:** the programs `caudalis-node` and `caudalis-fp-agent` with their configuration files,
+  `/healthz` and `/readyz`, the systemd watchdog, units and Quadlet files in `deploy/`, a lab of
+  two sites, a witness and two cabinets (`just lab`), and a mark in the lease store that keeps
+  nodes of a lab, or of another network, from its leases.
+- **Confirm:** 009 A2 (a text format of our own for configuration), A5 (a program that hangs for
+  10 s is restarted), A7 and A8 (the mark), A12 (limits for times), A9 (images need a signature. The key and the registry
+  are placeholders, because who may sign is open).
+- **Read first:** `deploy/README.md`, then `crates/etcd/src/lib.rs` for the mark.

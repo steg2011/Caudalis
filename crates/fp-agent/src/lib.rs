@@ -9,6 +9,7 @@
 
 mod acceptance;
 mod agent;
+mod config;
 mod driver_link;
 pub mod host;
 mod ports;
@@ -23,6 +24,7 @@ pub use agent::{
     Agent, AgentConfig, AgentEvent, DeviceConfig, DeviceKind, MaintenanceError,
     PROVISIONAL_ALGORITHM_TIMEOUT, PROVISIONAL_CLAIM_HOLD, StartError,
 };
+pub use config::{Program, read_config};
 pub use driver_link::{Answered, DriverLink, DriverStep};
 pub use ports::{ControllerRejection, Detectors, Reading, SignDriver, StateStore, StoreError};
 pub use remote_signs::{DriversConfig, DriversError, RemoteSigns};

@@ -1,0 +1,24 @@
+# The bus of a site node. Every node has its own, and they do not form a cluster.
+[Unit]
+Description=Caudalis bus
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Container]
+Image=registry.example.net/caudalis/nats:2.12.3
+ContainerName=caudalis-nats
+Exec=--config /etc/nats/nats.conf
+Volume=/etc/caudalis/nats.conf:/etc/nats/nats.conf:ro
+Network=host
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=always
+RestartSec=1
+CPUWeight=1000
+
+[Install]
+WantedBy=multi-user.target

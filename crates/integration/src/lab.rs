@@ -342,7 +342,13 @@ impl Lab {
 
     /// Starts a node's own program. Its etcd member and bus server run already.
     pub fn start_node(&self, node: &'static str) {
-        let (config, record) = (self.node_config(node), self.record.clone());
+        self.start_node_as(node, false);
+    }
+
+    /// The same, as a node of a lab or of a production network.
+    pub fn start_node_as(&self, node: &'static str, lab: bool) {
+        let (mut config, record) = (self.node_config(node), self.record.clone());
+        config.site.lab = lab;
         let (ready, handle) = std::sync::mpsc::channel();
         let main = async move {
             let started = caudalis_node::start(config, record.clock.clone()).await;

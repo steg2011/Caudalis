@@ -9,14 +9,16 @@
 //! Needs etcd 3.5.10 or later (spec 005, A6). Before that, a member that is no longer leader
 //! can still confirm a keep-alive.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use caudalis_lease::{LeaseId, Scope, StoreOp, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_proto::lease::Holder;
 use caudalis_proto::{Message, NodeId, SiteId};
 use etcd_client::{
-    Client, Compare, CompareOp, ConnectOptions, LeaseGrantOptions, PutOptions, Txn, TxnOp,
-    TxnOpResponse,
+    Client, Compare, CompareOp, ConnectOptions, GetOptions, LeaseGrantOptions, PutOptions, Txn,
+    TxnOp, TxnOpResponse,
 };
 use tracing::{debug, error};
 
@@ -25,6 +27,30 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_millis(500);
 /// How often to try to take a free lease again if another node changed the epoch meanwhile.
 const MAX_TRIES: u32 = 3;
+
+/// Says which installation the lease store belongs to, as text. Whoever takes a lease first
+/// writes it, and nobody ever changes it.
+const MARK: &str = "caudalis/installation";
+/// Where all leases are.
+const LEASES: &str = "caudalis/lease/";
+
+/// The installation that a node belongs to. Every node of it must say the same, or two of them
+/// could hold different leases for the same signs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installation {
+    /// For development. May run unsigned plugins, so it must never hold the lease of a
+    /// production network (ADR 0010).
+    pub lab: bool,
+    /// Its name.
+    pub network: String,
+}
+
+impl Installation {
+    fn mark(&self) -> String {
+        let kind = if self.lab { "lab" } else { "production" };
+        format!("{kind} {}", self.network)
+    }
+}
 
 /// Why a member gave no answer.
 #[derive(Debug, thiserror::Error)]
@@ -44,6 +70,9 @@ pub enum EtcdError {
     /// Others kept changing the epoch.
     #[error("too many others are taking the lease")]
     Contended,
+    /// A lab node at the store of a production network, the other way round, or another network.
+    #[error("the lease store is of another installation")]
+    OtherInstallation,
     /// There is no such member in the configuration.
     #[error("no endpoint {0}")]
     NoEndpoint(usize),
@@ -54,12 +83,15 @@ pub enum EtcdError {
 pub struct EtcdStore {
     /// One client each, so that the lease manager decides whom to ask.
     members: Vec<Client>,
+    installation: Installation,
+    /// The last member to answer has the mark of another installation. Shared by all clones.
+    foreign: Arc<AtomicBool>,
 }
 
 impl EtcdStore {
     /// Prepares a connection to each endpoint, given as URLs with the nearest first. Does
     /// not wait for any of them.
-    pub async fn new(endpoints: &[String]) -> Result<Self, EtcdError> {
+    pub async fn new(endpoints: &[String], installation: Installation) -> Result<Self, EtcdError> {
         let options = ConnectOptions::new()
             .with_connect_timeout(CONNECT_TIMEOUT)
             .with_keep_alive(PING_EVERY, PING_EVERY)
@@ -69,7 +101,17 @@ impl EtcdStore {
         for endpoint in endpoints {
             members.push(Client::connect([endpoint], Some(options.clone())).await?);
         }
-        Ok(Self { members })
+        Ok(Self {
+            members,
+            installation,
+            foreign: Arc::default(),
+        })
+    }
+
+    /// Is this the lease store of another installation, as far as the last answer shows? Then it
+    /// gives no answers.
+    pub fn is_foreign(&self) -> bool {
+        self.foreign.load(Ordering::Relaxed)
     }
 
     /// How many members there are to ask.
@@ -81,10 +123,20 @@ impl EtcdStore {
     /// manager then asks again.
     pub async fn ask(&self, request: &StoreRequest) -> Option<StoreReply> {
         match self.perform(request).await {
-            Ok(outcome) => Some(StoreReply {
-                id: request.id,
-                outcome,
-            }),
+            Ok(outcome) => {
+                self.foreign.store(false, Ordering::Relaxed);
+                Some(StoreReply {
+                    id: request.id,
+                    outcome,
+                })
+            }
+            Err(error @ EtcdError::OtherInstallation) => {
+                // Said once, when it is found.
+                if !self.foreign.swap(true, Ordering::Relaxed) {
+                    error!(installation = ?self.installation, %error);
+                }
+                None
+            }
             Err(error @ EtcdError::Etcd(_)) => {
                 debug!(endpoint = request.endpoint, %error, "etcd did not answer");
                 None
@@ -98,8 +150,11 @@ impl EtcdStore {
 
     async fn perform(&self, request: &StoreRequest) -> Result<StoreOutcome, EtcdError> {
         let member = self.members.get(request.endpoint).cloned();
+        let client = member.ok_or(EtcdError::NoEndpoint(request.endpoint))?;
         let mut member = Member {
-            client: member.ok_or(EtcdError::NoEndpoint(request.endpoint))?,
+            client,
+            mark: self.installation.mark(),
+            lab: self.installation.lab,
             keys: Keys::new(&request.scope),
         };
         match &request.op {
@@ -144,6 +199,8 @@ struct State {
     /// When the epoch was last changed, or zero.
     epoch_revision: i64,
     reserved_for: Option<SiteId>,
+    /// The store has the mark of this installation. It has none before the first lease.
+    marked: bool,
 }
 
 impl State {
@@ -167,11 +224,14 @@ impl State {
 
 struct Member {
     client: Client,
+    /// The mark of this node's installation.
+    mark: String,
+    lab: bool,
     keys: Keys,
 }
 
 impl Member {
-    /// Reads all of it in one transaction, which needs a quorum.
+    /// Reads all of it in one transaction, which needs a quorum. Fails if the store is not ours.
     async fn read(&mut self) -> Result<State, EtcdError> {
         let Keys {
             holder,
@@ -179,6 +239,16 @@ impl Member {
             reserved,
         } = &self.keys;
         let gets = [holder, last, reserved].map(|key| TxnOp::get(key.as_str(), None));
+        let any = GetOptions::new()
+            .with_prefix()
+            .with_limit(1)
+            .with_keys_only();
+        let gets = gets.into_iter().chain([
+            TxnOp::get(MARK, None),
+            // Whether anybody has ever held a lease here.
+            TxnOp::get(LEASES, Some(any)),
+        ]);
+        let gets: Vec<_> = gets.collect();
         let reply = self.client.txn(Txn::new().and_then(gets)).await?;
         let mut values = Vec::new();
         for reply in reply.op_responses() {
@@ -187,8 +257,17 @@ impl Member {
             };
             values.push(reply.kvs().first().cloned());
         }
-        let [holder, last, reserved] =
-            <[_; 3]>::try_from(values).map_err(|_| EtcdError::Incomplete)?;
+        let [holder, last, reserved, mark, used] =
+            <[_; 5]>::try_from(values).map_err(|_| EtcdError::Incomplete)?;
+        // Leases without a mark are from a release that wrote none, or somebody has removed it.
+        // They may be those of real signs.
+        let ours = match &mark {
+            Some(mark) => mark.value() == self.mark.as_bytes(),
+            None => used.is_none() || !self.lab,
+        };
+        if !ours {
+            return Err(EtcdError::OtherInstallation);
+        }
         let decode = |value: &[u8], what| Holder::decode(value).map_err(|_| foreign(what));
         let holder = match holder {
             Some(kv) => Some((
@@ -215,6 +294,7 @@ impl Member {
             epoch,
             epoch_revision,
             reserved_for,
+            marked: mark.is_some(),
         })
     }
 
@@ -260,15 +340,22 @@ impl Member {
                 reserved,
             } = &self.keys;
             let is = CompareOp::Equal;
+            let mark = if state.marked {
+                Compare::value(MARK, is, self.mark.as_str())
+            } else {
+                Compare::version(MARK, is, 0)
+            };
             let unchanged = [
                 Compare::version(holder_key.as_str(), is, 0),
                 Compare::mod_revision(last.as_str(), is, state.epoch_revision),
+                mark,
             ];
             let with_lease = PutOptions::new().with_lease(id);
             let take = [
                 TxnOp::put(holder_key.as_str(), holder.clone(), Some(with_lease)),
                 TxnOp::put(last.as_str(), holder, None),
                 TxnOp::delete(reserved.as_str(), None),
+                TxnOp::put(MARK, self.mark.as_str(), None),
             ];
             let take = Txn::new().when(unchanged).and_then(take);
             if self.client.txn(take).await?.succeeded() {

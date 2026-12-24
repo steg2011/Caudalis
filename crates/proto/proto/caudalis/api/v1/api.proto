@@ -38,6 +38,8 @@ message NodeStatus {
   // How this node's algorithms compare with those of each release that was in control
   // (ADR 0011).
   repeated ShadowCount shadow = 8;
+  // This installation is for development. It may run unsigned plugins.
+  bool lab = 9;
 }
 
 message ShadowCount {

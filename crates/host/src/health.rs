@@ -1,0 +1,281 @@
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::net::UnixDatagram;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use tracing::{info, warn};
+
+use crate::Clock;
+
+/// How long a loop may stand still before the program counts as hanging.
+pub const HANGS_AFTER: Duration = Duration::from_secs(5);
+/// How long to wait for an answer.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// How long somebody may take to ask. Others wait meanwhile, and must still get an answer.
+const ASK_WITHIN: Duration = Duration::from_millis(500);
+/// The longest question. Nobody needs more.
+const LONGEST: usize = 4_096;
+
+/// What a program says of itself. Its loop writes, others read.
+#[derive(Clone)]
+pub struct Health {
+    clock: Arc<dyn Clock>,
+    state: Arc<State>,
+}
+
+#[derive(Default)]
+struct State {
+    turned_at: AtomicU64,
+    ready: AtomicBool,
+}
+
+impl Health {
+    /// Of a program that is starting. It has [`HANGS_AFTER`] until its loop must turn.
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
+        let health = Self {
+            clock,
+            state: Arc::default(),
+        };
+        health.turned(false);
+        health
+    }
+
+    /// The loop has turned. `ready` says whether the program can do its work.
+    pub fn turned(&self, ready: bool) {
+        let now = self.clock.now().uptime.as_millis();
+        self.state.turned_at.store(now, Ordering::Relaxed);
+        self.state.ready.store(ready, Ordering::Relaxed);
+    }
+
+    /// Whether the loop turns.
+    pub fn healthy(&self) -> bool {
+        let turned_at = self.state.turned_at.load(Ordering::Relaxed);
+        let now = self.clock.now().uptime.as_millis();
+        u128::from(now.saturating_sub(turned_at)) < HANGS_AFTER.as_millis()
+    }
+
+    /// Whether the program can do its work.
+    pub fn ready(&self) -> bool {
+        self.healthy() && self.state.ready.load(Ordering::Relaxed)
+    }
+
+    /// Answers `GET /healthz` and `GET /readyz` for as long as the program runs, on a thread
+    /// of its own, so that it can answer when everything else hangs. Returns the address.
+    pub fn serve(&self, listen: SocketAddr) -> io::Result<SocketAddr> {
+        let listener = TcpListener::bind(listen)?;
+        let address = listener.local_addr()?;
+        let health = self.clone();
+        let thread = std::thread::Builder::new().name("health".to_owned());
+        thread.spawn(move || {
+            for stream in listener.incoming() {
+                // Somebody who hung up, or is slow. The next one may do better.
+                let _ = stream.and_then(|stream| health.answer(stream));
+            }
+        })?;
+        info!(%address, "health endpoints started");
+        Ok(address)
+    }
+
+    /// One request, one answer.
+    fn answer(&self, mut stream: TcpStream) -> io::Result<()> {
+        stream.set_write_timeout(Some(ASK_WITHIN))?;
+        let began = self.clock.now().uptime;
+        let mut asked = Vec::new();
+        let mut part = [0; 512];
+        while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+            // For the whole question, not for each part of it. A timeout of zero is an error.
+            let left = ASK_WITHIN.saturating_sub(self.clock.now().uptime.since(began));
+            stream.set_read_timeout(Some(left))?;
+            let read = stream.read(&mut part)?;
+            if read == 0 || asked.len() + read > LONGEST {
+                return Ok(());
+            }
+            asked.extend(part.iter().take(read));
+        }
+        let line = asked.split(|byte| *byte == b'\r').next();
+        let (status, body) = match line.unwrap_or_default() {
+            b"GET /healthz HTTP/1.1" | b"GET /healthz HTTP/1.0" => yes_or_no(self.healthy()),
+            b"GET /readyz HTTP/1.1" | b"GET /readyz HTTP/1.0" => yes_or_no(self.ready()),
+            _ => ("404 Not Found", "there is /healthz and /readyz\n"),
+        };
+        let length = body.len();
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {length}\r\n\
+             connection: close\r\n\r\n{body}"
+        )
+    }
+
+    /// Tells systemd that the program has started, and then again and again that its loop
+    /// turns, if systemd wants to know. Runs for as long as the program.
+    pub fn watchdog(&self) -> io::Result<()> {
+        let Some(socket) = std::env::var_os("NOTIFY_SOCKET") else {
+            return Ok(());
+        };
+        let every = std::env::var("WATCHDOG_USEC").ok();
+        let every = every.and_then(|micros| micros.parse().ok());
+        self.notify(socket, every.map(Duration::from_micros))
+    }
+
+    fn notify(&self, socket: std::ffi::OsString, watchdog: Option<Duration>) -> io::Result<()> {
+        let sender = UnixDatagram::unbound()?;
+        let address = notify_address(&socket)?;
+        sender.send_to_addr(b"READY=1", &address)?;
+        let Some(watchdog) = watchdog else {
+            return Ok(());
+        };
+        let health = self.clone();
+        let thread = std::thread::Builder::new().name("watchdog".to_owned());
+        thread.spawn(move || {
+            loop {
+                if health.healthy() {
+                    if let Err(error) = sender.send_to_addr(b"WATCHDOG=1", &address) {
+                        warn!(%error, "systemd not told");
+                    }
+                } else {
+                    warn!("the loop stands still");
+                }
+                std::thread::sleep(watchdog / 3);
+            }
+        })?;
+        Ok(())
+    }
+}
+
+/// systemd gives a path, or a name that starts with `@` and exists only in memory.
+fn notify_address(name: &std::ffi::OsStr) -> io::Result<std::os::unix::net::SocketAddr> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::ffi::OsStrExt;
+    match name.as_bytes().split_first() {
+        Some((b'@', name)) => std::os::unix::net::SocketAddr::from_abstract_name(name),
+        _ => std::os::unix::net::SocketAddr::from_pathname(name),
+    }
+}
+
+fn yes_or_no(yes: bool) -> (&'static str, &'static str) {
+    if yes {
+        ("200 OK", "ok\n")
+    } else {
+        ("503 Service Unavailable", "no\n")
+    }
+}
+
+/// Asks a program for `healthz` or `readyz`. True if it said yes.
+pub fn probe(address: SocketAddr, what: &str) -> io::Result<bool> {
+    let mut stream = TcpStream::connect_timeout(&address, PATIENCE)?;
+    stream.set_read_timeout(Some(PATIENCE))?;
+    write!(stream, "GET /{what} HTTP/1.1\r\nhost: {address}\r\n\r\n")?;
+    let mut answer = Vec::new();
+    stream.take(LONGEST as u64).read_to_end(&mut answer)?;
+    Ok(answer.starts_with(b"HTTP/1.1 200 "))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use caudalis_proto::{Now, Uptime};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Hand(AtomicU64);
+
+    impl Clock for Hand {
+        fn now(&self) -> Now {
+            Now {
+                uptime: Uptime::from_millis(self.0.load(Ordering::Relaxed)),
+                ..Now::default()
+            }
+        }
+    }
+
+    fn health() -> (Arc<Hand>, Health) {
+        let clock = Arc::new(Hand::default());
+        (clock.clone(), Health::new(clock))
+    }
+
+    /// AC2.
+    #[test]
+    fn the_endpoints_tell_the_truth() {
+        let (clock, health) = health();
+        let address = health.serve(([127, 0, 0, 1], 0).into()).unwrap();
+        let ask = |what| probe(address, what).unwrap();
+        // Starting.
+        assert!(ask("healthz") && !ask("readyz"));
+        health.turned(true);
+        assert!(ask("healthz") && ask("readyz"));
+        clock.0.store(4_999, Ordering::Relaxed);
+        assert!(ask("readyz"));
+        clock.0.store(5_000, Ordering::Relaxed);
+        assert!(!ask("healthz") && !ask("readyz"));
+        health.turned(false);
+        assert!(ask("healthz") && !ask("readyz"));
+        assert!(!ask("other"));
+        let mut endless = TcpStream::connect(address).unwrap();
+        let _ = endless.write_all(&[b'x'; 2 * LONGEST]);
+        assert!(ask("healthz"));
+    }
+
+    /// Somebody who says nothing, or too little at a time, does not keep others from an answer.
+    #[test]
+    fn slow_people_do_not_hold_up_others() {
+        let clock = Arc::new(crate::SystemClock::new().unwrap());
+        let address = Health::new(clock).serve(([127, 0, 0, 1], 0).into());
+        let address = address.unwrap();
+        let _quiet = TcpStream::connect(address).unwrap();
+        assert!(probe(address, "healthz").unwrap());
+        let mut slow = TcpStream::connect(address).unwrap();
+        slow.write_all(b"GET").unwrap();
+        std::thread::spawn(move || {
+            while slow.write_all(b" ").is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        for _ in 0..3 {
+            assert!(probe(address, "healthz").unwrap());
+        }
+    }
+
+    /// AC3.
+    #[test]
+    fn the_watchdog_is_fed_while_the_loop_turns() {
+        let (clock, health) = health();
+        let path = std::env::temp_dir().join(format!("caudalis-notify-{:x}", crate::random()));
+        let systemd = UnixDatagram::bind(&path).unwrap();
+        systemd
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let hear = || {
+            let mut said = [0; 32];
+            let length = systemd.recv(&mut said).ok()?;
+            Some(String::from_utf8(said[..length].to_vec()).unwrap())
+        };
+        let watchdog = Duration::from_millis(60);
+        health.notify(path.clone().into(), Some(watchdog)).unwrap();
+        assert_eq!(hear().as_deref(), Some("READY=1"));
+        for _ in 0..3 {
+            assert_eq!(hear().as_deref(), Some("WATCHDOG=1"));
+        }
+        clock.0.store(5_000, Ordering::Relaxed);
+        // One may have been on its way.
+        let _ = hear();
+        assert_eq!(hear(), None);
+        health.turned(true);
+        assert_eq!(hear().as_deref(), Some("WATCHDOG=1"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_socket_without_a_file_is_an_address() {
+        let address = notify_address("@caudalis/test".as_ref()).unwrap();
+        assert!(address.as_pathname().is_none());
+        assert!(
+            notify_address("/run/systemd/notify".as_ref())
+                .unwrap()
+                .as_pathname()
+                .is_some()
+        );
+    }
+}

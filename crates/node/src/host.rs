@@ -10,7 +10,7 @@ use caudalis_core::{
     Alarm, Commander, DEFAULT_VALIDITY, Dispatch, LogStoreError, Replica, ReplicaConfig,
     SiteConfig, SiteCore,
 };
-use caudalis_etcd::{EtcdError, EtcdStore};
+use caudalis_etcd::{EtcdError, EtcdStore, Installation};
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
 use caudalis_host::{
     BadServer, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, check_server, random,
@@ -198,7 +198,11 @@ pub async fn start(
         token(plugin)?;
     }
     let now = clock.now();
-    let store = EtcdStore::new(&config.etcd).await?;
+    let installation = Installation {
+        lab: config.site.lab,
+        network: config.scope.0.clone(),
+    };
+    let store = EtcdStore::new(&config.etcd, installation).await?;
     let lease = LeaseConfig::new(
         config.scope.clone(),
         config.id.clone(),
@@ -272,6 +276,7 @@ pub async fn start(
         clock,
         core,
         store,
+        said_foreign: false,
         sessions: BTreeMap::new(),
         plugins: config
             .plugins
@@ -342,6 +347,8 @@ struct Node {
     core: Core,
     gateway: Gateway,
     store: EtcdStore,
+    /// Operators have been told that the lease store is not ours.
+    said_foreign: bool,
     links: BTreeMap<NodeId, Link>,
     sessions: BTreeMap<FieldProcessorId, Session>,
     /// Limits how much each integration may ask at once.
@@ -442,6 +449,10 @@ impl Node {
 
     /// Sends and tells what followed from the last call to the core.
     fn pass_on(&mut self) {
+        let foreign = self.store.is_foreign();
+        if foreign != std::mem::replace(&mut self.said_foreign, foreign) && foreign {
+            self.tell(NodeEvent::Alarm(Alarm::WrongInstallation));
+        }
         for alarm in self.core.take_alarms() {
             warn!(node = %self.id, ?alarm, "alarm");
             self.tell(NodeEvent::Alarm(alarm));
