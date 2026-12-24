@@ -1,0 +1,149 @@
+# Alarms
+
+Operators see alarms in their console. Each node shows only its own, and forgets them when it stops, so
+those of a node in the background are seen only by whoever asks that node. A node that is not ready lets
+no console in: look in its journal. `caudalis history events FROM UNTIL` lists old ones. The metric
+`caudalis_alarms_total` counts them by kind. The headings below are the kinds.
+
+## not_acknowledged
+
+**What it means.** The signs that it names have not confirmed a plan, or that it was cleared, within
+3 seconds (`plan-timeout`). After a change of control it can also mean that they do not show what the
+event log says.
+
+**By itself.** The rest of the plan stands. A command is sent once, so a sign that did not get it stays
+without its part.
+
+**Do.** Look at the signs that are named, by camera if you can. The plan is only complete with all of
+them. Ask for a new proposal, which is worked out around signs that are silent or dark. If it was the
+clearing of a plan that was not confirmed, the sign still shows its part: clear the same plan again. Then see
+[A sign does not obey](signs.md#a-sign-does-not-obey).
+
+## rejected
+
+**What it means.** The controller of a sign refused its part of a plan, and the reason is in the
+alarm. An arrow that conflicts with something in the cabinet, for example.
+
+**By itself.** The sign shows what it showed before and takes no part in the plan. If it refused later,
+because something else ended that had hidden the plan on it, the field processor asks it again
+every second.
+
+**Do.** Do not count on this sign. Ask for a new proposal if the plan makes no sense without it. If the
+reason is not about traffic, somebody has to look at the controller.
+
+## sign_lost
+
+**What it means.** A sign had confirmed a plan and does not follow it any more: it is dark, silent, in
+the hands of somebody at the cabinet, or its field processor has lost its memory.
+
+**By itself.** Nothing. The plan is never worked out again behind the operator's back (ADR 0007).
+
+**Do.** Ask for a new proposal and confirm it. It is worked out around that sign.
+
+## skipped_sign_returned
+
+**What it means.** A sign works again that a plan was worked out around. It may show a higher limit
+than its neighbours.
+
+**By itself.** Nothing.
+
+**Do.** Ask for a new proposal and confirm it.
+
+## event_set_aside
+
+**What it means.** This node could not work in an entry of the event log, three times. It goes on
+without it, so what it knows of a plan or an incident may be incomplete.
+
+**By itself.** The entry stays in the log and goes to the other nodes. Every node of the same release
+will set it aside too.
+
+**Do.** This is a fault in the program. Keep the journal and the entry, which `caudalis history events`
+lists by its number, and report it. Compare open plans and incidents with the road. If only the newer
+of two releases does this, go back: [Handover](handover.md#back-after-an-upgrade).
+
+## drift
+
+**What it means.** Two nodes made different pictures of a corridor from the same events.
+
+**By itself.** The node that is not in control takes the picture of the other one.
+
+**Do.** This is a fault in the program or in a memory chip. Report it with the journals of both nodes. If
+it is always the same node, take it out and test its memory.
+
+## shadow_mismatch
+
+**What it means.** From the same measurements, this node worked out other speed limits than the node in
+control. That is expected only while two releases or two versions of the road run.
+
+**By itself.** The gate stays shut: `caudalis handover` to that release or road is refused.
+
+**Do.** Go no further with the upgrade. [Handover](handover.md#it-is-refused) has the rest. If both run
+the same release and road, report it like [drift](#drift).
+
+## bus_lost
+
+**What it means.** Nothing reaches this node, not even what it sends itself. Its NATS server has failed.
+
+**By itself.** If it was in control it gives that up, and another node takes over. systemd starts the
+server again.
+
+**Do.** See [The bus of a node](nodes.md#the-bus-of-a-node-has-failed).
+
+## wrong_installation
+
+**What it means.** The lease store belongs to another installation: a lab and not production, or a
+network of another name.
+
+**By itself.** This node never takes control.
+
+**Do.** Compare `network`, `installation` and `etcd` in its `node.conf` with those of the other nodes. Never
+change what the lease store says: whoever does that can put two nodes in control of the same signs.
+
+## road_refused
+
+**What it means.** This node does not run the version of the road that it was assigned. The alarm says
+why.
+
+**By itself.** It goes on with the last version that worked.
+
+**Do.** See [A version is refused](road.md#a-version-is-refused). Two texts are about something else.
+"the database knows only an older assignment than this node" comes after a restore of the database:
+[The database is gone](databases.md#the-database-with-the-versions-of-the-road-is-gone). "nobody knows which site is in control" comes when etcd does not
+answer: [Nobody is in control](nobody-in-control.md).
+
+## log_disk_failed
+
+**What it means.** This node cannot save events. If it stops now, those that no other node has are
+lost.
+
+**By itself.** The node in control goes on, because the road matters more. A node that cannot save does
+not take control.
+
+**Do.** See [The disk of a node](nodes.md#the-disk-of-a-node-fails). Do not restart it before another node
+has the events.
+
+## override_refused
+
+**What it means.** The controller of a sign refused what an operator asked for.
+
+**By itself.** The sign shows what it showed before.
+
+**Do.** Tell the operator, who may think that it worked. See
+[A sign does not obey](signs.md#a-sign-does-not-obey).
+
+## override_differs
+
+**What it means.** The event log said that an operator had set a sign, and the sign holds something else,
+or the other way round. It happens after the loss of a site or of the memory of a field processor.
+
+**By itself.** The log now says what the sign holds. The sign is not changed.
+
+**Do.** Ask the operator what the sign should show, and set or release it.
+
+## handover_failed
+
+**What it means.** Control did not go to the other site as somebody had asked.
+
+**By itself.** It stays where it is. If the lease was lost meanwhile, any node may have taken it.
+
+**Do.** `caudalis status`, and then [Handover](handover.md#it-is-called-off).

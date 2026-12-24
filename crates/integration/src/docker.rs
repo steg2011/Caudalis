@@ -78,6 +78,14 @@ impl Docker {
         docker(&[&["exec", "--user", user, &self.container(machine)], command].concat())
     }
 
+    /// The start of a shell script that runs here, in which this program runs in that container.
+    pub fn in_container(&self, machine: &str, program: &str, options: &str) -> String {
+        let container = self.container(machine);
+        format!(
+            "{program}() {{ docker exec --interactive {container} {program} {options} \"$@\"; }}\n"
+        )
+    }
+
     /// Has a program read its files again.
     pub fn hang_up(&self, machine: &str) {
         docker(&["kill", "--signal", "HUP", &self.container(machine)]).unwrap();
