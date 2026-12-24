@@ -9,3 +9,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+caudalis-core.workspace = true
+caudalis-fp-agent.workspace = true
+caudalis-gateway.workspace = true
+caudalis-proto.workspace = true

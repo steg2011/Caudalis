@@ -6,3 +6,23 @@
 //!
 //! What does not: product behaviour. The simulator hosts the real crates and must not
 //! reimplement what it is checking.
+//!
+//! Start with [`run_seed`] for a random run, or build a [`World`] to script one.
+
+mod checks;
+mod clock;
+mod history;
+mod net;
+mod rng;
+mod signs;
+mod workload;
+mod world;
+
+pub use checks::{Violation, check};
+pub use clock::NodeClock;
+pub use history::{Entry, Event, History};
+pub use net::{Endpoint, LinkProfile, Network};
+pub use rng::Rng;
+pub use signs::{SimDisk, SimSigns};
+pub use workload::{Report, run_seed};
+pub use world::{World, WorldConfig};

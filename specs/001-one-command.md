@@ -42,7 +42,8 @@ fallback (spec 003). Real NATS, TLS and southbound drivers.
 - A10. The agent saves its state before it drives a sign. If it cannot save, it refuses the
   command. A restart then shows the newer of the two values and never replays an old command.
 - A11. If the controller refuses a value, the sequence number is still used up and the
-  sign keeps what it was showing.
+  sign keeps what it was showing. A second copy of that command is answered with the same
+  refusal, not with "already applied", so the core never believes a refused value is up.
 - A12. The simulator is a small event queue of our own, not `turmoil`. The services do no
   I/O, so there are no sockets for `turmoil` to intercept, and a single-threaded queue makes
   a run a plain function of its seed.
@@ -62,22 +63,32 @@ fallback (spec 003). Real NATS, TLS and southbound drivers.
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-03): The gateway refuses a command missing its epoch, sequence, expiry or
+- [x] AC1 (INV-03): The gateway refuses a command missing its epoch, sequence, expiry or
   source class, and names the field. The agent refuses it too.
-- [ ] AC2 (INV-05): No command with an epoch below the highest seen is ever applied.
-- [ ] AC3 (INV-06): No command at or below the last applied sequence is applied, and a
+  Test: `proto check::tests::inv_03_*`, `gateway tests::inv_03_*`, `fp-agent inv_03_*`.
+- [x] AC2 (INV-05): No command with an epoch below the highest seen is ever applied.
+  Test: `fp-agent inv_05_*`, `sim random_runs_keep_every_invariant`.
+- [x] AC3 (INV-06): No command at or below the last applied sequence is applied, and a
   repeat of the last applied one is acknowledged as already applied.
-- [ ] AC4 (INV-07): A command is applied 1 ms before its expiry and refused at it. The
+  Test: `fp-agent inv_06_*`, `sim random_runs_keep_every_invariant`.
+- [x] AC4 (INV-07): A command is applied 1 ms before its expiry and refused at it. The
   default validity is 10 seconds.
-- [ ] AC5 (INV-09): Epochs applied at a field processor never decrease.
-- [ ] AC6: In a run without faults, every command is applied, confirmed to the core and
+  Test: `fp-agent inv_07_expiry_boundary`, `core inv_03_stamps_every_required_field`.
+- [x] AC5 (INV-09): Epochs applied at a field processor never decrease.
+  Test: `fp-agent inv_05_06_07_09_match_the_reference`, `sim inv_05_09_*`.
+- [x] AC6: In a run without faults, every command is applied, confirmed to the core and
   shown on a speed sign, a lane-use sign and a message sign.
-- [ ] AC7 (INV-15): Restarting the agent changes no display, and a command seen before the
+  Test: `sim a_command_reaches_each_kind_of_sign_and_is_confirmed`.
+- [x] AC7 (INV-15): Restarting the agent changes no display, and a command seen before the
   restart is still refused after it.
-- [ ] AC8: The same seed gives a byte-identical history, and `just sim-replay <seed>` prints it.
-- [ ] AC9: Each checker reports a violation when given a history that contains one.
-- [ ] AC10: A gateway drops an acknowledgement for a device that does not belong to the
+  Test: `fp-agent inv_15_*`, `sim inv_15_*`.
+- [x] AC8: The same seed gives a byte-identical history, and `just sim-replay <seed>` prints it.
+  Test: `sim the_same_seed_gives_the_same_bytes`.
+- [x] AC9: Each checker reports a violation when given a history that contains one.
+  Test: `sim tests/checkers.rs`.
+- [x] AC10: A gateway drops an acknowledgement for a device that does not belong to the
   field processor that sent it.
+  Test: `gateway a_field_processor_speaks_only_for_its_own_devices`.
 
 ## Plan
 
@@ -89,7 +100,9 @@ fallback (spec 003). Real NATS, TLS and southbound drivers.
 
 ## Handoff
 
-- **Done:** spec; plan steps 1 to 3 (`proto`, `fp-agent`, `core`, `gateway`).
-- **Next:** plan step 4, the simulator.
+- **Done:** all plan steps. `just check` passes, and `just sim` passes 20,000 seeds.
+- **Next:** review by a fresh agent, then milestone M2, spec 002.
 - **Failing:** nothing.
 - **Blocked:** nothing.
+- **Found by the simulator:** a duplicate of a command the controller had refused was
+  answered "already applied", so the core believed it. Fixed; see A11.
