@@ -116,6 +116,8 @@ struct Site {
     link: Option<Link>,
     /// The telemetry that it has been sent.
     told: Reader,
+    /// How often this link had been connected then.
+    connections: u64,
 }
 
 /// An agent ready to run.
@@ -163,6 +165,7 @@ pub fn start<D: SignDriver>(
         servers,
         link: None,
         told: Reader::default(),
+        connections: 0,
     });
     let (request_sender, requests) = mpsc::channel(CAPACITY);
     let (inbox_sender, inbox) = mpsc::channel(CAPACITY);
@@ -435,7 +438,7 @@ impl<D> Sessions<D> {
                     }
                     SessionStep::Down => {
                         info!(field_processor = %self.id, site = %site.id, "site lost");
-                        self.outbox.lost(now, &mut site.told);
+                        Outbox::lost(now, &mut site.told);
                         self.worker.send(Work::Disconnected(now, site.id.clone()));
                         let _ = self
                             .events
@@ -457,9 +460,16 @@ impl<D> Sessions<D> {
         for site in &mut self.sites {
             if site.session.up().is_some()
                 && let Some(link) = &site.link
-                && let Some(telemetry) = self.outbox.take(now, &mut site.told)
             {
-                link.send(subject::telemetry(&self.id), telemetry);
+                // It may have been broken for so short a time that the session has not noticed.
+                let connections = link.connections();
+                if site.connections != connections {
+                    site.connections = connections;
+                    Outbox::lost(now, &mut site.told);
+                }
+                if let Some(telemetry) = self.outbox.take(now, &mut site.told) {
+                    link.send(subject::telemetry(&self.id), telemetry);
+                }
             }
         }
     }

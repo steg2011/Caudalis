@@ -879,11 +879,14 @@ impl World {
         };
         let agent = self.fields.get_mut(&field).and_then(|f| f.agent.as_mut());
         let Some(agent) = agent else { return };
-        use caudalis_fp_agent::MaintenanceError::{Store, Unsuitable};
-        if !matches!(
-            agent.set_maintenance(device, value.clone()),
-            Err(Store(_) | Unsuitable)
-        ) {
+        use caudalis_fp_agent::ControllerRejection::Refused;
+        use caudalis_fp_agent::MaintenanceError::{Controller, Store, Unsuitable};
+        let nothing_changed = match agent.set_maintenance(device, value.clone()) {
+            Err(Store(_) | Unsuitable) => true,
+            Err(Controller(Refused(_))) => value.is_some(),
+            _ => false,
+        };
+        if !nothing_changed {
             self.record(Event::Maintenance {
                 device: device.clone(),
                 value,
