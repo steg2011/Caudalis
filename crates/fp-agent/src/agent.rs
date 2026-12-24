@@ -123,10 +123,31 @@ struct Device {
     shown: Option<OutputValue>,
     /// What its slots call for but the controller refuses, and why.
     refused: Option<(OutputValue, String)>,
-    /// The slots before the last command, if the agent has restarted and has not learnt yet
-    /// whether the controller accepted it. It may have been acknowledged as applied.
-    unsettled: Option<Slots>,
+    /// The last command from before the restart, while the agent has not learnt yet whether the
+    /// controller accepts it.
+    unsettled: Option<Unsettled>,
     faulty: bool,
+}
+
+/// A command that may have been acknowledged as applied, or may still be refused.
+#[derive(Clone, Debug)]
+struct Unsettled {
+    command: Option<Applied>,
+    /// What the slots would be without it. Whatever changes the slots changes this too.
+    without: Slots,
+}
+
+impl Device {
+    /// Changes the slots, with and without a command that is not settled. If that makes no
+    /// difference any more, there is nothing to settle.
+    fn change(&mut self, mut change: impl FnMut(&mut Slots)) {
+        change(&mut self.slots);
+        if let Some(unsettled) = &mut self.unsettled {
+            change(&mut unsettled.without);
+        }
+        self.unsettled
+            .take_if(|unsettled| unsettled.without == self.slots);
+    }
 }
 
 /// The field processor agent: decides which commands to apply, settles what each device
@@ -145,9 +166,9 @@ pub struct Agent<D, S> {
     strangers: Vec<DeviceState>,
     /// The disk is behind what is in memory.
     unsaved: bool,
-    /// The command that was accepted in the last save. If the agent stops now, a restart
-    /// carries it out.
-    unfinished: Option<(DeviceId, Applied)>,
+    /// The commands that are on disk without their outcome. If the agent stops now, a restart
+    /// carries them out again.
+    unfinished: BTreeMap<DeviceId, Applied>,
     connected: BTreeSet<SiteId>,
     /// When the last site was lost. `None` while one is connected.
     cut_off_since: Option<Uptime>,
@@ -189,7 +210,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             devices: BTreeMap::new(),
             strangers: Vec::new(),
             unsaved: false,
-            unfinished: None,
+            unfinished: BTreeMap::new(),
             connected: BTreeSet::new(),
             cut_off_since: Some(now),
             algorithm_timed_out: false,
@@ -245,7 +266,8 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         };
         // Finish a command that was saved but perhaps not shown.
         if let Some(pending) = saved.pending_slots {
-            self.unfinished = applied.map(|applied| (id.clone(), applied));
+            let unfinished = applied.map(|applied| (id.clone(), applied));
+            self.unfinished.extend(unfinished);
             let pending = self.usable(&id, Some(pending));
             let value = self.wanted(&id, &pending);
             match self.driver.show(&id, &value) {
@@ -259,7 +281,10 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 }
                 Err(rejection) => {
                     warn!(device = %id, %rejection, "the last command is not settled yet");
-                    device.unsettled = Some(std::mem::replace(&mut device.slots, pending));
+                    device.unsettled = Some(Unsettled {
+                        command: applied,
+                        without: std::mem::replace(&mut device.slots, pending),
+                    });
                 }
             }
         }
@@ -344,9 +369,9 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                     self.highest_epoch = highest_before;
                     return command.ack(AckResult::StorageFailed, error.to_string());
                 }
+                let unsettled = before.unsettled.as_ref();
                 if refusal == Refusal::AlreadyApplied
-                    && before.unsettled.is_some()
-                    && before.rejection.is_none()
+                    && unsettled.is_some_and(|unsettled| unsettled.command == before.applied)
                 {
                     return command.ack(AckResult::StorageFailed, "not settled since the restart");
                 }
@@ -375,7 +400,15 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             },
             shown: before.shown.clone(),
             refused: before.refused.clone(),
-            unsettled: None,
+            unsettled: before
+                .unsettled
+                .as_ref()
+                .filter(|_| release)
+                .and_then(|unsettled| {
+                    let without = change(&unsettled.without, &header)?;
+                    let command = unsettled.command;
+                    (without != slots).then_some(Unsettled { command, without })
+                }),
             faulty: before.faulty,
         };
         self.devices.insert(id.clone(), accepted);
@@ -385,10 +418,21 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             self.highest_epoch = highest_before;
             return command.ack(AckResult::StorageFailed, error.to_string());
         }
-        self.unfinished = Some((id.clone(), applied));
+        self.unfinished.insert(id.clone(), applied);
         self.changed.insert(id.clone());
         let value = self.wanted(&id, &slots);
-        let shown = self.show_if_new(&id, &value);
+        let shown = if release {
+            self.drive(&id, &value)
+        } else if self.driver.healthy(&id) {
+            self.show_if_new(&id, &value).map(drop)
+        } else {
+            // It may have failed since it showed this.
+            let shown = self.driver.show(&id, &value);
+            if let (Ok(()), Some(device)) = (&shown, self.devices.get_mut(&id)) {
+                device.shown = Some(value);
+            }
+            shown
+        };
         let Some(device) = self.devices.get_mut(&id) else {
             return command.ack(AckResult::UnknownDevice, "");
         };
@@ -396,9 +440,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             warn!(device = %id, epoch, plan, %rejection, "controller refused the command");
             // The sequence stays used, and the sign keeps what it was showing.
             device.rejection = Some(rejection.to_string());
-            if release {
-                device.refused = Some((value, rejection.to_string()));
-            } else {
+            if !release {
                 device.unsettled = before.unsettled;
             }
             self.save_or_mark();
@@ -409,8 +451,10 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             }
             return command.ack(AckResult::ControllerRejected, rejection.to_string());
         }
-        device.slots = slots;
-        device.refused = None;
+        if !release {
+            device.slots = slots;
+            device.refused = None;
+        }
         info!(device = %id, epoch, plan, sequence = applied.sequence, "command applied");
         command.ack(AckResult::Applied, "")
     }
@@ -427,18 +471,10 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         let Some(device) = self.devices.get_mut(id).filter(|_| suitable) else {
             return Err(MaintenanceError::Unsuitable);
         };
-        // It stands whatever becomes of a command that is not settled.
-        if let Some(slots) = &mut device.unsettled {
-            slots.local_maintenance.clone_from(&value);
-        }
-        let before = std::mem::replace(&mut device.slots.local_maintenance, value);
+        let before = device.clone();
+        device.change(|slots| slots.local_maintenance.clone_from(&value));
         if let Err(error) = self.save(None) {
-            if let Some(device) = self.devices.get_mut(id) {
-                if let Some(slots) = &mut device.unsettled {
-                    slots.local_maintenance.clone_from(&before);
-                }
-                device.slots.local_maintenance = before;
-            }
+            self.devices.insert(id.clone(), before);
             return Err(error.into());
         }
         self.changed.insert(id.clone());
@@ -485,6 +521,11 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 self.save_or_mark();
             }
         }
+        // What a command came to goes to disk at once, so that a restart does not have to find
+        // out again. Many commands that come together need one save.
+        if !self.unfinished.is_empty() && !self.unsaved {
+            self.save_or_mark();
+        }
         events
     }
 
@@ -498,24 +539,28 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             self.algorithm_timed_out = true;
             events.push(AgentEvent::AlgorithmTimedOut);
             for (id, device) in &mut self.devices {
-                if device.slots.algorithm.take().is_some() {
-                    device.unsettled = None;
-                    let config = self.config.devices.get(id);
-                    device.slots.local_fallback = config.and_then(|c| c.fallback.clone());
+                let fallback = self.config.devices.get(id).and_then(|c| c.fallback.clone());
+                if device.slots.algorithm.is_some() {
                     self.changed.insert(id.clone());
                 }
+                device.change(|slots| {
+                    if slots.algorithm.take().is_some() {
+                        slots.local_fallback.clone_from(&fallback);
+                    }
+                });
             }
         }
         if !self.hold_expired && now.since(since) >= self.config.claim_hold {
             self.hold_expired = true;
             events.push(AgentEvent::HoldExpired);
             for (id, device) in &mut self.devices {
-                let local_maintenance = device.slots.local_maintenance.take();
-                device.unsettled = None;
-                device.slots = Slots {
-                    local_maintenance,
-                    ..Slots::default()
-                };
+                device.change(|slots| {
+                    let local_maintenance = slots.local_maintenance.take();
+                    *slots = Slots {
+                        local_maintenance,
+                        ..Slots::default()
+                    };
+                });
                 self.changed.insert(id.clone());
             }
         }
@@ -590,9 +635,8 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     /// Was this command refused in a way that a restart may yet undo?
     pub fn in_doubt(&self, command: &Command) -> bool {
         self.unsaved
-            && self.unfinished.as_ref().is_some_and(|(id, applied)| {
-                id.as_str() == command.device_id
-                    && (applied.epoch, applied.sequence) == (command.epoch(), command.sequence())
+            && (self.unfinished.get(command.device_id.as_str())).is_some_and(|applied| {
+                (applied.epoch, applied.sequence) == (command.epoch(), command.sequence())
             })
     }
 
@@ -620,8 +664,8 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         }
     }
 
-    /// The same, but at most one controller is asked that refuses. Each may take a while to
-    /// say no, and commands for the others wait meanwhile.
+    /// The same, but at most one controller is asked that refuses or does not answer. Each may
+    /// take a while, and commands for the others wait meanwhile.
     fn retry(&mut self) {
         let ids: Vec<_> = self.devices.keys().cloned().collect();
         let last = self.retried.take();
@@ -636,7 +680,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             }
             if let Err(rejection) = self.drive(id, &value) {
                 debug!(device = %id, %rejection, "controller refuses still");
-                if matches!(rejection, ControllerRejection::Refused(_)) {
+                if !matches!(rejection, ControllerRejection::Unreachable(_)) {
                     self.retried = Some(id.clone());
                 }
             }
@@ -652,8 +696,11 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             let value = slots
                 .map(|slots| self.wanted(id, slots))
                 .unwrap_or_default();
-            self.driver.expect(id, &value);
             return self.drive(id, &value);
+        }
+        if result.is_err() {
+            // It may come round later, and must not be brought back to what it showed before.
+            self.driver.expect(id, value);
         }
         let refused = result.as_ref().err();
         let refused = refused.map(|rejection| (value.clone(), rejection.to_string()));
@@ -668,24 +715,38 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
 
     /// Learns how a command from before the restart ended. Returns true if it was refused.
     fn settle(&mut self, id: &DeviceId, result: &Result<bool, ControllerRejection>) -> bool {
-        let Some(device) = self.devices.get_mut(id) else {
+        let Some(device) = self.devices.get(id) else {
+            return false;
+        };
+        let Some(Unsettled { without, .. }) = &device.unsettled else {
             return false;
         };
         let refusal = match result {
-            Err(ControllerRejection::Unreachable(_)) => return false,
-            Err(refusal) => Some(refusal.to_string()),
             Ok(_) => None,
-        };
-        let Some(before) = device.unsettled.take() else {
-            return false;
+            Err(ControllerRejection::Refused(_))
+                if self.wanted(id, without) == self.wanted(id, &device.slots) =>
+            {
+                // It has refused something else, which hides this command.
+                return false;
+            }
+            Err(refusal @ ControllerRejection::Refused(_)) => Some(refusal.to_string()),
+            Err(_) => return false,
         };
         let refused = refusal.is_some();
         info!(device = %id, refused, "the last command before the restart is settled");
-        if refused {
-            device.rejection = refusal;
-            device.slots = before;
+        if let Some(device) = self.devices.get_mut(id)
+            && let Some(unsettled) = device.unsettled.take()
+            && refused
+        {
+            device.slots = unsettled.without;
             // What it shows now was never learnt after the restart.
             device.shown = None;
+            if unsettled.command == device.applied {
+                device.rejection = refusal;
+                // Until this is on disk, a restart would ask again.
+                let unfinished = device.applied.map(|applied| (id.clone(), applied));
+                self.unfinished.extend(unfinished);
+            }
         }
         self.changed.insert(id.clone());
         self.save_or_mark();
@@ -702,6 +763,8 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             return Ok(false);
         };
         if device.shown.as_ref() == Some(value) {
+            // Something else may have been asked for in vain since.
+            self.driver.expect(id, value);
             return Ok(false);
         }
         self.driver.show(id, value)?;
@@ -730,7 +793,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 device
                     .unsettled
                     .as_ref()
-                    .unwrap_or(&device.slots)
+                    .map_or(&device.slots, |unsettled| &unsettled.without)
                     .to_proto(),
             ),
             pending_output: None,
@@ -748,7 +811,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         self.store.save(state.encode_to_vec().into())?;
         self.revision += 1;
         self.unsaved = false;
-        self.unfinished = None;
+        self.unfinished.clear();
         Ok(())
     }
 }

@@ -51,6 +51,16 @@ every change and alarm live.
   what it last said.
 - A13. A browser cannot send a bearer token when it opens a WebSocket. How a console in a
   browser signs in belongs to the open questions of identity and of the UI.
+- A14. Everybody who connects is let in at once. A connection that has not shown a valid token is
+  closed after 5 s, or earlier if 256 newer ones have come. Those with a token have 512 places of
+  their own. Who takes nothing of an answer for 10 s is given up.
+- A15. A request that has waited for the core for 2 s is not carried out any more. The sender is
+  about to give up, and may do something else instead.
+- A16. An override must be something that the sign can show at all: a speed from 1 to 200 km/h, a
+  lane state, or a text of up to 500 characters. Anything finer is up to the driver. If the sign
+  refuses, there is an alarm, and the event log goes on saying what was asked for.
+- A17. A client should send an `incident_id` with a report. If it does not, a report that is
+  repeated because its answer was lost makes a second incident.
 
 ## Invariants touched
 
@@ -81,13 +91,19 @@ every change and alarm live.
   Test: `api a_node_not_in_control_changes_nothing`
 - [x] AC6: a watcher that applies every update to its first snapshot has what a new watcher
   gets, whatever happened meanwhile. One that is too slow gets a new snapshot. Property test.
-  Test: `api a_watcher_has_what_a_new_one_gets`, `core nothing_that_changes_is_missed`
+  Test: `api a_watcher_has_what_a_new_one_gets`, `core nothing_that_changes_is_missed`,
+  `api a_slow_watcher_catches_up`
 - [x] AC7: a proposal ID of an earlier start of the node is not found.
   Test: `api a_proposal_of_an_earlier_start_is_not_found`
 - [x] AC8: the events that an operator causes carry the name, at every node.
   Test: `api events_name_the_operator`. The events themselves are the same at every node (spec 004).
 - [x] AC9: malformed, oversized and unknown input answers 4xx and has no effect.
   Test: `api input_that_makes_no_sense_has_no_effect`
+- [x] AC11 (INV-14): the operator hears of an override that a sign refuses.
+  Test: `sim inv_14_a_refused_override_is_an_alarm`, `api inv_14_a_refused_override_is_an_alarm`
+- [x] AC12: strangers cannot keep operators out, and what a node could not do in time it does not
+  do later. Test: `api strangers_do_not_keep_operators_out`,
+  `api a_request_that_waited_too_long_is_not_carried_out`, `api visitors::tests`
 - [x] AC10 (INV-26): on real links, a client that follows the 409 answers and the status goes on
   commanding within 5 s after the node in control has lost power (`just integration`).
   Test: `integration inv_26_an_operator_goes_on_when_the_active_node_is_lost`
@@ -102,6 +118,11 @@ every change and alarm live.
 ## Handoff
 
 - **Done:** all plan steps.
-- **Next:** review by a fresh agent, then milestone M9, spec 009.
+- **Reviewed** by a fresh agent, which found: strangers could lock operators out, and a request
+  could be carried out after its sender had given up (A14, A15); values that no sign can show were
+  taken (A16); tests that did not notice wrong roles, a slow watcher or a watcher of a node that
+  hangs; large frames were kept; the view was encoded for each reader. All fixed. Left for the
+  profiling after M17: each tick looks at every command and override of the tenure.
+- **Next:** milestone M9, spec 009.
 - **Failing:** nothing.
 - **Blocked:** nothing.

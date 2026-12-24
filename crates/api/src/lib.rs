@@ -11,6 +11,7 @@ mod json;
 mod operators;
 mod routes;
 mod server;
+mod visitors;
 
 pub use client::{Client, ClientError, Watch};
 pub use json::{BadJson, from_json, to_json};

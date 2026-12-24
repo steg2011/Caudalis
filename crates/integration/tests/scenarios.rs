@@ -8,6 +8,7 @@ use caudalis_core::Alarm;
 use caudalis_fp_agent::Reading;
 use caudalis_integration::{Event, Lab, NODES, WITNESS, site_of};
 use caudalis_proto::DeviceId;
+use caudalis_proto::api::{Done, HandOver};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
 
@@ -55,10 +56,11 @@ fn installation() -> (Lab, &'static str) {
 }
 
 fn hand_over(lab: &Lab, from: &str, to: &str) {
-    let to = to[..1].into();
-    let node = lab.node(from).unwrap();
-    let asked = node.ask(move |core, now| core.hand_over(now.uptime, &to));
-    lab.runtime.block_on(asked).unwrap().unwrap();
+    // As an operator does.
+    let to_site = to[..1].to_owned();
+    let client = lab.client(from).unwrap();
+    let asked = async { client.post("/v1/handover", &HandOver { to_site }).await };
+    let _: Done = lab.runtime.block_on(asked).unwrap();
 }
 
 fn run(name: &str, fault: fn(&Lab, &'static str), holder: Holder, limit: Duration) {

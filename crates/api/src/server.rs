@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use axum::Router;
+use axum::{Extension, Router};
 use caudalis_core::{Dispatch, LogStore, SiteCore};
 use caudalis_host::{random, server_with};
 use caudalis_node::{Core, LogFile, NodeEvent, NodeHandle, Stopped};
@@ -13,22 +13,22 @@ use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Builder;
-use tokio::sync::{Semaphore, broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot};
 use tokio::time::MissedTickBehavior;
 use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::ServerConfig;
 use tracing::{debug, error, info, warn};
 
 use crate::board::{Board, Seen, look};
+use crate::visitors::{Patient, Visitors};
 use crate::{Operators, routes};
 
 /// How often readers get something new.
 const REFRESH: Duration = Duration::from_millis(250);
 /// A node that takes longer to answer hangs.
 const HANGS: Duration = Duration::from_secs(1);
-/// How many connections there may be.
-const CONNECTIONS: usize = 512;
 /// How long a client may take to send the head of a request, or its next one.
 const HEAD: Duration = Duration::from_secs(20);
 
@@ -225,12 +225,11 @@ async fn run(
 }
 
 async fn accept(app: Arc<App<impl Site>>, listener: TcpListener, tls: Option<(PathBuf, PathBuf)>) {
-    let service = TowerToHyperService::new(routes::router(app));
-    let connections = Arc::new(Semaphore::new(CONNECTIONS));
+    let router = routes::router(app);
+    let visitors = Visitors::new();
     loop {
-        let Ok(permit) = connections.clone().acquire_owned().await else {
-            return;
-        };
+        // Everybody is let in at once. A request that waits outside until there is a place
+        // could be carried out long after its sender has given up.
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
             Err(error) => {
@@ -240,7 +239,6 @@ async fn accept(app: Arc<App<impl Site>>, listener: TcpListener, tls: Option<(Pa
                 continue;
             }
         };
-        let service = service.clone();
         // Read again each time, so that they can be replaced.
         let config = tls
             .as_ref()
@@ -253,29 +251,34 @@ async fn accept(app: Arc<App<impl Site>>, listener: TcpListener, tls: Option<(Pa
                 continue;
             }
         };
+        let (visitor, sent_away) = visitors.enter();
+        let router = router.clone().layer(Extension(visitor));
         tokio::spawn(async move {
-            let _permit = permit;
-            let Some(config) = config else {
-                return serve(stream, service).await;
-            };
-            let accepted = TlsAcceptor::from(Arc::new(config)).accept(stream);
-            match tokio::time::timeout(HEAD, accepted).await {
-                Ok(Ok(stream)) => serve(stream, service).await,
-                Ok(Err(error)) => debug!(%error, "no TLS connection"),
-                Err(_) => debug!("no TLS connection in time"),
+            let stream = Patient::new(stream);
+            tokio::select! {
+                () = welcome(stream, config, router) => {}
+                () = sent_away => debug!("a stranger was sent away"),
             }
         });
     }
 }
 
-async fn serve(
-    stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
-    service: TowerToHyperService<Router>,
-) {
+async fn welcome(stream: Patient<TcpStream>, tls: Option<ServerConfig>, router: Router) {
+    let Some(tls) = tls else {
+        return serve(stream, router).await;
+    };
+    // Whoever takes too long is sent away as a stranger.
+    match TlsAcceptor::from(Arc::new(tls)).accept(stream).await {
+        Ok(stream) => serve(stream, router).await,
+        Err(error) => debug!(%error, "no TLS connection"),
+    }
+}
+
+async fn serve(stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static, router: Router) {
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEAD)
-        .serve_connection(TokioIo::new(stream), service)
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
         .with_upgrades();
     if let Err(error) = connection.await {
         debug!(%error, "connection ended");

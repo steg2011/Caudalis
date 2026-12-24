@@ -53,6 +53,35 @@ fn a_command_reaches_each_kind_of_sign_and_is_confirmed() {
     assert_eq!(check(&history), []);
 }
 
+/// Spec 008, AC11: the panel has no face for 55. The operator hears of it, but not when a later
+/// command has taken its place.
+#[test]
+fn inv_14_a_refused_override_is_an_alarm() {
+    let refusals = |world: &World| {
+        let entries = &world.history().entries;
+        let alarms = entries.iter().filter_map(|entry| match &entry.event {
+            Event::Alarm { alarm, .. } => Some(alarm),
+            _ => None,
+        });
+        let refused = alarms.filter(|alarm| {
+            matches!(alarm, Alarm::OverrideRefused { device, .. } if device.as_str() == "speed1")
+        });
+        refused.count()
+    };
+    let mut world = quiet_world();
+    world.operator_command(&"speed1".into(), Value::SpeedKmh(60).into());
+    world.run_for(seconds(1));
+    assert_eq!(refusals(&world), 0);
+    world.operator_command(&"speed1".into(), Value::SpeedKmh(55).into());
+    world.run_for(seconds(1));
+    assert_eq!(refusals(&world), 1);
+    world.operator_command(&"speed1".into(), Value::SpeedKmh(65).into());
+    world.operator_command(&"speed1".into(), Value::SpeedKmh(70).into());
+    world.run_for(seconds(1));
+    assert_eq!(refusals(&world), 1);
+    assert_eq!(world.showing("speed1"), Some(Value::SpeedKmh(70).into()));
+}
+
 /// AC1: the gateway stops an incomplete command.
 #[test]
 fn inv_03_incomplete_command_never_reaches_a_field_processor() {
@@ -265,6 +294,7 @@ fn random_runs_keep_every_invariant() {
                     Alarm::LogDiskFailed => "disk failed",
                     Alarm::WrongInstallation => "wrong installation",
                     Alarm::OverrideDiffers { .. } => "override differs",
+                    Alarm::OverrideRefused { .. } => "override refused",
                     Alarm::HandoverFailed { .. } => "handover failed",
                     Alarm::SkippedSignReturned { .. } => "returned",
                 })),
@@ -290,5 +320,5 @@ fn random_runs_keep_every_invariant() {
     assert!(unconfirmed > 0 && crashes > 0);
     // One run in a hundred. The scenario `handover-called-off` sees to it.
     seen.remove("handover failed");
-    assert_eq!(seen.len(), 22, "{seen:?}");
+    assert_eq!(seen.len(), 23, "{seen:?}");
 }

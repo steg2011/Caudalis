@@ -39,7 +39,8 @@ Slots and claims:
   is refused as malformed.
 - A6. If the controller refuses a new value, the slot goes back to what it was, so the
   refused claim is not kept. If the controller refuses what is left after a release, the
-  release stands and the agent tries again every second.
+  release stands and the agent tries again. Refusing controllers take turns, one a second
+  (spec 007, A13).
 - A7. When both sites have been unreachable for the hold time, the algorithm and local
   fallback slots are cleared along with the operator and plan slots. INV-16 says each device
   then returns to its default display, which it would not if a fallback value stayed.
