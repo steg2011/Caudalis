@@ -219,6 +219,9 @@ message Telemetry {
   repeated Shown shown = 3;
   // Names the start of the field processor from which `shown` counts.
   uint64 boot = 4;
+  // What the clock of the field processor said when it sent this. What it shows may be from long
+  // ago. Zero from a release before this field.
+  uint64 sent_at_ms = 5;
 }
 
 // From here on a sign showed this. A field processor says so for each change, and again for each

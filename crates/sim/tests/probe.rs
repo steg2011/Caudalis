@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use caudalis_proto::DeviceId;
 use caudalis_proto::field::output_value::Value;
-use caudalis_sim::{LinkProfile, WITNESS, World, WorldConfig, check};
+use caudalis_sim::{Endpoint, LinkProfile, WITNESS, World, WorldConfig, check};
 
 fn seconds(s: u64) -> Duration {
     Duration::from_secs(s)
@@ -19,37 +19,51 @@ fn world(seed: u64) -> World {
     world
 }
 
-/// One probe. Returns the sites through which it was answered in time, or nothing if it failed.
-fn probe(world: &mut World) -> BTreeSet<String> {
-    let sent = world.probe();
+type Ways = BTreeSet<String>;
+
+/// A probe of each site at once. Returns the sites through which each was answered in time, or
+/// nothing if it failed.
+fn probe(world: &mut World) -> [Ways; 2] {
+    let sent = ["a", "b"].map(|site| world.probe(site));
     world.run_for(Duration::from_millis(900));
-    let probe = sent.and_then(|(node, id)| world.probed(&node, &id).cloned());
-    let ways = probe.filter(|probe| probe.applied).map(|p| p.ways);
-    let ways = ways.unwrap_or_default().into_iter();
-    ways.map(|site| site.as_str().to_owned()).collect()
+    sent.map(|sent| {
+        let probe = sent.and_then(|(node, id)| world.probed(&node, &id).cloned());
+        let ways = probe.filter(|probe| probe.applied).map(|p| p.ways);
+        let ways = ways.unwrap_or_default().into_iter();
+        ways.map(|site| site.as_str().to_owned()).collect()
+    })
 }
 
-/// Probes once a second for so long. Returns how many failed in a row at worst.
-fn worst(world: &mut World, count: u64) -> u64 {
-    let (mut worst, mut now) = (0, 0);
+/// Probes once a second for so long. Returns how many of each site's failed in a row at worst.
+fn worst(world: &mut World, count: u64) -> [u64; 2] {
+    let (mut worst, mut now) = ([0, 0], [0, 0]);
     for _ in 0..count {
-        now = if probe(world).is_empty() { now + 1 } else { 0 };
-        worst = worst.max(now);
+        for (site, ways) in probe(world).iter().enumerate() {
+            now[site] = if ways.is_empty() { now[site] + 1 } else { 0 };
+            worst[site] = worst[site].max(now[site]);
+        }
         world.run_for(Duration::from_millis(100));
     }
-    assert_eq!(now, 0, "it never came back");
     worst
+}
+
+/// Neither site was without an answer for more than 5 s, though something broke.
+fn assert_short(lost: [u64; 2], what: &str) {
+    assert!(
+        lost.iter().all(|lost| (1..=5).contains(lost)),
+        "{lost:?} s after the loss of {what}"
+    );
 }
 
 /// AC1, AC2 and INV-08.
 #[test]
 fn inv_02_08_a_probe_goes_through_both_sites_and_changes_nothing() {
     let mut world = world(1);
-    let both: BTreeSet<_> = ["a", "b"].map(str::to_owned).into();
+    let both: Ways = ["a", "b"].map(str::to_owned).into();
     let node = world.controller().unwrap();
     let events = world.core(&node).unwrap().replica().extent().clone();
     for _ in 0..100 {
-        assert_eq!(probe(&mut world), both);
+        assert_eq!(probe(&mut world), [both.clone(), both.clone()]);
         world.run_for(Duration::from_millis(100));
     }
     assert_eq!(
@@ -68,9 +82,22 @@ fn inv_02_08_a_probe_goes_through_both_sites_and_changes_nothing() {
     let fields = world.field_names();
     world.set_cut(&["b1".into(), "b2".into()], &fields, true);
     world.run_for(seconds(10));
-    assert_eq!(probe(&mut world), ["a".to_owned()].into());
+    let one: Ways = ["a".to_owned()].into();
+    assert_eq!(probe(&mut world), [one.clone(), one]);
     let history = world.finish();
     assert_eq!(check(&history), []);
+}
+
+fn nodes(site: &str) -> [Endpoint; 2] {
+    ["1", "2"].map(|n| Endpoint::new(format!("{site}{n}")))
+}
+
+/// The site in control and the other one, and which of the two counts of [`worst`] is whose.
+fn sites(world: &World) -> [(&'static str, usize); 2] {
+    match world.controller().unwrap().as_str().starts_with('a') {
+        true => [("a", 0), ("b", 1)],
+        false => [("b", 1), ("a", 0)],
+    }
 }
 
 /// AC3: with one thing broken at a time, in every order of who had control.
@@ -78,48 +105,51 @@ fn inv_02_08_a_probe_goes_through_both_sites_and_changes_nothing() {
 fn inv_26_probes_miss_no_more_than_five_seconds() {
     for seed in 0..6 {
         let mut world = world(seed);
-        assert_eq!(worst(&mut world, 30), 0, "nothing was wrong");
+        assert_eq!(worst(&mut world, 30), [0, 0], "nothing was wrong");
         let node = world.controller().unwrap();
         world.crash_node(&node);
-        let lost = worst(&mut world, 20);
-        assert!((1..=5).contains(&lost), "{lost} s after the loss of a node");
+        assert_short(worst(&mut world, 20), "a node");
         world.start_node(&node);
         world.run_for(seconds(20));
 
-        let site = &world.controller().unwrap().as_str()[..1].to_owned();
-        let other = if site == "a" { "b" } else { "a" };
+        let [_, (other, _)] = sites(&world);
         world.hand_over(other).unwrap();
         // A probe that comes in the moment of the handover may be lost (INV-28).
-        assert!(worst(&mut world, 10) <= 1, "a planned handover");
+        let lost = worst(&mut world, 10);
+        assert!(lost.iter().all(|lost| *lost <= 1), "a planned handover");
 
         // The site in control is cut off from the other one and from the witness.
-        let here = [
-            format!("{other}1").as_str().into(),
-            format!("{other}2").as_str().into(),
-        ];
-        let there = [
-            format!("{site}1").as_str().into(),
-            format!("{site}2").as_str().into(),
-        ];
-        for away in [&there[..], &[WITNESS.into()]] {
-            world.set_cut(&here, away, true);
+        let [(active, cut_off), (standby, beside)] = sites(&world);
+        for away in [&nodes(standby)[..], &[WITNESS.into()]] {
+            world.set_cut(&nodes(active), away, true);
+        }
+        let lost = worst(&mut world, 20);
+        assert!((1..=5).contains(&lost[beside]), "{lost:?}");
+        // Whoever sits at the site that is cut off cannot work (spec 013, A9).
+        assert!(lost[cut_off] >= 15, "{lost:?}");
+        for away in [&nodes(standby)[..], &[WITNESS.into()]] {
+            world.set_cut(&nodes(active), away, false);
+        }
+        assert!(worst(&mut world, 20).iter().all(|lost| *lost <= 5));
+
+        // Only the link between the two sites: control stays where it is (INV-27).
+        let [(active, here), (standby, away)] = sites(&world);
+        world.set_cut(&nodes(active), &nodes(standby), true);
+        let lost = worst(&mut world, 20);
+        assert_eq!((lost[here], lost[away]), (0, 20));
+        world.set_cut(&nodes(active), &nodes(standby), false);
+        world.run_for(seconds(5));
+        assert_eq!(worst(&mut world, 10), [0, 0]);
+
+        let [(active, _), (_, left)] = sites(&world);
+        for node in nodes(active) {
+            world.crash_node(&node);
         }
         let lost = worst(&mut world, 20);
         assert!(
-            (1..=5).contains(&lost),
-            "{lost} s after the loss of the network"
+            (1..=5).contains(&lost[left]),
+            "{lost:?} s after the loss of a site"
         );
-        for away in [&there[..], &[WITNESS.into()]] {
-            world.set_cut(&here, away, false);
-        }
-        world.run_for(seconds(20));
-
-        let other = &world.controller().unwrap().as_str()[..1].to_owned();
-        for node in ["1", "2"] {
-            world.crash_node(&format!("{other}{node}").as_str().into());
-        }
-        let lost = worst(&mut world, 20);
-        assert!((1..=5).contains(&lost), "{lost} s after the loss of a site");
         assert_eq!(check(&world.finish()), []);
     }
 }

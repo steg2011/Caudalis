@@ -30,20 +30,21 @@ impl Displays {
             self.last.insert(shown.device_id.clone(), shown.clone());
             changes.push(shown);
         }
-        telemetry(boot, changes)
+        telemetry(now, boot, changes)
     }
 
     /// What every sign shows, as it was told before, with the same index and time. For a site
     /// that has just connected, and may have missed it.
-    pub fn again(&self, boot: u64) -> Option<Telemetry> {
-        telemetry(boot, self.last.values().cloned().collect())
+    pub fn again(&self, now: Timestamp, boot: u64) -> Option<Telemetry> {
+        telemetry(now, boot, self.last.values().cloned().collect())
     }
 }
 
-fn telemetry(boot: u64, shown: Vec<Shown>) -> Option<Telemetry> {
+fn telemetry(now: Timestamp, boot: u64, shown: Vec<Shown>) -> Option<Telemetry> {
     (!shown.is_empty()).then(|| Telemetry {
         shown,
         boot,
+        sent_at_ms: now.as_millis(),
         ..Telemetry::default()
     })
 }
@@ -101,10 +102,13 @@ mod tests {
         let dark = Shown { faulty: true, ..b };
         assert_eq!(look(9, &[a, dark]), [("b".into(), 4, 9, 0)]);
         // The time is still that of the change.
-        let again = displays.again(7).unwrap();
-        assert_eq!(again.boot, 7);
+        let again = displays.again(Timestamp::from_millis(12), 7).unwrap();
+        assert_eq!((again.boot, again.sent_at_ms), (7, 12));
         let told: Vec<_> = again.shown.iter().map(|s| (s.index, s.at_ms)).collect();
         assert_eq!(told, [(3, 7), (4, 9)]);
-        assert_eq!(Displays::default().again(7), None);
+        assert_eq!(
+            Displays::default().again(Timestamp::from_millis(12), 7),
+            None
+        );
     }
 }

@@ -101,7 +101,12 @@ impl Report {
             Err(_) => day.failed += 1,
         }
         while self.days.len() > DAYS {
-            self.days.pop_first();
+            // A day that has not come was counted while the clock was wrong.
+            let today = sent.wall.as_millis() / DAY_MS;
+            match self.days.last_key_value() {
+                Some((last, _)) if *last > today => self.days.pop_last(),
+                _ => self.days.pop_first(),
+            };
         }
         let open = self.interruptions.back_mut();
         let open = open.filter(|last| last.end == End::Open);
@@ -132,7 +137,8 @@ impl Report {
         }
     }
 
-    fn lose_sight(&mut self) {
+    /// Nobody has measured for a while, so what was open then has no end that anybody knows.
+    pub(crate) fn lose_sight(&mut self) {
         if let Some(last) = self.interruptions.back_mut()
             && last.end == End::Open
         {
@@ -157,7 +163,8 @@ impl Report {
             let (from, lasted) = (one.from.as_millis(), one.lasted.as_millis());
             let end = match one.end {
                 End::Over => "over",
-                End::Open | End::Unseen => "unseen",
+                End::Open => "open",
+                End::Unseen => "unseen",
             };
             let trouble = Trouble::NAMES
                 .iter()
@@ -168,7 +175,8 @@ impl Report {
         text
     }
 
-    /// The report of an earlier run. Nobody has seen the end of what was open then.
+    /// The report as it was last saved. Whoever goes on with it has to
+    /// [`lose_sight`](Self::lose_sight) of what was open then.
     pub fn read(text: &str) -> Result<Self, BadSettings> {
         let mut report = Self::default();
         for line in read_settings(text)? {
@@ -195,8 +203,8 @@ impl Report {
         Ok(report)
     }
 
-    /// For people.
-    pub fn text(&self, site: &SiteId) -> String {
+    /// For people. `now` tells which days are the last ones.
+    pub fn text(&self, site: &SiteId, now: Timestamp) -> String {
         let sites: BTreeSet<_> = self.days.values().flat_map(|day| day.ways.keys()).collect();
         let mut text = format!(
             "Availability as measured at site {site}: one command a second to the canary. It is\n\
@@ -222,10 +230,11 @@ impl Report {
             }
             text.push('\n');
         };
-        let latest = self.days.keys().next_back().copied().unwrap_or(0);
+        let today = now.as_millis() / DAY_MS;
         for (name, days) in [("last 30 days", 30), ("last 400 days", 400)] {
             let mut sum = Day::default();
-            let within = self.days.iter().filter(|(day, _)| *day + days > latest);
+            let last = |day: u64| day <= today && day.saturating_add(days) > today;
+            let within = self.days.iter().filter(|(day, _)| last(**day));
             within.for_each(|(_, day)| sum.add(day));
             row(name, &sum);
         }
@@ -257,6 +266,7 @@ fn interruption(line: &Line) -> Result<Interruption, BadSettings> {
         from: Timestamp::from_millis(line.parse(from)?),
         lasted: Duration::from_millis(line.parse(lasted)?),
         end: match end {
+            "open" => End::Open,
             "over" => End::Over,
             "unseen" => End::Unseen,
             _ => return Err(line.wrong("no such end")),
@@ -316,7 +326,8 @@ mod tests {
             let trouble = outcome(Err(Trouble::Canary));
             assert_eq!(report.record(at(second), &trouble), None);
         }
-        assert!(report.text(&"a".into()).contains("3.0 s, and goes on"));
+        let text = report.text(&"a".into(), at(11).wall);
+        assert!(text.contains("3.0 s, and goes on"));
         let ended = report.record(at(12), &one).unwrap();
         let expected = Interruption {
             from: at(8).wall,
@@ -340,6 +351,8 @@ mod tests {
         report.record(at(14), &lost);
         report.record(at(15), &lost);
         let mut report = Report::read(&report.write()).unwrap();
+        assert_eq!(report.interruptions()[1].end, End::Open);
+        report.lose_sight();
         let first = &report.interruptions()[1];
         assert_eq!(
             (first.end, first.lasted),
@@ -350,7 +363,7 @@ mod tests {
         let days: Vec<_> = report.days().values().cloned().collect();
         assert_eq!(days, [day(10, 2, 8, 8), day(7, 4, 2, 3)]);
 
-        let text = report.text(&"a".into());
+        let text = report.text(&"a".into(), at(600).wall);
         for line in [
             "UTC day            probes   failed    available       through a       through b",
             "last 30 days           17        6   64.70588 %      58.82352 %      64.70588 %",
@@ -379,6 +392,40 @@ mod tests {
             assert_eq!(ended.lasted, Duration::from_secs(3));
             assert_eq!(ended.from, at(0).wall);
         }
+    }
+
+    /// AC4: a probe that was counted under a day far ahead hides nothing.
+    #[test]
+    fn a_day_that_has_not_come_does_not_count() {
+        let lost = outcome(Err(Trouble::NoNode));
+        let mut report = Report::default();
+        for day in 0..400 {
+            let mut now = at(day * 2);
+            now.wall = Timestamp::from_millis(EVENING + day * DAY_MS);
+            report.record(now, &lost);
+        }
+        let last = Timestamp::from_millis(EVENING + 399 * DAY_MS);
+        for ahead in 1..5 {
+            let mut now = at(1_000 + ahead);
+            now.wall = Timestamp::from_millis(EVENING + (1_000 + ahead) * DAY_MS);
+            report.record(now, &outcome(Ok(&["a"])));
+        }
+        let now = Now {
+            wall: last,
+            ..at(1_010)
+        };
+        report.record(now, &lost);
+        let text = report.text(&"a".into(), last);
+        let row = |name: &str| {
+            let line = text.lines().find(|line| line.starts_with(name)).unwrap();
+            let numbers = line[name.len()..].split_whitespace();
+            numbers.take(2).map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(row("last 30 days"), ["31", "31"]);
+        // Only the day that was displaced while the clock was wrong is lost.
+        assert_eq!(report.days().len(), 400);
+        assert_eq!(row("last 400 days")[0], row("last 400 days")[1]);
+        assert!(row("last 400 days")[0].parse::<u32>().unwrap() >= 397);
     }
 
     /// The probe or its machine was frozen in the middle.
@@ -424,7 +471,7 @@ mod tests {
         assert_eq!(percent(0, 5), "0.00000 %");
         assert_eq!(percent(0, 0), "-");
         assert_eq!(percent(u64::MAX, u64::MAX), "100.00000 %");
-        let empty = Report::default().text(&"a".into());
+        let empty = Report::default().text(&"a".into(), at(0).wall);
         assert!(empty.contains("none"), "{empty}");
     }
 
@@ -473,9 +520,8 @@ mod tests {
             let good = steps.len() as u64 - failed;
             prop_assert_eq!((sum.probes, sum.failed), (steps.len() as u64, failed));
             prop_assert_eq!(sum.ways.values().sum::<u64>(), good);
-            let _ = report.text(&"a".into());
+            let _ = report.text(&"a".into(), at(0).wall);
             let read = Report::read(&report.write()).unwrap();
-            report.lose_sight();
             prop_assert_eq!(&read.days, &report.days);
             prop_assert_eq!(&read.interruptions, &report.interruptions);
         }
@@ -483,7 +529,7 @@ mod tests {
         #[test]
         fn no_file_makes_it_panic(text in "((day|interruption)( [0-9]{1,20})*( \\PC*)?\n)*") {
             if let Ok(report) = Report::read(&text) {
-                let _ = report.text(&"a".into());
+                let _ = report.text(&"a".into(), at(0).wall);
             }
         }
     }

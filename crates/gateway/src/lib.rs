@@ -290,6 +290,7 @@ mod tests {
             measurements: vec![measured("s1"), measured("s2")],
             shown: vec![shown("s2"), shown("s1")],
             boot: 1,
+            sent_at_ms: 0,
         };
         let kept = gateway().filter_telemetry(&"fp1".into(), telemetry);
         assert_eq!(kept.field_processor_id, "fp1");

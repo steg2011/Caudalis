@@ -10,6 +10,8 @@ use tokio::time::{Instant, timeout_at};
 
 /// An operator who gets no answer in this time counts as one who cannot work (spec 013, A4).
 const PATIENCE: Duration = Duration::from_millis(900);
+/// Whoever wakes up so long after that has been standing still, and cannot tell what the nodes did.
+const STALL: Duration = Duration::from_millis(200);
 
 /// Why a probe failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +57,14 @@ pub struct Outcome {
 }
 
 /// Sends one probe. Every node is asked at once, as nobody knows which one is in control now.
-pub async fn ask(nodes: &BTreeMap<NodeId, Client>) -> Outcome {
+/// `None` if this program or its machine stood still meanwhile, so that nothing was measured.
+pub async fn ask(nodes: &BTreeMap<NodeId, Client>) -> Option<Outcome> {
     let deadline = Instant::now() + PATIENCE;
+    let outcome = outcome(nodes, deadline).await;
+    (Instant::now() < deadline + STALL).then_some(outcome)
+}
+
+async fn outcome(nodes: &BTreeMap<NodeId, Client>, deadline: Instant) -> Outcome {
     let mut asked = JoinSet::new();
     for (id, client) in nodes {
         let (id, client) = (id.clone(), client.clone());
@@ -157,7 +165,7 @@ mod tests {
             ("a2".into(), node(409, STANDBY).await),
             ("b1".into(), node(200, YES).await),
         ];
-        let outcome = ask(&nodes.into()).await;
+        let outcome = ask(&nodes.into()).await.unwrap();
         assert_eq!(outcome.result, Ok(vec!["a".into(), "b".into()]));
     }
 
@@ -177,14 +185,26 @@ mod tests {
                 nodes.insert(NodeId::new(format!("n{n}")), node(*status, body).await);
             }
             let since = Instant::now();
-            let outcome = ask(&nodes).await;
+            let outcome = ask(&nodes).await.unwrap();
             assert_eq!(outcome.result, Err(trouble), "{answers:?}");
             assert_eq!(outcome.details.split(", ").count(), answers.len());
             assert!(since.elapsed() < Duration::from_secs(1));
         }
         // Nobody listens there.
         let gone = Client::new("127.0.0.1:1", "token");
-        let outcome = ask(&[("n".into(), gone)].into()).await;
+        let outcome = ask(&[("n".into(), gone)].into()).await.unwrap();
         assert_eq!(outcome.result, Err(NoNode));
+    }
+
+    /// The machine of the probe is frozen, and the nodes are well.
+    #[tokio::test]
+    async fn a_probe_that_stood_still_has_measured_nothing() {
+        let nodes = [("a1".into(), node(200, YES).await)].into();
+        let stall = async {
+            tokio::task::yield_now().await;
+            std::thread::sleep(PATIENCE + STALL);
+        };
+        let (outcome, ()) = tokio::join!(ask(&nodes), stall);
+        assert_eq!(outcome, None);
     }
 }

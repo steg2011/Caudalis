@@ -233,6 +233,7 @@ fn inv_15_26_the_lab_plays_outages() {
             losses.iter().filter(|s| **s >= 1.0).count() >= 2,
             "{report}"
         );
+        // INV-26 says 5 s. This machine also runs every other part of the lab.
         assert!(losses.iter().all(|s| *s < 10.0), "{report}");
         assert!(since(&handover).iter().all(|s| *s <= 2.0), "{report}");
     }

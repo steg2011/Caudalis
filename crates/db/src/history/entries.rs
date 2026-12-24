@@ -1,7 +1,7 @@
 //! What a row says.
 
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{LaneState, Measurement, OutputValue, Shown, Slot};
+use caudalis_proto::field::{LaneState, Measurement, OutputValue, Shown, Slot, Telemetry};
 use caudalis_proto::log::audit_entry::What;
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::{AuditEntry, Event, LogRecord};
@@ -13,6 +13,9 @@ use crate::DbError;
 
 /// The end of the year 9999. Postgres knows later times, but nobody has a use for them.
 const LAST_MOMENT: u64 = 253_402_300_799_000;
+/// The beginning of 2026. No sign has been shown by this program before, so a clock that says so was
+/// not set yet.
+const FIRST_MOMENT: u64 = 1_767_225_600_000;
 /// A clock that is further ahead than this is wrong (spec 012, A9).
 const AHEAD_MS: u64 = 3_600_000;
 /// And one that is further behind.
@@ -132,9 +135,14 @@ pub struct Display {
 }
 
 impl Display {
-    /// What a field processor has just said.
-    pub fn new(field_processor: &str, boot: u64, shown: &Shown, now: Timestamp) -> Self {
-        let clock_right = believable(shown.at_ms, now);
+    /// What a field processor has just said in this message.
+    pub fn new(telemetry: &Telemetry, shown: &Shown, now: Timestamp) -> Self {
+        let clock_right = match telemetry.sent_at_ms {
+            // A release that does not say what its clock is at.
+            0 => believable(shown.at_ms, now),
+            // A sign may have shown the same for years.
+            sent => believable(sent, now) && (FIRST_MOMENT..=sent).contains(&shown.at_ms),
+        };
         let slot = match shown.slot() {
             Slot::Unspecified => "",
             Slot::LocalMaintenance => "local maintenance",
@@ -144,8 +152,8 @@ impl Display {
             Slot::LocalFallback => "local fallback",
         };
         Self {
-            field_processor: field_processor.to_owned(),
-            boot,
+            field_processor: telemetry.field_processor_id.clone(),
+            boot: telemetry.boot,
             index: shown.index,
             at_ms: if clock_right {
                 shown.at_ms
@@ -254,13 +262,45 @@ mod tests {
                 at_ms,
                 ..Shown::default()
             };
-            let display = Display::new("fp1", 1, &shown, now);
+            let display = Display::new(&Telemetry::default(), &shown, now);
             (display.at_ms, display.clock_right)
         };
         assert_eq!(shown(NOW - 60_000), (NOW - 60_000, true));
         assert_eq!(shown(NOW + 60_000), (NOW + 60_000, true));
         for wrong in [0, 5, NOW + 3_600_001, u64::MAX] {
             assert_eq!(shown(wrong), (NOW, false));
+        }
+        // The field processor says what its clock is at.
+        let sent = |at_ms, sent_at_ms| {
+            let shown = Shown {
+                at_ms,
+                ..Shown::default()
+            };
+            let telemetry = Telemetry {
+                sent_at_ms,
+                ..Telemetry::default()
+            };
+            let display = Display::new(&telemetry, &shown, now);
+            (display.at_ms, display.clock_right)
+        };
+        let long_ago = NOW - 370 * 86_400_000;
+        let longer = NOW - 379 * 86_400_000;
+        assert_eq!(sent(long_ago, NOW), (long_ago, true));
+        // Whenever it is told again, it is the same entry.
+        let later = Display::new(
+            &Telemetry {
+                sent_at_ms: NOW * 2,
+                ..Telemetry::default()
+            },
+            &Shown {
+                at_ms: longer,
+                ..Shown::default()
+            },
+            Timestamp::from_millis(NOW * 2),
+        );
+        assert_eq!((later.at_ms, later.clock_right), (longer, true));
+        for (at_ms, sent_at_ms) in [(5, NOW), (5, 60_000), (NOW + 1, NOW), (NOW, NOW * 2)] {
+            assert_eq!(sent(at_ms, sent_at_ms), (NOW, false));
         }
         let round = |round| {
             let measured = Measurement {
