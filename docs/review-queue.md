@@ -148,7 +148,7 @@ value it takes one from the configuration.
 - **Read first:** `crates/proto/proto/caudalis/api/v1/api.proto`, then
   `crates/api/src/routes.rs`.
 
-## M9 Programs, units, health and a lab in Docker
+## M9 Programs, units, health and a lab in Docker: pull request 10, merged 2026-12-24 as c2d13f2
 
 - **Added:** the programs `caudalis-node` and `caudalis-fp-agent` with their configuration files,
   `/healthz` and `/readyz`, the systemd watchdog, units and Quadlet files in `deploy/`, a lab of
