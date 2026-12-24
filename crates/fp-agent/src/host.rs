@@ -323,7 +323,12 @@ impl<D: SignDriver> Worker<D> {
                 );
             }
             Work::Command(link, command) => self.commands.push_back((link, command)),
-            Work::Connected(at, site) => self.agent.on_connect(at, site),
+            Work::Connected(at, site) => {
+                self.agent.on_connect(at, site);
+                if let Some(shown) = self.displays.again(self.agent.boot()) {
+                    self.tell(Done::Shown(shown));
+                }
+            }
             Work::Disconnected(at, site) => self.agent.on_disconnect(at, &site),
             Work::Ask(request) => request(&mut self.agent, self.clock.now().uptime),
         }

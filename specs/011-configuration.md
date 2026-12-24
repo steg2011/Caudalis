@@ -64,7 +64,8 @@ once. A node never needs the database to run.
   another in the next. The tool refuses that. It has to leave the road with one version and come
   back with a later one. The old way then counts until the sign is free, or until its old field
   processor has been silent for 60 s and neither an operator nor a plan wants the sign to show
-  anything. A node does not refuse a move, because one that was away may have missed the version
+  anything. That holds even while another node is away, or a node in repair would keep the sign out
+  of use. A node does not refuse a move, because one that was away may have missed the version
   between: for it the later version counts, and the old way is kept like any other.
 - A9. A version that only its own site is to run goes live by a handover, whose gate asks for
   evidence (ADR 0011). So a node does not take it if its site is in control, for instance because

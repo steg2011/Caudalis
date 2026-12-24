@@ -173,7 +173,7 @@ value it takes one from the configuration.
 - **Read first:** `deploy/README.md` under Certificates, then `crates/host/src/tls.rs` and
   `crates/integration/tests/tls.rs`.
 
-## M11 Versioned configuration
+## M11 Versioned configuration: pull request 12, merged 2026-12-24 as 9ebbdc2
 
 - **Added:** numbered versions of the road in Postgres (`crates/db`); the administrator's program
   `caudalis` with `config add, list, show, stage, finish, revert, migrate`; nodes that follow the

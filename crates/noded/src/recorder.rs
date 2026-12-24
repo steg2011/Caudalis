@@ -11,7 +11,7 @@ use caudalis_proto::api::HistoryStatus;
 use caudalis_proto::field::Telemetry;
 use caudalis_proto::log::audit_entry::What;
 use caudalis_proto::log::{AlarmRaised, AuditEntry, HandoverAsked, LogRecord, RoadTaken, Started};
-use caudalis_proto::{NodeId, Timestamp};
+use caudalis_proto::{NodeId, Now, Timestamp, Uptime};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch};
 use tracing::{error, info, warn};
@@ -28,6 +28,8 @@ const DISPLAYS: usize = 100_000;
 const BATCH: usize = 5_000;
 /// The same for operator events and audit entries, which are larger.
 const EVENTS: usize = 500;
+/// How long after the end of control its renewal may still be on its way to here.
+const RENEWED_BY: Duration = Duration::from_secs(1);
 /// Of how many entries to remember that they have come. Each comes through both nodes of a site.
 const RECENT: usize = 50_000;
 
@@ -89,8 +91,8 @@ struct Waiting {
     /// Counts the audit entries since the start.
     index: u64,
     audit: AuditFile,
-    /// The epoch in which this node is in control.
-    epoch: Option<u64>,
+    /// The epoch in which this node is in control, and until when it may be.
+    control: Option<(u64, Uptime)>,
     displays: VecDeque<Display>,
     measurements: VecDeque<Station>,
     seen_displays: Recent<(String, u64, u64)>,
@@ -105,7 +107,7 @@ impl Waiting {
             start,
             index: 0,
             audit,
-            epoch: None,
+            control: None,
             displays: VecDeque::new(),
             measurements: VecDeque::new(),
             seen_displays: Recent::default(),
@@ -130,16 +132,36 @@ impl Waiting {
         }
     }
 
-    fn on_event(&mut self, now: Timestamp, event: NodeEvent) {
+    /// Notes the end of control when it was not renewed in time. A node that cannot reach etcd
+    /// stops commanding then, and learns only much later that it has lost the lease.
+    fn on_tick(&mut self, now: Now) {
+        if let Some((epoch, until)) = self.control
+            && now.uptime >= until + RENEWED_BY
+        {
+            self.control = None;
+            let ended = now.wall - now.uptime.since(until);
+            self.note(ended, What::ControlEnded(epoch));
+        }
+    }
+
+    fn on_event(&mut self, clocks: Now, event: NodeEvent) {
+        // What has ended before this comes first.
+        if !matches!(event, NodeEvent::Authority { .. }) {
+            self.on_tick(clocks);
+        }
+        let now = clocks.wall;
         match event {
-            NodeEvent::Authority { epoch, .. } if self.epoch == Some(epoch) => {}
-            NodeEvent::Authority { epoch, .. } => {
-                self.epoch = Some(epoch);
-                self.note(now, What::ControlTaken(epoch));
+            NodeEvent::Authority { epoch, until } => {
+                let before = self.control.replace((epoch, until));
+                if before.is_none_or(|(before, _)| before != epoch) {
+                    self.note(now, What::ControlTaken(epoch));
+                }
             }
             NodeEvent::Ended { epoch } => {
-                self.epoch = None;
-                self.note(now, What::ControlEnded(epoch));
+                // Or it is noted already.
+                if self.control.take_if(|(now, _)| *now == epoch).is_some() {
+                    self.note(now, What::ControlEnded(epoch));
+                }
             }
             NodeEvent::Alarm(raised) => {
                 let alarm = alarm(0, now.as_millis(), &raised);
@@ -261,11 +283,16 @@ impl Writer {
         mut events: broadcast::Receiver<NodeEvent>,
         mut telemetry: broadcast::Receiver<Telemetry>,
     ) {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             let lagged = tokio::select! {
+                _ = tick.tick() => {
+                    self.waiting().on_tick(clock.now());
+                    continue;
+                }
                 event = events.recv() => match event {
                     Ok(event) => {
-                        self.waiting().on_event(clock.now().wall, event);
+                        self.waiting().on_event(clock.now(), event);
                         continue;
                     }
                     Err(lagged) => lagged,
@@ -437,12 +464,19 @@ fn remove<T: PartialEq>(waiting: &mut VecDeque<T>, last: Option<&T>) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use caudalis_core::Alarm;
-    use caudalis_proto::Uptime;
     use caudalis_proto::field::{Measurement, Shown};
 
     use super::*;
 
     const NOW: Timestamp = Timestamp::from_millis(1_800_000_000_000);
+
+    /// So many seconds after the machine started.
+    fn at(uptime: u64) -> Now {
+        Now {
+            uptime: Uptime::from_millis(uptime * 1_000),
+            wall: NOW + Duration::from_secs(uptime),
+        }
+    }
 
     fn waiting(test: impl FnOnce(&mut Waiting)) {
         let path = std::env::temp_dir().join(format!("caudalis-recorder-{}", random()));
@@ -473,7 +507,7 @@ mod tests {
     #[test]
     fn what_happens_to_a_node_is_noted_once() {
         waiting(|waiting| {
-            let until = Uptime::default();
+            let until = at(3).uptime;
             let events = [
                 NodeEvent::Authority { epoch: 4, until },
                 NodeEvent::Authority { epoch: 4, until },
@@ -491,7 +525,7 @@ mod tests {
                 NodeEvent::Authority { epoch: 6, until },
             ];
             for event in events {
-                waiting.on_event(NOW, event);
+                waiting.on_event(at(1), event);
             }
             let entries = waiting.audit.first(10);
             let indices: Vec<_> = entries.iter().map(|e| (e.start, e.index)).collect();
@@ -507,6 +541,38 @@ mod tests {
             assert_eq!(what[2], What::ControlEnded(4));
             assert!(matches!(&what[3], What::Alarm(alarm) if alarm.kind == "bus_lost"));
             assert_eq!(what[5], What::ControlTaken(6));
+        });
+    }
+
+    /// AC2: a node that is cut off says when it stopped commanding, not when it learned of it.
+    #[test]
+    fn control_ends_when_it_is_not_renewed() {
+        waiting(|waiting| {
+            let renewed = |until| NodeEvent::Authority {
+                epoch: 4,
+                until: at(until).uptime,
+            };
+            waiting.on_event(at(1), renewed(3));
+            waiting.on_tick(at(3));
+            // This one was late.
+            waiting.on_event(at(3), renewed(6));
+            waiting.on_tick(at(6));
+            waiting.on_tick(at(20));
+            waiting.on_event(at(30), NodeEvent::Ended { epoch: 4 });
+            // It got it back.
+            waiting.on_event(at(31), renewed(33));
+            waiting.on_event(at(32), NodeEvent::Ended { epoch: 4 });
+            let entries = waiting.audit.first(10).into_iter();
+            let entries = entries.map(|entry| (entry.at_ms, entry.what.unwrap()));
+            let (taken, ended) = (What::ControlTaken(4), What::ControlEnded(4));
+            let expected = [
+                (1, taken.clone()),
+                (6, ended.clone()),
+                (31, taken),
+                (32, ended),
+            ];
+            let expected = expected.map(|(s, what)| (at(s).wall.as_millis(), what));
+            assert_eq!(entries.collect::<Vec<_>>(), expected);
         });
     }
 

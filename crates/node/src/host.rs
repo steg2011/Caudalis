@@ -178,7 +178,7 @@ pub enum NodeEvent {
         until: Uptime,
     },
     /// This node has given up control, or has found that it lost it. After a release that is
-    /// earlier than the last `Authority` said.
+    /// earlier than the last `Authority` said, and if it could not reach etcd much later.
     Ended {
         /// The epoch.
         epoch: u64,

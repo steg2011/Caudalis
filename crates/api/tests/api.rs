@@ -5,9 +5,10 @@ mod common;
 
 use std::time::Duration;
 
-use caudalis_api::{ClientError, Role, from_json, route_list, to_json};
+use caudalis_api::{ClientError, Role, Site, from_json, route_list, to_json};
 use caudalis_core::Alarm;
 use caudalis_lease::{LeaseId, StoreOutcome, StoreReply, StoreRequest};
+use caudalis_node::NodeEvent;
 use caudalis_proto::EventId;
 use caudalis_proto::api::{
     CommandProgress, CommandSent, CommandState, Confirm, Confirmed, Done, HandOver, NodeStatus,
@@ -253,6 +254,7 @@ async fn a_node_not_in_control_changes_nothing() {
         let body = match path {
             "/v1/incidents" => to_json(&accident(100, 1)).unwrap(),
             "/v1/devices/s1/override" if method == "PUT" => r#"{"value":{"speedKmh":50}}"#.into(),
+            "/v1/handover" => r#"{"toSite":"b"}"#.into(),
             _ => String::new(),
         };
         let path = path.replace("p1", &proposal.proposal_id);
@@ -626,6 +628,44 @@ async fn a_supervisor_can_ask_for_a_handover() {
         .await;
     // There is no node there.
     assert_eq!(refused(answer), (409, "no_successor".into()));
+}
+
+/// Spec 012, AC2: it is recorded even if whoever asked has hung up.
+#[tokio::test]
+async fn a_handover_leaves_a_trace_whatever_happens() {
+    let server = Server::new();
+    server.settle().await;
+    let mut events = server.node.events().unwrap();
+    let busy = server.node.clone();
+    let busy = std::thread::spawn(move || {
+        busy.with(|_| std::thread::sleep(std::time::Duration::from_millis(500)));
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let sam = server.client("supervisor");
+    let to = |site: &str| HandOver {
+        to_site: site.to_owned(),
+    };
+    let hasty = to("b");
+    let asked = sam.post::<Done>("/v1/handover", &hasty);
+    let hung_up = tokio::time::timeout(std::time::Duration::from_millis(100), asked).await;
+    assert!(hung_up.is_err());
+    let recorded = async {
+        loop {
+            if let NodeEvent::HandoverAsked { operator, to, .. } = events.recv().await.unwrap() {
+                return (operator, to);
+            }
+        }
+    };
+    let recorded = tokio::time::timeout(std::time::Duration::from_secs(5), recorded);
+    assert_eq!(
+        recorded.await.unwrap(),
+        ("the supervisor".into(), "b".into())
+    );
+    busy.join().unwrap();
+    // What is no name of a site gets no further.
+    let forged = to("b\nkim: all well");
+    let answer = sam.post::<Done>("/v1/handover", &forged);
+    assert_eq!(refused(answer.await), (400, "invalid".into()));
 }
 
 /// AC12: strangers cannot keep operators out, however many come and whatever they do.

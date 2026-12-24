@@ -17,6 +17,9 @@ use crate::{Loaded, Versions};
 /// How often to ask the database.
 const EVERY: Duration = Duration::from_secs(2);
 
+/// How long nobody may know which site is in control until people are told that a version waits.
+const WORRIES: Duration = Duration::from_secs(30);
+
 /// Keeps a node on the version that its site is to run.
 pub struct Follower {
     /// The node.
@@ -35,6 +38,8 @@ pub struct Follower {
     pub trial: Duration,
     /// The time.
     pub clock: Arc<dyn Clock>,
+    /// Since when a version waits because nobody knows which site is in control.
+    pub unknown: Option<Uptime>,
 }
 
 /// The node cannot go on without what it was told, but the reason may pass.
@@ -133,9 +138,27 @@ impl Follower {
             (next, held) = course.next(refused_by(&self.versions), Err(why));
             let _ = self.take(next, since).await?;
         }
-        if held == Some(Staged::InControl) {
-            let problem = "its site is in control, so this waits until control has passed to the \
-                           other site, or until that has the version too";
+        // Right after a start nobody knows yet, and that need not worry anybody.
+        let uptime = self.clock.now().uptime;
+        match held {
+            Some(Staged::Unknown) => _ = self.unknown.get_or_insert(uptime),
+            _ => self.unknown = None,
+        }
+        let unknown = self
+            .unknown
+            .is_some_and(|since| uptime.since(since) >= WORRIES);
+        let problem = match held {
+            Some(Staged::InControl) => Some(
+                "its site is in control, so this waits until control has passed to the other \
+                 site, or until that has the version too",
+            ),
+            Some(Staged::Unknown) if unknown => Some(
+                "nobody knows which site is in control, because etcd does not answer, so this \
+                 waits",
+            ),
+            _ => None,
+        };
+        if let Some(problem) = problem {
             waits = Some((course.known.ours.version, problem.to_owned()));
         }
         self.let_go().await?;

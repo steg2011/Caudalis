@@ -221,8 +221,8 @@ message Telemetry {
   uint64 boot = 4;
 }
 
-// From here on a sign showed this. A field processor says so once for each change, and once
-// for each sign when it starts.
+// From here on a sign showed this. A field processor says so for each change, and again for each
+// sign whenever a site connects, with the same index and time.
 message Shown {
   string device_id = 1;
   // Counts from 1 at each start, over all signs.

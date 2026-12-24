@@ -21,6 +21,8 @@ pub struct AuditFile {
     waiting: VecDeque<AuditEntry>,
     /// Where the next entry goes.
     end: u64,
+    /// What everything that waits would take in the file, together with what is still there.
+    size: u64,
     /// Everything that waits is in the file too.
     saved: bool,
     largest: u64,
@@ -52,6 +54,7 @@ impl AuditFile {
             file,
             waiting,
             end: end as u64,
+            size: end as u64,
             saved: true,
             largest: LARGEST,
         })
@@ -60,10 +63,11 @@ impl AuditFile {
     /// Takes one more entry. False if there is no room for it.
     pub fn add(&mut self, entry: AuditEntry) -> bool {
         let bytes = frame(&entry);
-        let end = self.end + bytes.len() as u64;
-        if end > self.largest {
+        let size = self.size + bytes.len() as u64;
+        if size > self.largest {
             return false;
         }
+        self.size = size;
         self.waiting.push_back(entry);
         let written = self
             .file
@@ -74,7 +78,7 @@ impl AuditFile {
             error!(%error, "cannot save an audit entry");
             self.saved = false;
         } else {
-            self.end = end;
+            self.end += bytes.len() as u64;
         }
         true
     }
@@ -93,11 +97,15 @@ impl AuditFile {
     pub fn written(&mut self, count: usize) {
         self.waiting.drain(..count.min(self.waiting.len()));
         if self.waiting.is_empty() {
+            self.size = 0;
             // Until then they stay in the file. If the program starts again before that, they
             // go to the database twice, which does no harm.
             match self.file.set_len(0) {
                 Ok(()) => (self.end, self.saved) = (0, true),
-                Err(error) => error!(%error, "cannot empty the file with audit entries"),
+                Err(error) => {
+                    self.size = self.end;
+                    error!(%error, "cannot empty the file with audit entries");
+                }
             }
         }
     }
@@ -219,5 +227,14 @@ mod tests {
         assert!(std::fs::metadata(&place.0).unwrap().len() <= 100);
         file.written(taken);
         assert!(file.add(entry(100)));
+
+        // Nor does the memory, if the disk is full.
+        file.written(1);
+        file.file = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let in_memory = (1..100).filter(|index| file.add(entry(*index))).count();
+        assert_eq!(
+            (in_memory, file.count(), file.saved()),
+            (taken, taken, false)
+        );
     }
 }

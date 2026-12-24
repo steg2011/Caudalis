@@ -171,6 +171,12 @@ async fn a_history_is_only_added_to() {
             assert!(error.contains("permission denied"), "{change}: {error}");
         }
     }
+    // TimescaleDB keeps the rows in tables of their own.
+    let delete = "DO $$ DECLARE chunk regclass; BEGIN
+        SELECT show_chunks('sign_display') INTO chunk LIMIT 1;
+        EXECUTE format('DELETE FROM %s', chunk); END $$";
+    let error = server.sql_in("caudalis_history", delete).unwrap_err();
+    assert!(error.contains("never changed"), "{error}");
     let delete = "SET ROLE caudalis_node; DELETE FROM measurement";
     let error = server.sql_in("caudalis_history", delete).unwrap_err();
     assert!(error.contains("permission denied"), "{error}");

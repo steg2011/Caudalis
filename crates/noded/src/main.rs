@@ -117,6 +117,7 @@ fn run(config: &str) -> Result<(), Failure> {
             other,
             trial: config.trial,
             clock,
+            unknown: None,
         };
         let _api = Api::start(handle.clone(), api)?;
         let mut terminate = signal(SignalKind::terminate())?;

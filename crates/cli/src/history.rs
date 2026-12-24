@@ -151,10 +151,19 @@ impl Sites {
     fn report(self, lines: impl IntoIterator<Item = (u64, String)>) -> String {
         let mut text = self.notes;
         for (at_ms, line) in lines {
-            text += &format!("{}  {line}\n", utc(at_ms));
+            text += &format!("{}  {}\n", utc(at_ms), one_line(&line));
         }
         text
     }
+}
+
+/// Some of it is what somebody typed. Nobody must be able to add a line that way.
+fn one_line(text: &str) -> String {
+    let shown = |c: char| match c.is_control() {
+        true => c.escape_default().collect(),
+        false => c.to_string(),
+    };
+    text.chars().map(shown).collect()
 }
 
 fn event_line(logged: &Logged) -> String {
@@ -288,6 +297,26 @@ mod tests {
     use caudalis_proto::log::{AlarmRaised, Override};
 
     use super::*;
+
+    #[test]
+    fn nobody_can_add_a_line() {
+        let entry = AuditEntry {
+            node: "a1".into(),
+            what: Some(What::Alarm(AlarmRaised {
+                detail: "\u{e9}\n2026-01-01 kim: s1 set to speed 30\r\u{1b}[2J".into(),
+                ..AlarmRaised::default()
+            })),
+            ..AuditEntry::default()
+        };
+        let sites = Sites {
+            open: Vec::new(),
+            notes: String::new(),
+        };
+        let told = sites.report([(0, audit_line(&entry))]);
+        assert_eq!(told.lines().count(), 1);
+        assert!(told.contains("\u{e9}\\n2026"), "{told}");
+        assert!(!told.trim_end().contains(char::is_control));
+    }
 
     #[test]
     fn people_can_read_it() {

@@ -89,6 +89,10 @@ CREATE TRIGGER only_added BEFORE UPDATE OR DELETE OR TRUNCATE ON audit_entry
     FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER only_added BEFORE UPDATE OR DELETE OR TRUNCATE ON sign_display
     FOR EACH STATEMENT EXECUTE FUNCTION refuse_change();
+-- TimescaleDB copies this one to the tables that a hypertable is made of. Nothing but their owner's
+-- good sense keeps those from being dropped whole.
+CREATE TRIGGER only_added_each BEFORE UPDATE OR DELETE ON sign_display
+    FOR EACH ROW EXECUTE FUNCTION refuse_change();
 
 -- What a node connects as. deploy/config/database/history.sql makes it.
 GRANT SELECT, INSERT ON operator_event, audit_entry, sign_display, measurement TO caudalis_node;
