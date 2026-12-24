@@ -1,7 +1,7 @@
 # Spec 014: Status, handover and upgrades from the command line
 
 - Branch: `m14/admin-cli`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0001, 0002, 0009, 0011
 
 ## Goal
@@ -103,6 +103,6 @@ every time that control goes to something newer, and there is no way around it i
 ## Handoff
 
 - **Done:** all steps, and what the review by a fresh agent found.
-- **Next:** the pull request.
+- **Next:** its pull request can be merged after that of M13, once CI runs.
 - **Failing:** nothing.
 - **Blocked:** nothing.
