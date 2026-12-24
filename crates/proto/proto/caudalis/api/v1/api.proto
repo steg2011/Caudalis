@@ -11,7 +11,8 @@ import "caudalis/log/v1/log.proto";
 // Why a request was not carried out. Comes with every status from 400.
 message Error {
   // For programs: `unauthenticated`, `forbidden`, `not_ready`, `not_in_control`, `not_found`,
-  // `invalid`, `outdated`, `closed`, `conflicts`, `empty`, `busy`, `internal`.
+  // `invalid`, `outdated`, `closed`, `conflicts`, `empty`, `no_successor`, `timeout`,
+  // `internal`. After `timeout` it may still be carried out.
   string code = 1;
   // For people.
   string message = 2;
@@ -34,10 +35,22 @@ message NodeStatus {
   uint64 epoch = 6;
   // The site that has control, if this node knows it.
   string site_in_control = 7;
-  // How often this node has repeated a step of the active node's algorithms, and how often
-  // the result differed (ADR 0011).
-  uint64 shadow_steps = 8;
-  uint64 shadow_mismatches = 9;
+  // How this node's algorithms compare with those of each release that was in control
+  // (ADR 0011).
+  repeated ShadowCount shadow = 8;
+}
+
+message ShadowCount {
+  // The release compared with.
+  string release = 1;
+  // Steps repeated, in the corridor that has the fewest.
+  uint64 compared = 2;
+  // Those that gave another result.
+  uint64 mismatched = 3;
+  // Steps for which this node measured the same and set the same limits by itself.
+  uint64 agreed = 4;
+  // Taking control now would change what the algorithms set, or this node has no measurements.
+  bool apart = 5;
 }
 
 // GET /v1/view: everything there is to see.
@@ -46,7 +59,7 @@ message View {
   repeated Device devices = 2;
   repeated Incident incidents = 3;
   repeated Plan plans = 4;
-  // The last alarms of this node, oldest first.
+  // The last 1 000 alarms of this node, oldest first.
   repeated Alarm alarms = 5;
 }
 
@@ -111,7 +124,7 @@ message Update {
   // All of them, if any changed.
   Incidents incidents = 3;
   Plans plans = 4;
-  // New ones.
+  // New ones. Drop the oldest when there are more than 1 000.
   repeated Alarm alarms = 5;
 }
 

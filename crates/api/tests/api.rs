@@ -1,0 +1,524 @@
+//! Spec 008: what the operator API lets whom do.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use caudalis_api::{ClientError, Role, from_json, route_list, to_json};
+use caudalis_core::Alarm;
+use caudalis_lease::{LeaseId, StoreOutcome, StoreReply, StoreRequest};
+use caudalis_proto::api::{
+    CommandProgress, CommandSent, CommandState, Confirm, Confirmed, Done, HandOver, NodeStatus,
+    Plan, PlanProgress, Proposal, ReportIncident, SetOverride, View, watch_message::Message,
+};
+use caudalis_proto::field::output_value::Value;
+use caudalis_proto::log::event::Change;
+use caudalis_proto::log::{Event, IncidentKind};
+use common::bench::Disk;
+use common::{Fake, Server, refused};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+fn accident(position_m: u32, lane: u32) -> ReportIncident {
+    ReportIncident {
+        corridor: "north".into(),
+        kind: IncidentKind::Accident.into(),
+        position_m,
+        blocked_lanes: vec![lane],
+        ..ReportIncident::default()
+    }
+}
+
+/// Sends exactly these bytes. Returns the status and the body.
+async fn raw(server: &Server, request: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let answer = String::from_utf8(answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, body.to_owned())
+}
+
+async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str) -> (u16, String) {
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {token}\r\n\
+         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    raw(server, &request).await
+}
+
+/// Every route that there is, with the role that it needs.
+fn routes() -> Vec<(String, String, Role)> {
+    let filled = [
+        ("{device}", "s1"),
+        ("{epoch}/{sequence}", "1/1"),
+        ("{proposal}", "p1"),
+        ("{incident}", "i1"),
+        ("{plan}", "1-1"),
+    ];
+    let routes = route_list().into_iter().map(|(method, path, role)| {
+        let fill = |path: String, (name, value): &(&str, &str)| path.replace(name, value);
+        let path = filled.iter().fold(path.to_owned(), fill);
+        assert!(!path.contains('{'), "{path}");
+        (method.to_string(), path, role)
+    });
+    routes.collect()
+}
+
+const ROLES: [(&str, Role); 3] = [
+    ("viewer", Role::Viewer),
+    ("operator", Role::Operator),
+    ("supervisor", Role::Supervisor),
+];
+
+/// AC1.
+#[tokio::test]
+async fn nobody_gets_in_without_a_token_or_beyond_a_role() {
+    let server = Server::new();
+    server.settle().await;
+    let others = [("GET", "/"), ("PATCH", "/v1/view"), ("GET", "/v2/%ff")];
+    let others = others.map(|(method, path)| (method.into(), path.into(), Role::Viewer));
+    for (method, path, needed) in routes().into_iter().chain(others) {
+        let (method, path) = (method.as_str(), path.as_str());
+        for wrong in ["", "Operator", "operator2", "\u{e9}"] {
+            let (status, body) = ask(&server, method, path, wrong, "").await;
+            assert_eq!(status, 401, "{method} {path} {wrong}");
+            assert!(body.contains("\"code\":\"unauthenticated\""), "{body}");
+        }
+        let request = format!("{method} {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n");
+        assert_eq!(raw(&server, &request).await.0, 401, "{method} {path}");
+        for (token, role) in ROLES {
+            let (status, body) = ask(&server, method, path, token, "").await;
+            let kept_out = role < needed;
+            assert_eq!(
+                status == 403,
+                kept_out,
+                "{method} {path} {token}: {status} {body}"
+            );
+        }
+    }
+    assert_eq!(
+        server.node.sent().len(),
+        2,
+        "the release of an override, by the two who may"
+    );
+}
+
+/// AC3, INV-32 and INV-18: nothing happens until the proposal is confirmed, and then exactly
+/// what it said.
+#[tokio::test]
+async fn inv_18_32_only_what_was_confirmed_reaches_the_road() {
+    let server = Server::new();
+    let kim = server.client("operator");
+    server.settle().await;
+    let proposal: Proposal = kim
+        .post("/v1/incidents", &accident(4_200, 3))
+        .await
+        .unwrap();
+    assert!(!proposal.signs.is_empty() && proposal.conflicts.is_empty());
+    assert_eq!(server.node.sent().len(), 0);
+    let view: View = kim.get("/v1/view").await.unwrap();
+    assert_eq!((view.incidents.len(), view.plans.len()), (1, 0));
+
+    let path = format!("/v1/proposals/{}/confirm", proposal.proposal_id);
+    let Confirmed { plan_id } = kim.post(&path, &Confirm::default()).await.unwrap();
+    let sent = server.node.sent();
+    assert_eq!(sent.len(), proposal.signs.len());
+    for sign in &proposal.signs {
+        let command = &sent.iter().find(|d| d.command.device_id == sign.device_id);
+        assert_eq!(command.unwrap().command.value, sign.value);
+    }
+    let plan = |view: View| -> Plan { view.plans.into_iter().next().unwrap() };
+    let now = plan(kim.get("/v1/view").await.unwrap());
+    assert_eq!(now.plan.as_ref().unwrap().plan_id, plan_id);
+    assert_eq!(now.progress(), PlanProgress::Sending);
+    server.node.obey();
+    server.settle().await;
+    let now = plan(kim.get("/v1/view").await.unwrap());
+    assert_eq!(now.progress(), PlanProgress::Applied);
+
+    // A second time, and one that never was.
+    for path in [
+        &path,
+        "/v1/proposals/1/confirm",
+        "/v1/proposals/x-1/confirm",
+    ] {
+        let again = kim.post::<Confirmed>(path, &Confirm::default()).await;
+        assert_eq!(refused(again), (404, "not_found".into()));
+    }
+    let _: Done = kim.delete(&format!("/v1/plans/{plan_id}")).await.unwrap();
+    server.node.obey();
+    let id = &proposal.incident.unwrap().incident.unwrap().incident_id;
+    let _: Done = kim.delete(&format!("/v1/incidents/{id}")).await.unwrap();
+    let view: View = kim.get("/v1/view").await.unwrap();
+    assert_eq!((view.incidents.len(), view.plans.len()), (0, 0));
+    let gone = kim.delete::<Done>(&format!("/v1/incidents/{id}")).await;
+    assert_eq!(refused(gone), (404, "not_found".into()));
+    let closed = ReportIncident {
+        incident_id: id.clone(),
+        ..accident(4_200, 3)
+    };
+    let closed = kim.post::<Proposal>("/v1/incidents", &closed).await;
+    assert_eq!(refused(closed), (409, "closed".into()));
+}
+
+/// AC4, INV-20.
+#[tokio::test]
+async fn inv_20_conflicts_have_to_be_accepted() {
+    let server = Server::new();
+    let kim = server.client("operator");
+    server.settle().await;
+    let first: Proposal = kim
+        .post("/v1/incidents", &accident(4_200, 1))
+        .await
+        .unwrap();
+    let confirm = |p: &Proposal| format!("/v1/proposals/{}/confirm", p.proposal_id);
+    let _: Confirmed = kim
+        .post(&confirm(&first), &Confirm::default())
+        .await
+        .unwrap();
+    server.node.obey();
+    let second: Proposal = kim
+        .post("/v1/incidents", &accident(4_300, 2))
+        .await
+        .unwrap();
+    assert!(!second.conflicts.is_empty());
+    let answer = kim
+        .post::<Confirmed>(&confirm(&second), &Confirm::default())
+        .await;
+    let Err(ClientError::Refused(409, error)) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(
+        (error.code.as_str(), error.conflicts),
+        ("conflicts", second.conflicts.clone())
+    );
+    assert_eq!(server.node.sent().len(), 0);
+    let yes = Confirm {
+        accept_conflicts: true,
+    };
+    let _: Confirmed = kim.post(&confirm(&second), &yes).await.unwrap();
+    assert_eq!(server.node.sent().len(), second.signs.len());
+}
+
+/// AC5: a node that has lost control changes nothing, and says who has it.
+#[tokio::test]
+async fn a_node_not_in_control_changes_nothing() {
+    let server = Server::new();
+    let kim = server.client("supervisor");
+    server.settle().await;
+    let proposal: Proposal = kim
+        .post("/v1/incidents", &accident(4_200, 3))
+        .await
+        .unwrap();
+    let before = server.node.with(|node| {
+        // The store does not answer, and the lease runs out. A node of site b takes it.
+        for _ in 0..4_000 {
+            node.bench.now += 1;
+            let now = common::bench::at(node.bench.now);
+            let Some(request) = node.bench.core.on_tick(now) else {
+                continue;
+            };
+            let StoreRequest { id, .. } = request;
+            if node.bench.now > 3_000 {
+                let outcome = StoreOutcome::Held {
+                    lease: LeaseId(77),
+                    site: "b".into(),
+                };
+                let reply = StoreReply { id, outcome };
+                node.bench.core.on_store_reply(now.uptime, &reply);
+            }
+            for (_, message) in node.bench.core.take_messages() {
+                node.bench.core.on_peer(now.uptime, &message);
+            }
+        }
+        node.bench.disk.stored.borrow().records.len()
+    });
+    server.settle().await;
+    let status: NodeStatus = kim.get("/v1/status").await.unwrap();
+    assert!(status.ready && !status.in_control, "{status:?}");
+    assert_eq!(status.site_in_control, "b");
+    for (method, path, role) in routes() {
+        if role == Role::Viewer {
+            continue;
+        }
+        let body = match path.as_str() {
+            "/v1/incidents" => to_json(&accident(100, 1)).unwrap(),
+            "/v1/devices/s1/override" if method == "PUT" => r#"{"value":{"speedKmh":50}}"#.into(),
+            _ => String::new(),
+        };
+        let path = path.replace("p1", &proposal.proposal_id);
+        let (status, body) = ask(&server, &method, &path, "supervisor", &body).await;
+        assert_eq!(status, 409, "{method} {path}: {body}");
+        let error: caudalis_proto::api::Error = from_json(body.as_bytes()).unwrap();
+        assert_eq!(error.code, "not_in_control");
+        assert_eq!(error.site_in_control, "b");
+    }
+    assert!(server.node.sent().is_empty());
+    let after = server
+        .node
+        .with(|node| node.bench.disk.stored.borrow().records.len());
+    assert_eq!(after, before);
+}
+
+/// AC2, INV-24: a node that is not ready tells its status only, and sends watchers away.
+#[tokio::test]
+async fn inv_24_a_node_that_is_not_ready_serves_nobody() {
+    let server = Server::new();
+    let lee = server.client("viewer");
+    server.settle().await;
+    let mut watch = lee.watch().await.unwrap();
+    assert!(matches!(watch.next().await, Ok(Message::Snapshot(_))));
+    // It starts again, and there is another node, which it has not heard from.
+    server.node.with(|node| {
+        node.bench.core = common::bench::core_with_peer("a1", 7, Disk::default());
+        node.bench.now += 1;
+        node.bench.tick();
+    });
+    let end = loop {
+        match watch.next().await {
+            Ok(_) => {}
+            Err(end) => break end,
+        }
+    };
+    assert!(end.to_string().contains("closed"), "{end}");
+    let status: NodeStatus = lee.get("/v1/status").await.unwrap();
+    assert!(!status.ready && !status.in_control);
+    for (method, path, _) in routes() {
+        if path == "/v1/status" {
+            continue;
+        }
+        let (status, body) = ask(&server, &method, &path, "supervisor", "").await;
+        assert_eq!(status, 503, "{method} {path}");
+        assert!(body.contains("not_ready"), "{body}");
+    }
+    assert!(lee.watch().await.is_err());
+}
+
+/// A node that hangs is as good as one that is not ready: what it last said may be wrong.
+#[tokio::test]
+async fn inv_24_a_node_that_hangs_serves_nobody() {
+    let server = Server::new();
+    let lee = server.client("viewer");
+    server.settle().await;
+    let node = server.node.clone();
+    let hangs = std::thread::spawn(move || {
+        node.with(|_| std::thread::sleep(std::time::Duration::from_secs(3)));
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(1_800)).await;
+    let status: NodeStatus = lee.get("/v1/status").await.unwrap();
+    assert!(!status.ready && !status.in_control && status.epoch == 0);
+    assert_eq!(
+        refused(lee.get::<View>("/v1/view").await),
+        (503, "not_ready".into())
+    );
+    hangs.join().unwrap();
+    server.settle().await;
+    let status: NodeStatus = lee.get("/v1/status").await.unwrap();
+    assert!(status.ready && status.in_control);
+}
+
+/// AC7: another start of the node counts its proposals from 1 again.
+#[tokio::test]
+async fn a_proposal_of_an_earlier_start_is_not_found() {
+    let node = Fake::new();
+    let first = Server::of(node.clone());
+    first.settle().await;
+    let kim = first.client("operator");
+    let old: Proposal = kim
+        .post("/v1/incidents", &accident(4_200, 3))
+        .await
+        .unwrap();
+    drop(first);
+    let second = Server::of(node.clone());
+    second.settle().await;
+    let kim = second.client("operator");
+    let path = format!("/v1/proposals/{}/confirm", old.proposal_id);
+    let answer = kim.post::<Confirmed>(&path, &Confirm::default()).await;
+    assert_eq!(refused(answer), (404, "not_found".into()));
+    assert!(node.sent().is_empty());
+}
+
+/// AC8: who did it is in the event log, for each kind of event, and only for what an operator
+/// did.
+#[tokio::test]
+async fn events_name_the_operator() {
+    let server = Server::new();
+    let kim = server.client("operator");
+    server.settle().await;
+    let proposal: Proposal = kim
+        .post("/v1/incidents", &accident(4_200, 3))
+        .await
+        .unwrap();
+    let path = format!("/v1/proposals/{}/confirm", proposal.proposal_id);
+    let plan: Confirmed = kim.post(&path, &Confirm::default()).await.unwrap();
+    let value = SetOverride {
+        value: Some(Value::SpeedKmh(50).into()),
+    };
+    let _: CommandSent = kim.put("/v1/devices/s1/override", &value).await.unwrap();
+    server.node.obey();
+    let _: CommandSent = kim.delete("/v1/devices/s1/override").await.unwrap();
+    let path = format!("/v1/plans/{}", plan.plan_id);
+    let _: Done = kim.delete(&path).await.unwrap();
+    let events: Vec<Event> = server.node.with(|node| {
+        // Somebody at the cabinet of another sign, long after.
+        node.bench.obey(&std::mem::take(&mut node.sent));
+        node.bench
+            .road
+            .overrides
+            .insert("s2".into(), Value::SpeedKmh(60).into());
+        node.bench.wait_and_report(20);
+        let stored = node.bench.disk.stored.borrow();
+        stored.records.iter().map(|r| r.read().unwrap()).collect()
+    });
+    let by = |operator: &str| events.iter().filter(|e| e.operator == operator).count();
+    assert_eq!(by("the operator"), 5, "{events:?}");
+    let others: Vec<_> = events.iter().filter(|e| e.operator.is_empty()).collect();
+    assert_eq!(others.len(), 1);
+    assert!(matches!(&others[0].change, Some(Change::Override(o)) if o.device_id == "s2"));
+}
+
+/// AC9.
+#[tokio::test]
+async fn input_that_makes_no_sense_has_no_effect() {
+    let server = Server::new();
+    server.settle().await;
+    let long = format!(r#"{{"value":{{"text":"{}"}}}}"#, "x".repeat(20_000));
+    let incident = |rest: &str| {
+        format!(r#"{{"corridor":"north","kind":"INCIDENT_KIND_ACCIDENT","positionM":100,{rest}}}"#)
+    };
+    let set = "/v1/devices/s1/override";
+    let report = "/v1/incidents";
+    for (method, path, body, status) in [
+        ("PUT", set, "{", 400),
+        ("PUT", set, "{}", 400),
+        ("PUT", set, "null", 400),
+        ("PUT", set, r#"{"value":{}}"#, 400),
+        (
+            "PUT",
+            set,
+            r#"{"value":{"lane":"LANE_STATE_UNSPECIFIED"}}"#,
+            400,
+        ),
+        ("PUT", set, r#"{"value":{"speedKmh":-5}}"#, 400),
+        ("PUT", set, r#"{"value":{"speedKmh":50}} x"#, 400),
+        // A typo.
+        (
+            "PUT",
+            set,
+            r#"{"value":{"speedKmh":50},"devise":"s2"}"#,
+            400,
+        ),
+        ("PUT", set, &long, 413),
+        (
+            "PUT",
+            "/v1/devices/nope/override",
+            r#"{"value":{"speedKmh":50}}"#,
+            404,
+        ),
+        ("DELETE", "/v1/devices/nope/override", "", 404),
+        ("POST", report, "", 400),
+        ("POST", report, &incident(r#""blockedLanes":[4]"#), 400),
+        ("POST", report, &incident(r#""blockedLanes":[0]"#), 400),
+        ("POST", report, &incident(r#""blockedLanes":[300]"#), 400),
+        ("POST", report, &incident(r#""incidentId":"a/b""#), 400),
+        ("POST", report, &incident(r#""incidentId":"a b""#), 400),
+        (
+            "POST",
+            report,
+            r#"{"corridor":"south","kind":"INCIDENT_KIND_QUEUE"}"#,
+            400,
+        ),
+        ("GET", "/v1/devices/s1/commands/x/1", "", 400),
+        ("GET", "/v1/devices/s1/commands/1/99", "", 404),
+        ("GET", "/v1/devices/%ff/commands/1/1", "", 400),
+        ("GET", "/v1/nothing", "", 404),
+        ("POST", "/v1/view", "", 405),
+        ("DELETE", "/v1/plans/nope", "", 404),
+        ("GET", "/v1/watch", "", 400),
+        ("POST", "/v1/handover", r#"{"toSite":"nowhere"}"#, 409),
+    ] {
+        let (got, answer) = ask(&server, method, path, "supervisor", body).await;
+        assert_eq!(got, status, "{method} {path} {body}: {answer}");
+        let error: caudalis_proto::api::Error = from_json(answer.as_bytes()).unwrap();
+        assert!(
+            !error.code.is_empty() && !error.message.is_empty(),
+            "{answer}"
+        );
+    }
+    assert!(server.node.sent().is_empty());
+    let events = server
+        .node
+        .with(|node| node.bench.disk.stored.borrow().records.len());
+    assert_eq!(events, 0);
+}
+
+/// A11.
+#[tokio::test]
+async fn what_became_of_a_command_can_be_asked() {
+    let server = Server::new();
+    let kim = server.client("operator");
+    server.settle().await;
+    let value = SetOverride {
+        value: Some(Value::SpeedKmh(50).into()),
+    };
+    let sent: CommandSent = kim.put("/v1/devices/s1/override", &value).await.unwrap();
+    let path = format!("/v1/devices/s1/commands/{}/{}", sent.epoch, sent.sequence);
+    let state: CommandState = kim.get(&path).await.unwrap();
+    assert_eq!(state.progress(), CommandProgress::Pending);
+    server.node.obey();
+    let state: CommandState = kim.get(&path).await.unwrap();
+    assert_eq!(state.progress(), CommandProgress::Applied);
+}
+
+/// A10, and what becomes of alarms on their way to a console.
+#[tokio::test]
+async fn alarms_reach_watchers_and_the_last_are_kept() {
+    let server = Server::new();
+    let lee = server.client("viewer");
+    server.settle().await;
+    let mut watch = lee.watch().await.unwrap();
+    assert!(matches!(watch.next().await, Ok(Message::Snapshot(_))));
+    server.node.with(|node| {
+        for _ in 0..1_005 {
+            let _ = node
+                .events
+                .send(caudalis_node::NodeEvent::Alarm(Alarm::BusLost));
+        }
+    });
+    let Message::Update(update) = watch.next().await.unwrap() else {
+        panic!("no update");
+    };
+    assert_eq!(update.alarms.len(), 1_005);
+    let view: View = lee.get("/v1/view").await.unwrap();
+    let numbers: Vec<_> = view.alarms.iter().map(|a| a.number).collect();
+    assert_eq!(numbers, (6..=1_005).collect::<Vec<_>>());
+    assert_eq!(view.alarms[0].kind, "bus_lost");
+}
+
+/// The API ends with the node, and leaves no thread behind.
+#[tokio::test]
+async fn it_stops_with_the_node() {
+    let server = Server::new();
+    let lee = server.client("viewer");
+    server.settle().await;
+    let _: NodeStatus = lee.get("/v1/status").await.unwrap();
+    let address = server.address;
+    drop(server);
+    assert!(TcpStream::connect(address).await.is_err());
+}
+
+#[tokio::test]
+async fn a_supervisor_can_ask_for_a_handover() {
+    let server = Server::new();
+    server.settle().await;
+    let to_site = "b".to_owned();
+    let sam = server.client("supervisor");
+    let answer = sam
+        .post::<Done>("/v1/handover", &HandOver { to_site })
+        .await;
+    // There is no node there.
+    assert_eq!(refused(answer), (409, "no_successor".into()));
+}

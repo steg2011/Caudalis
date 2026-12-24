@@ -15,6 +15,7 @@ workspace = true
 docker = []
 
 [dependencies]
+caudalis-api.workspace = true
 caudalis-core.workspace = true
 caudalis-etcd.workspace = true
 caudalis-fp-agent.workspace = true
@@ -39,4 +40,8 @@ required-features = ["docker"]
 
 [[test]]
 name = "plugins"
+required-features = ["docker"]
+
+[[test]]
+name = "api"
 required-features = ["docker"]

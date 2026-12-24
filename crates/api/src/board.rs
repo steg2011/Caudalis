@@ -1,0 +1,461 @@
+use std::collections::{BTreeMap, VecDeque};
+
+use axum::extract::ws::Utf8Bytes;
+use caudalis_core::{Alarm as CoreAlarm, LogStore, PlanStatus, SiteCore};
+use caudalis_proto::api::{
+    Alarm, Device, Incident, Incidents, NodeStatus, Plan, PlanProgress, Plans, ShadowCount, Update,
+    View, WatchMessage, watch_message::Message,
+};
+use caudalis_proto::{Now, PlanId, Uptime};
+use tokio::sync::broadcast;
+use tracing::error;
+
+use crate::to_json;
+
+/// How many alarms to keep (spec 008, A10).
+pub(crate) const ALARMS: usize = 1_000;
+/// How many updates a watcher may be behind before it gets a new snapshot instead.
+const BEHIND: usize = 64;
+
+/// What a node knows, with the devices that changed since somebody last looked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Look {
+    pub status: NodeStatus,
+    pub devices: Vec<Device>,
+    pub incidents: Vec<Incident>,
+    pub plans: Vec<Plan>,
+}
+
+/// When somebody last looked.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Seen {
+    changes: u64,
+    then: Uptime,
+}
+
+/// Reads the core. Runs in the node's own loop, so it takes only what has changed of what
+/// there can be much of.
+pub(crate) fn look<S: LogStore>(core: &SiteCore<S>, now: Now, seen: Seen) -> (Look, Seen) {
+    let live = core.live();
+    let changed = live.changed_since(seen.changes, seen.then, now.uptime);
+    let devices = changed.map(|(report, silent)| Device {
+        report: Some(report.clone()),
+        silent,
+    });
+    let incidents = core.projection().incidents();
+    let incidents = incidents.map(|(corridor, incident)| Incident {
+        corridor: corridor.to_owned(),
+        incident: Some(incident.clone()),
+    });
+    let plans = core.projection().plans().into_iter();
+    let plans = plans.map(|(id, plan)| {
+        let (progress, missing) = progress(core, &id);
+        Plan {
+            plan: Some(plan.clone()),
+            progress: progress.into(),
+            missing,
+        }
+    });
+    let look = Look {
+        status: status(core, now),
+        devices: devices.collect(),
+        incidents: incidents.collect(),
+        plans: plans.collect(),
+    };
+    let seen = Seen {
+        changes: live.changes(),
+        then: now.uptime,
+    };
+    (look, seen)
+}
+
+fn progress<S: LogStore>(core: &SiteCore<S>, plan: &PlanId) -> (PlanProgress, Vec<String>) {
+    match core.plan_status(plan) {
+        None => (PlanProgress::Unknown, Vec::new()),
+        Some(PlanStatus::Sending) => (PlanProgress::Sending, Vec::new()),
+        Some(PlanStatus::Applied) => (PlanProgress::Applied, Vec::new()),
+        Some(PlanStatus::PartiallyApplied(devices)) => {
+            let missing = devices.iter().map(|d| d.as_str().to_owned());
+            (PlanProgress::Partial, missing.collect())
+        }
+    }
+}
+
+fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
+    let epoch = core.in_control(now.uptime);
+    let lease = core.commander().lease();
+    let shadow = core.shadow_releases().map(|release| {
+        let counts = core.shadow_counts(release);
+        ShadowCount {
+            release: release.to_owned(),
+            compared: counts.compared,
+            mismatched: counts.mismatched,
+            agreed: counts.agreed,
+            apart: counts.apart,
+        }
+    });
+    NodeStatus {
+        node_id: core.replica().node().as_str().to_owned(),
+        site_id: lease.site().as_str().to_owned(),
+        release: core.release().to_owned(),
+        ready: epoch.is_some() || core.replica().ready(),
+        in_control: epoch.is_some(),
+        epoch: epoch.unwrap_or_default(),
+        site_in_control: lease
+            .last_site()
+            .map(|site| site.as_str().to_owned())
+            .unwrap_or_default(),
+        shadow: shadow.collect(),
+    }
+}
+
+/// An alarm as the API shows it.
+fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
+    let one = |device: &caudalis_proto::DeviceId| vec![device.as_str().to_owned()];
+    let (kind, plan, devices, detail) = match alarm {
+        CoreAlarm::NotAcknowledged { plan, devices } => (
+            "not_acknowledged",
+            plan.as_str(),
+            devices.iter().map(|d| d.as_str().to_owned()).collect(),
+            "signs did not confirm the plan or its removal in time".to_owned(),
+        ),
+        CoreAlarm::Rejected {
+            plan,
+            device,
+            reason,
+        } => ("rejected", plan.as_str(), one(device), reason.clone()),
+        CoreAlarm::SignLost { plan, device } => (
+            "sign_lost",
+            plan.as_str(),
+            one(device),
+            "the sign no longer shows the plan: ask for a new proposal".to_owned(),
+        ),
+        CoreAlarm::SkippedSignReturned { plan, device } => (
+            "skipped_sign_returned",
+            plan.as_str(),
+            one(device),
+            "a sign that the plan left out works again: ask for a new proposal".to_owned(),
+        ),
+        CoreAlarm::EventSetAside { event, reason } => (
+            "event_set_aside",
+            "",
+            Vec::new(),
+            format!("event {event}: {reason}"),
+        ),
+        CoreAlarm::Drift { corridor } => (
+            "drift",
+            "",
+            Vec::new(),
+            format!("corridor {corridor} differed from the active node and was repaired"),
+        ),
+        CoreAlarm::ShadowMismatch { corridor, round } => (
+            "shadow_mismatch",
+            "",
+            Vec::new(),
+            format!("corridor {corridor}, round {round}: this release acts differently"),
+        ),
+        CoreAlarm::BusLost => (
+            "bus_lost",
+            "",
+            Vec::new(),
+            "nothing reaches this node: its bus server has failed".to_owned(),
+        ),
+        CoreAlarm::LogDiskFailed => (
+            "log_disk_failed",
+            "",
+            Vec::new(),
+            "this node cannot save events".to_owned(),
+        ),
+        CoreAlarm::OverrideDiffers { device } => (
+            "override_differs",
+            "",
+            one(device),
+            "the event log now says what the device holds".to_owned(),
+        ),
+        CoreAlarm::HandoverFailed { to } => (
+            "handover_failed",
+            "",
+            Vec::new(),
+            format!("control did not pass to site {to}"),
+        ),
+    };
+    Alarm {
+        number,
+        at_ms,
+        kind: kind.to_owned(),
+        plan_id: plan.to_owned(),
+        devices,
+        detail,
+    }
+}
+
+/// The copy that readers are served from, and the watchers who follow it (spec 008, A4).
+pub(crate) struct Board {
+    status: NodeStatus,
+    devices: BTreeMap<String, Device>,
+    incidents: Vec<Incident>,
+    plans: Vec<Plan>,
+    alarms: VecDeque<Alarm>,
+    raised: u64,
+    /// What watchers get. Replaced to be rid of them all.
+    updates: broadcast::Sender<Utf8Bytes>,
+    /// The snapshot, until something changes.
+    snapshot: Option<Utf8Bytes>,
+}
+
+impl Board {
+    pub fn new() -> Self {
+        Self {
+            status: NodeStatus::default(),
+            devices: BTreeMap::new(),
+            incidents: Vec::new(),
+            plans: Vec::new(),
+            alarms: VecDeque::new(),
+            raised: 0,
+            updates: broadcast::channel(BEHIND).0,
+            snapshot: None,
+        }
+    }
+
+    pub fn status(&self) -> &NodeStatus {
+        &self.status
+    }
+
+    pub fn view(&self) -> View {
+        View {
+            status: Some(self.status.clone()),
+            devices: self.devices.values().cloned().collect(),
+            incidents: self.incidents.clone(),
+            plans: self.plans.clone(),
+            alarms: self.alarms.iter().cloned().collect(),
+        }
+    }
+
+    /// A first message, and what follows it.
+    pub fn watch(&mut self) -> (Utf8Bytes, broadcast::Receiver<Utf8Bytes>) {
+        let snapshot = match &self.snapshot {
+            Some(snapshot) => snapshot.clone(),
+            None => {
+                let snapshot = encode(Message::Snapshot(self.view()));
+                self.snapshot = Some(snapshot.clone());
+                snapshot
+            }
+        };
+        (snapshot, self.updates.subscribe())
+    }
+
+    /// Takes what the core knows now, and the alarms since the last time.
+    pub fn take(&mut self, look: Look, alarms: &[(u64, CoreAlarm)]) {
+        let mut update = Update::default();
+        if look.status != self.status {
+            update.status = Some(look.status.clone());
+            self.status = look.status;
+        }
+        for device in look.devices {
+            let id = device.report.as_ref().map(|r| r.device_id.clone());
+            let id = id.unwrap_or_default();
+            if self.devices.get(&id) != Some(&device) {
+                update.devices.push(device.clone());
+                self.devices.insert(id, device);
+            }
+        }
+        if look.incidents != self.incidents {
+            let incidents = look.incidents.clone();
+            update.incidents = Some(Incidents { incidents });
+            self.incidents = look.incidents;
+        }
+        if look.plans != self.plans {
+            let plans = look.plans.clone();
+            update.plans = Some(Plans { plans });
+            self.plans = look.plans;
+        }
+        for (at_ms, raised) in alarms {
+            self.raised += 1;
+            let raised = alarm(self.raised, *at_ms, raised);
+            update.alarms.push(raised.clone());
+            self.alarms.push_back(raised);
+            if self.alarms.len() > ALARMS {
+                self.alarms.pop_front();
+            }
+        }
+        if update != Update::default() {
+            self.snapshot = None;
+            if self.updates.receiver_count() > 0 {
+                // Nobody may be left by now.
+                let _ = self.updates.send(encode(Message::Update(update)));
+            }
+        }
+        if !self.status.ready {
+            self.dismiss();
+        }
+    }
+
+    /// The node does not answer. What it last said of itself may no longer be true.
+    pub fn lost(&mut self) {
+        self.status.ready = false;
+        self.status.in_control = false;
+        self.status.epoch = 0;
+        self.snapshot = None;
+        self.dismiss();
+    }
+
+    /// Ends the connections of all watchers (INV-24).
+    fn dismiss(&mut self) {
+        self.updates = broadcast::channel(BEHIND).0;
+    }
+}
+
+fn encode(message: Message) -> Utf8Bytes {
+    let message = WatchMessage {
+        message: Some(message),
+    };
+    match to_json(&message) {
+        Ok(json) => json.into(),
+        Err(error) => {
+            // It is made from our own schema.
+            error!(%error, "message not encoded");
+            Utf8Bytes::default()
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use caudalis_proto::field::DeviceReport;
+    use caudalis_proto::field::output_value::Value;
+    use proptest::prelude::*;
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    use super::*;
+    use crate::from_json;
+
+    /// Does what a console does with what it is told.
+    fn follow(view: &mut View, message: &str) {
+        let message: WatchMessage = from_json(message.as_bytes()).unwrap();
+        let update = match message.message.unwrap() {
+            Message::Snapshot(snapshot) => return *view = snapshot,
+            Message::Update(update) => update,
+        };
+        if update.status.is_some() {
+            view.status = update.status;
+        }
+        let id = |device: &Device| device.report.as_ref().unwrap().device_id.clone();
+        for device in update.devices {
+            view.devices.retain(|known| id(known) != id(&device));
+            view.devices.push(device);
+        }
+        view.devices.sort_by_key(id);
+        if let Some(all) = update.incidents {
+            view.incidents = all.incidents;
+        }
+        if let Some(all) = update.plans {
+            view.plans = all.plans;
+        }
+        view.alarms.extend(update.alarms);
+        let surplus = view.alarms.len().saturating_sub(ALARMS);
+        view.alarms.drain(..surplus);
+    }
+
+    fn looks() -> impl Strategy<Value = (Look, usize)> {
+        let device = (0..4_u8, 0..3_u32, any::<bool>()).prop_map(|(n, kmh, silent)| Device {
+            report: Some(DeviceReport {
+                device_id: format!("s{n}"),
+                output: Some(Value::SpeedKmh(kmh).into()),
+                ..DeviceReport::default()
+            }),
+            silent,
+        });
+        let incidents = prop::collection::vec(0..3_u8, 0..3).prop_map(|corridors| {
+            let incident = |n: &u8| Incident {
+                corridor: n.to_string(),
+                incident: None,
+            };
+            corridors.iter().map(incident).collect()
+        });
+        let plans = prop::collection::vec(0..5_i32, 0..3).prop_map(|progress| {
+            let plan = |n: &i32| Plan {
+                progress: *n,
+                ..Plan::default()
+            };
+            progress.iter().map(plan).collect()
+        });
+        let alarms = prop_oneof![5 => 0..3_usize, 1 => 990..1_010_usize];
+        let devices = prop::collection::vec(device, 0..4);
+        (0..3_u64, devices, incidents, plans, alarms).prop_map(
+            |(epoch, devices, incidents, plans, alarms)| {
+                let status = NodeStatus {
+                    ready: true,
+                    epoch,
+                    ..NodeStatus::default()
+                };
+                let look = Look {
+                    status,
+                    devices,
+                    incidents,
+                    plans,
+                };
+                (look, alarms)
+            },
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Spec 008 AC6: whoever applies every update has what a new watcher gets, however far
+        /// behind they were at times.
+        #[test]
+        fn a_watcher_has_what_a_new_one_gets(
+            steps in prop::collection::vec((looks(), prop::bool::weighted(0.2)), 1..200),
+            joins in 0..100_usize,
+        ) {
+            let mut board = Board::new();
+            let mut watcher = None;
+            for (step, ((look, alarms), reads)) in steps.into_iter().enumerate() {
+                board.take(look, &vec![(1, CoreAlarm::BusLost); alarms]);
+                if step == joins {
+                    let (snapshot, updates) = board.watch();
+                    let mut view = View::default();
+                    follow(&mut view, &snapshot);
+                    watcher = Some((view, updates));
+                }
+                let Some((view, updates)) = watcher.as_mut().filter(|_| reads) else {
+                    continue;
+                };
+                loop {
+                    match updates.try_recv() {
+                        Ok(update) => follow(view, &update),
+                        Err(TryRecvError::Lagged(_)) => {
+                            let (snapshot, later) = board.watch();
+                            follow(view, &snapshot);
+                            *updates = later;
+                        }
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Closed) => panic!("sent away"),
+                    }
+                }
+                prop_assert_eq!(&*view, &board.view());
+            }
+        }
+    }
+
+    #[test]
+    fn a_node_that_is_not_ready_sends_watchers_away() {
+        let mut board = Board::new();
+        let ready = |ready| Look {
+            status: NodeStatus {
+                ready,
+                ..NodeStatus::default()
+            },
+            ..Look::default()
+        };
+        board.take(ready(true), &[]);
+        let (_, mut updates) = board.watch();
+        board.take(ready(true), &[]);
+        assert_eq!(updates.try_recv(), Err(TryRecvError::Empty));
+        board.take(ready(false), &[]);
+        assert!(updates.try_recv().is_ok());
+        assert_eq!(updates.try_recv(), Err(TryRecvError::Closed));
+    }
+}

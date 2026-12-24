@@ -33,6 +33,7 @@ fn main() -> std::io::Result<()> {
         .extern_path(".caudalis.field.v1", "crate::field")
         .extern_path(".caudalis.control.v1", "crate::control")
         .extern_path(".caudalis.log.v1", "crate::log")
+        .enable_type_names()
         .file_descriptor_set_path(out.join("current.bin"))
         .compile_protos(&[API, LEASE, PLUGIN], &["proto"])?;
     let frozen = prost_build::Config::new().load_fds(&[FIELD, LOG], &["frozen"])?;

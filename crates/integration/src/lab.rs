@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use caudalis_api::{self as api, Api, ApiConfig, Role, token_hash};
 use caudalis_core::{ReplicaConfig, SiteConfig};
 use caudalis_fp_agent::host::{FieldConfig, FieldEvent, FieldHandle};
 use caudalis_fp_agent::{AgentConfig, ControllerRejection, Detectors, Reading, SignDriver};
@@ -42,6 +44,9 @@ pub fn free_dir() -> PathBuf {
     std::fs::create_dir(&dir).unwrap();
     dir
 }
+
+/// The token of the operator that every node knows.
+const TOKEN: &str = "kim's secret";
 
 /// The integration that the nodes know.
 pub const PLUGIN: &str = "single";
@@ -125,6 +130,8 @@ impl Detectors for Stations {
 /// A running node.
 pub struct NodeProcess {
     pub handle: NodeHandle,
+    /// Where its operator API listens.
+    pub api: SocketAddr,
     _process: Process,
 }
 
@@ -340,8 +347,20 @@ impl Lab {
         let main = async move {
             let started = caudalis_node::start(config, record.clock.clone()).await;
             let (handle, runner) = started.unwrap();
+            let mut operators = api::Operators::default();
+            let operator = api::Operator {
+                name: "kim".into(),
+                role: Role::Supervisor,
+            };
+            operators.add(operator, token_hash(TOKEN));
+            let api = ApiConfig {
+                listen: ([127, 0, 0, 1], 0).into(),
+                operators,
+            };
+            // It goes when this program goes.
+            let api = Api::start(handle.clone(), api).unwrap();
             let mut events = handle.events().unwrap();
-            ready.send(handle).unwrap();
+            ready.send((handle, api.address())).unwrap();
             let watch = async {
                 loop {
                     let node = node.to_owned();
@@ -359,10 +378,11 @@ impl Lab {
             tokio::join!(runner.run(), watch);
         };
         let process = Process::spawn(node, main);
-        let handle = handle.recv().expect("the node starts");
+        let (handle, api) = handle.recv().expect("the node starts");
         self.record.note(format!("{node} started"));
         let process = NodeProcess {
             handle,
+            api,
             _process: process,
         };
         self.nodes.lock().unwrap().insert(node, process);
@@ -372,6 +392,13 @@ impl Lab {
         for node in NODES {
             self.start_node(node);
         }
+    }
+
+    /// Talks to the operator API of a node that runs.
+    pub fn client(&self, node: &str) -> Option<api::Client> {
+        let nodes = self.nodes.lock().unwrap();
+        let address = nodes.get(node)?.api;
+        Some(api::Client::new(address.to_string(), TOKEN))
     }
 
     /// The program only. Its etcd member and bus server run on.

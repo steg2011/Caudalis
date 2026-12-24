@@ -47,6 +47,10 @@ every change and alarm live.
 - A10. The last 1 000 alarms of this node are kept in memory. A durable record comes with M12.
 - A11. Whether an override was carried out can be asked by the epoch and sequence that the
   answer has. The API does not wait for the sign.
+- A12. A node that has not answered for a second counts as not ready, so that nobody acts on
+  what it last said.
+- A13. A browser cannot send a bearer token when it opens a WebSocket. How a console in a
+  browser signs in belongs to the open questions of identity and of the UI.
 
 ## Invariants touched
 
@@ -60,22 +64,33 @@ every change and alarm live.
 
 ## Acceptance criteria
 
-- [ ] AC1: without a valid token every request answers 401, and a role that does not suffice 403.
+- [x] AC1: without a valid token every request answers 401, and a role that does not suffice 403.
   The check covers every route there is.
-- [ ] AC2 (INV-24): a node that is not ready answers 503 to all but its status, and closes the
+  Test: `api nobody_gets_in_without_a_token_or_beyond_a_role`
+- [x] AC2 (INV-24): a node that is not ready answers 503 to all but its status, and closes the
   connections of watchers.
-- [ ] AC3 (INV-32, INV-18): reporting an incident sends nothing. Confirming the proposal sends
+  Test: `api inv_24_a_node_that_is_not_ready_serves_nobody`,
+  `api inv_24_a_node_that_hangs_serves_nobody`
+- [x] AC3 (INV-32, INV-18): reporting an incident sends nothing. Confirming the proposal sends
   exactly the values that were shown.
-- [ ] AC4 (INV-20): a proposal with conflicts is confirmed only if the request accepts them, and
+  Test: `api inv_18_32_only_what_was_confirmed_reaches_the_road`
+- [x] AC4 (INV-20): a proposal with conflicts is confirmed only if the request accepts them, and
   the refusal lists them.
-- [ ] AC5: a node not in control answers 409 with the site that has control, and changes nothing.
-- [ ] AC6: a watcher that applies every update to its first snapshot has what a new watcher
+  Test: `api inv_20_conflicts_have_to_be_accepted`
+- [x] AC5: a node not in control answers 409 with the site that has control, and changes nothing.
+  Test: `api a_node_not_in_control_changes_nothing`
+- [x] AC6: a watcher that applies every update to its first snapshot has what a new watcher
   gets, whatever happened meanwhile. One that is too slow gets a new snapshot. Property test.
-- [ ] AC7: a proposal ID of an earlier start of the node is not found.
-- [ ] AC8: the events that an operator causes carry the name, at every node.
-- [ ] AC9: malformed, oversized and unknown input answers 4xx and has no effect.
-- [ ] AC10 (INV-26): on real links, a client that follows the 409 answers and the status goes on
+  Test: `api a_watcher_has_what_a_new_one_gets`, `core nothing_that_changes_is_missed`
+- [x] AC7: a proposal ID of an earlier start of the node is not found.
+  Test: `api a_proposal_of_an_earlier_start_is_not_found`
+- [x] AC8: the events that an operator causes carry the name, at every node.
+  Test: `api events_name_the_operator`. The events themselves are the same at every node (spec 004).
+- [x] AC9: malformed, oversized and unknown input answers 4xx and has no effect.
+  Test: `api input_that_makes_no_sense_has_no_effect`
+- [x] AC10 (INV-26): on real links, a client that follows the 409 answers and the status goes on
   commanding within 5 s after the node in control has lost power (`just integration`).
+  Test: `integration inv_26_an_operator_goes_on_when_the_active_node_is_lost`
 
 ## Plan
 
@@ -86,7 +101,7 @@ every change and alarm live.
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** plan step 1.
+- **Done:** all plan steps.
+- **Next:** review by a fresh agent, then milestone M9, spec 009.
 - **Failing:** nothing.
 - **Blocked:** nothing.

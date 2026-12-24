@@ -17,7 +17,7 @@ use caudalis_proto::field::{
     SourceClass, StateReport,
 };
 use caudalis_proto::log::LogRecord;
-use caudalis_proto::{DeviceId, EventId, Now, PlanId, Timestamp, Uptime};
+use caudalis_proto::{DeviceId, EventId, NodeId, Now, PlanId, SiteId, Timestamp, Uptime};
 
 /// A disk that outlives the node. Clones are the same disk.
 #[derive(Clone, Debug, Default)]
@@ -220,6 +220,20 @@ impl Bench {
 }
 
 pub fn core(node: &str, boot: u64, disk: Disk) -> SiteCore<Disk> {
+    core_among(node, boot, disk, BTreeMap::new())
+}
+
+/// The same with another node, from which it has to catch up first.
+pub fn core_with_peer(node: &str, boot: u64, disk: Disk) -> SiteCore<Disk> {
+    core_among(node, boot, disk, [("b1".into(), "b".into())].into())
+}
+
+fn core_among(
+    node: &str,
+    boot: u64,
+    disk: Disk,
+    peers: BTreeMap<NodeId, SiteId>,
+) -> SiteCore<Disk> {
     let config = LeaseConfig::new(Scope("all".into()), node.into(), "a".into(), 3);
     let lease = LeaseManager::new(config, boot, up(0));
     let commander = Commander::new(lease, vec!["a1".into(), "b1".into()], DEFAULT_VALIDITY);
@@ -231,9 +245,9 @@ pub fn core(node: &str, boot: u64, disk: Disk) -> SiteCore<Disk> {
         plan_timeout: Duration::from_millis(PLAN_TIMEOUT),
         ..SiteConfig::default()
     };
-    // Alone in the world, so ready at once.
-    let alone = ReplicaConfig::new(node.into(), BTreeMap::new());
-    let replica = Replica::start(alone, disk, boot, up(0)).unwrap();
+    // If it is alone in the world, it is ready at once.
+    let replica = ReplicaConfig::new(node.into(), peers);
+    let replica = Replica::start(replica, disk, boot, up(0)).unwrap();
     SiteCore::new(config, commander, replica, planner)
 }
 
