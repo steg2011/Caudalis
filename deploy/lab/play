@@ -12,6 +12,7 @@ usage: play kill MACHINE...    turns machines off: a1 a2 b1 b2 w fp1 fp2
        play mend NODE...       gives it back
        play signs              what every sign shows
        play availability       what the probes at both sites have measured
+       play upgrade NODE RELEASE   starts the program of a node again under the name of another release
        play admin ARGS...      the administrator's program, for example: play admin config list
        play users              tells every bus of the nodes who may use it now
 USAGE
@@ -36,6 +37,13 @@ case $what in
       mv "$bus/users.new" "$bus/users.conf"
       docker compose kill --signal HUP "nats-$node"
     done
+    exit
+    ;;
+  # The program stays the same. Only its name is another one, which is what the gate goes by.
+  upgrade)
+    [ $# -eq 2 ] || usage
+    docker compose exec -T "node-$1" sh -c "echo release $2 >/var/lib/caudalis-node/release"
+    docker compose restart "node-$1"
     exit
     ;;
   signs)

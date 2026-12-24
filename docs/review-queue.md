@@ -30,6 +30,7 @@ value it takes one from the configuration.
 | Who may sign plugins | Nothing. Plugins exist since M7 and are not signed. |
 | Operator identity and sessions | A list of names, roles and token hashes in each node's configuration (spec 008, A5). No sessions, no local break-glass accounts. |
 | Replication and failover of the database (ADR 0008 asks for both and names no product) | Nothing. A node reads from the first server that answers (spec 011, A3). |
+| How many steps must agree before a newer release or road drives the signs (ADR 0011 gives no number) | `shadow-steps` in `cli.conf`. Provisional default 360, which is an hour (spec 014, A4). |
 | How long to keep history (no document gives it) | Measurements 90 days, a provisional default that `caudalis history keep` changes. Everything else for ever (spec 012, A8). |
 | Operator UI stack | Out of scope of this run. |
 
@@ -225,3 +226,17 @@ value it takes one from the configuration.
   Two existing messages have a new optional field, which CLAUDE.md has you sign off:
   `CommandAck.via_site` and `Telemetry.sent_at_ms`.
 - **Read first:** `crates/probe/src/report.rs`, then `probe` in `crates/core/src/site.rs`.
+
+## M14 Admin CLI
+
+- **Added:** `caudalis status`, `caudalis handover SITE` and `caudalis upgrade`, with the gate of
+  ADR 0011; the lab command `play upgrade`, and a lab test that plays an upgrade and the way back.
+- **Confirm:** 014 A4 (**360 steps, an hour, before anything newer may drive the road**; the number
+  is provisional), A5 (rounds without any measurement count as agreement, because no detector can
+  be connected yet), A6 (the way back needs only one node that is ready, and the monthly swap an answer
+  from every node), A11 (no new road while two releases run), A7
+  (**the gate is in the program and not in the node**: a supervisor who calls the API directly goes
+  around it), A9 (nothing enforces the soak period).
+- **Review found and fixed:** the gate compared the numbers of road versions and not when they were
+  assigned, ignored a node that did not answer, and let a node through that was deaf to its detectors.
+- **Read first:** `crates/cli/src/gate.rs`, then "Upgrades" in `deploy/README.md`.

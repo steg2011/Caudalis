@@ -6,4 +6,7 @@ set -eu
 case $NODE in b*) history=db-b ;; *) history=db ;; esac
 sed -e "s/@NODE@/$NODE/" -e "s/@HISTORY@/$history/" -e "s# $NODE:# 127.0.0.1:#" -e "s#//$NODE:#//127.0.0.1:#" \
   /lab/node.conf >/tmp/node.conf
+# From `play upgrade`.
+release=/var/lib/caudalis-node/release
+[ ! -f "$release" ] || cat "$release" >>/tmp/node.conf
 exec caudalis-node "$@" /tmp/node.conf

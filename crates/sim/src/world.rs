@@ -828,6 +828,8 @@ impl World {
         let roads = course.sources().into_iter().map(|s| self.road_of(s));
         let source = RoadSource {
             assignment: course.now.ours.serial,
+            version: course.now.ours.version,
+            other_site: course.known.other.version,
             settled: self.now.since(now.since) >= TRIAL,
             kept: now.kept.keys().cloned().collect(),
             signs: Some(roads.flat_map(RoadModel::signs).cloned().collect()),

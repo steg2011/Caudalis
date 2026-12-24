@@ -93,6 +93,8 @@ impl Follower {
         let refused = refused.next().map(|r| (r.version, r.problem.clone()));
         let source = RoadSource {
             assignment: now.ours.serial,
+            version: now.ours.version,
+            other_site: known.other.version,
             settled: self.versions.settled(),
             kept: self.versions.kept().keys().cloned().collect(),
             signs: Some(self.loaded.signs.clone()),

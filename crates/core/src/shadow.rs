@@ -20,6 +20,9 @@ pub struct ShadowCounts {
     pub compared: u64,
     /// Steps for which this node measured the same and set the same limits by itself.
     pub agreed: u64,
+    /// Steps for which neither of the two nodes had any measurement, in the corridor that has the
+    /// fewest (spec 014, A5).
+    pub quiet: u64,
     /// Steps compared that set a limit. The others say less.
     pub with_limits: u64,
     /// Steps that gave another result when repeated.
@@ -43,7 +46,7 @@ impl ShadowCounts {
     /// given the same results that many times, and never another. There is no way around
     /// it. Going back to the older release does not ask (spec 006, A11).
     pub fn may_take_over(&self, steps: u64) -> bool {
-        let agreed = self.no_detectors || self.agreed >= steps;
+        let agreed = self.no_detectors || self.agreed.saturating_add(self.quiet) >= steps;
         self.mismatched == 0 && self.compared >= steps && agreed && !self.apart
     }
 }
@@ -55,6 +58,7 @@ struct Evidence {
     round: u64,
     compared: u64,
     agreed: u64,
+    quiet: u64,
     apart: bool,
     /// The last comparison failed.
     differs: bool,
@@ -130,18 +134,26 @@ impl Shadow {
         let corridors = road.corridors.keys().map(|id| of(id).unwrap_or_default());
         let corridors: Vec<_> = corridors.collect();
         let beside = |c: &Evidence| if c.new_here() { c.alone } else { c.compared };
+        let both = || {
+            road.corridors
+                .keys()
+                .zip(&corridors)
+                .filter(|(_, c)| !c.new_here())
+        };
         let changed = road.corridors.keys().zip(&corridors);
         let changed = changed.filter(|(_, c)| c.changed || c.new_here());
         ShadowCounts {
             compared: corridors.iter().map(beside).min().unwrap_or(0),
             changed: changed.map(|(id, _)| id.clone()).collect(),
             agreed: corridors.iter().map(|c| c.agreed).sum(),
+            quiet: both().map(|(_, c)| c.quiet).min().unwrap_or(0),
             with_limits: known.map_or(0, |k| k.with_limits),
             mismatched: known.map_or(0, |k| k.mismatched),
             skipped: known.map_or(0, |k| k.skipped),
             untimely: self.untimely,
             apart: corridors.iter().any(|c| c.apart),
-            no_detectors: road.corridors.values().all(|c| c.stations.is_empty()),
+            // Nobody measures a corridor that the other node does not have together with it.
+            no_detectors: both().all(|(id, _)| road.corridors[id].stations.is_empty()),
         }
     }
 
@@ -286,7 +298,7 @@ impl Shadow {
         };
         if changed != std::mem::replace(&mut here.changed, changed) {
             // Steps on another corridor are no evidence for this one, nor the other way round.
-            (here.compared, here.agreed) = (0, 0);
+            (here.compared, here.agreed, here.quiet) = (0, 0, 0);
         }
         if here.changed {
             evidence.skipped += 1;
@@ -343,6 +355,13 @@ impl Shadow {
         let here = evidence.corridors.entry(corridor.clone()).or_default();
         let measured = !theirs.measurements.is_empty();
         let blind = measured && ours.measurements.is_empty();
+        let quiet = !measured && ours.measurements.is_empty();
+        if blind {
+            // It was quiet because this node is deaf, for all anybody knows.
+            here.quiet = 0;
+        } else if quiet && (here.changed || ours.limits == theirs.limits) {
+            here.quiet += 1;
+        }
         if here.changed {
             // Different limits are to be expected, and it may have no detectors any more.
             here.apart = blind && detectors;
@@ -565,7 +584,7 @@ mod tests {
         side_by_side(&mut active, &mut standby, ROUND + 22, &[(98, 98); 5]);
         assert!(standby.counts(&road, "r1").may_take_over(3));
 
-        // Neither measures anything, though the road has detectors.
+        // Neither measures anything, though the road has detectors. Nothing would change.
         let (mut active, mut standby) = (started(), started());
         for round in ROUND..ROUND + 9 {
             standby.on_tick(at(round + 1, 3_000), &road);
@@ -573,7 +592,63 @@ mod tests {
                 standby.compare(&road, &step);
             }
         }
+        let counts = standby.counts(&road, "r1");
+        assert_eq!((counts.agreed, counts.quiet), (0, 9));
+        assert!(counts.may_take_over(9) && !counts.may_take_over(10));
+        // The detectors come back, and only the other node hears of them.
+        for step in feed(&mut active, &road, ROUND + 9, &[98]) {
+            standby.compare(&road, &step);
+        }
+        standby.on_tick(at(ROUND + 10, 3_000), &road);
         assert!(!standby.counts(&road, "r1").may_take_over(1));
+        // One round in which nobody hears of them does not make up for that.
+        for step in active.on_tick(at(ROUND + 11, 3_000), &road) {
+            standby.compare(&road, &step);
+        }
+        standby.on_tick(at(ROUND + 11, 3_000), &road);
+        let counts = standby.counts(&road, "r1");
+        assert_eq!((counts.quiet, counts.apart), (1, false), "{counts:?}");
+        assert!(!counts.may_take_over(2));
+    }
+
+    /// Spec 014, A5: a quiet round is one that agrees, so the limits must be the same.
+    #[test]
+    fn quiet_steps_count_only_if_the_limits_agree() {
+        let road = fixture::road();
+        let (mut active, mut standby) = (started(), started());
+        // The queue began before the standby was there.
+        feed(&mut active, &road, ROUND, &[30, 30]);
+        for round in ROUND + 2..ROUND + 5 {
+            standby.on_tick(at(round + 1, 3_000), &road);
+            for step in active.on_tick(at(round + 1, 3_000), &road) {
+                standby.compare(&road, &step);
+            }
+            let same = active.limits(&north()) == standby.limits(&north());
+            let counts = standby.counts(&road, "r1");
+            assert_eq!(counts.apart, !same);
+            assert!(same || counts.quiet == 0, "{counts:?}");
+        }
+        assert!(standby.counts(&road, "r1").compared == 3);
+    }
+
+    /// One corridor in which nothing is measured says nothing of another.
+    #[test]
+    fn quiet_steps_count_only_if_the_whole_road_is_quiet() {
+        let mut road = fixture::road();
+        let mut south = road.corridors[&north()].clone();
+        south.stations = [("d9".into(), 500)].into();
+        road.corridors.insert("south".into(), south);
+        let (mut active, mut standby) = (started(), started());
+        for round in ROUND..ROUND + 9 {
+            // Both measure something in the north, but never the same.
+            for step in feed(&mut active, &road, round, &[98]) {
+                standby.compare(&road, &step);
+            }
+            feed(&mut standby, &road, round, &[97]);
+        }
+        let counts = standby.counts(&road, "r1");
+        assert_eq!((counts.agreed, counts.quiet), (0, 0), "{counts:?}");
+        assert!(!counts.apart && !counts.may_take_over(1));
     }
 
     /// A7: what a node works out is never taken from the active node.
@@ -686,6 +761,14 @@ mod tests {
         newer.corridors.remove(&north());
         let counts = on_another_road(&newer, SpeedRules::default(), &[98; 8]);
         assert!(counts.may_take_over(8), "{counts:?}");
+        // With detectors as well. Nobody at the other node measures them.
+        let stations = fixture::road().corridors[&north()].stations.clone();
+        newer.corridors.get_mut("south").unwrap().stations = stations;
+        let counts = on_another_road(&newer, SpeedRules::default(), &[98; 8]);
+        assert!(
+            counts.may_take_over(8) && !counts.may_take_over(9),
+            "{counts:?}"
+        );
     }
 
     #[test]

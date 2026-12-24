@@ -4,6 +4,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use caudalis_cli::{Failure, USAGE, read_settings_file, run};
+use caudalis_host::SystemClock;
 
 fn main() -> ExitCode {
     let (mut out, mut errors) = (std::io::stdout(), std::io::stderr());
@@ -38,5 +39,6 @@ fn work() -> Result<String, Failure> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(run(&settings, &author, &arguments))
+    let clock = SystemClock::new()?;
+    runtime.block_on(run(&settings, &clock, &author, &arguments))
 }

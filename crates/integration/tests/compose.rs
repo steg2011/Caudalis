@@ -659,3 +659,90 @@ fn inv_18_26_the_history_tells_what_happened() {
         lab.compose(&["up", "--detach", "--wait", "--no-recreate", gone]);
     }
 }
+
+/// AC2 to AC4, AC6 and AC7 of spec 014: every step of an upgrade, and the way back in between.
+#[test]
+fn inv_28_30_an_upgrade_goes_from_one_site_to_the_other() {
+    let lab = Lab::up();
+    let clients = NODES.map(|node| (node, lab.client(node))).to_vec();
+    let site = Versions { lab: &lab, clients };
+    let admin = |arguments: &[&str]| lab.run("./play", &[&["admin"], arguments].concat());
+    admin(&["history", "migrate"]).unwrap();
+    lab.wait_until("everything is well", 60, || {
+        admin(&["status"]).is_ok_and(|status| status.ends_with("nothing is wrong"))
+    });
+    lab.wait_until("a sign is set", 20, || {
+        site.set("speed1", Value::SpeedKmh(60))
+    });
+    lab.wait_until("the sign shows it", 5, || {
+        lab.sign("fp1", "speed1").0 == "speed 60"
+    });
+    let before = lab.sign("fp1", "speed1");
+    let next = |what: &str| {
+        lab.wait_until(what, 60, || {
+            admin(&["upgrade"]).is_ok_and(|said| said.contains(what))
+        });
+    };
+    let hand_over = |to: &str| {
+        let mut said = String::new();
+        let mut refusals = Vec::new();
+        for _ in 0..60 {
+            match admin(&["handover", to]) {
+                Ok(done) => said = done,
+                Err(refused) => {
+                    refusals.push(refused);
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+            }
+            break;
+        }
+        assert!(said.contains("is in control, "), "{refusals:?}");
+        assert_eq!(site.site_in_control(), to);
+        let lasted = said.split("is in control, ").nth(1).unwrap();
+        let lasted: f64 = lasted.split(' ').next().unwrap().parse().unwrap();
+        // INV-28 says 1 s. This machine also runs every other part of the lab.
+        assert!(lasted < 5.0, "{said}");
+        (said, refusals)
+    };
+
+    let old = site.site_in_control();
+    let new = if old == "a" { "b" } else { "a" };
+    let nodes = |site: &str| ["1", "2"].map(|n| format!("{site}{n}"));
+    let [first, second] = nodes(new);
+    next(&format!("put the new release on {first} and {second}, one"));
+    lab.play(&["upgrade", &first, "99.0"]);
+    next(&format!("Next: put release 99.0 on {second}"));
+    lab.play(&["upgrade", &second, "99.0"]);
+    lab.wait_until("the node answers", 20, || {
+        site.status(&second)
+            .is_some_and(|said| said.release == "99.0")
+    });
+    // It has compared nothing yet.
+    let refused = admin(&["handover", new]).unwrap_err();
+    assert!(refused.contains("control stays at site"), "{refused}");
+    assert!(refused.contains("of 2 steps"), "{refused}");
+    assert_eq!(site.site_in_control(), old);
+    next(&format!("The gate is open.\nNext: caudalis handover {new}"));
+    hand_over(new);
+
+    // The history knows since when.
+    next(&format!("leave site {old} as it is until"));
+    let (back, refusals) = hand_over(old);
+    assert!(back.contains("the way back"), "{back}");
+    assert!(refusals.is_empty(), "{refusals:?}");
+    hand_over(new);
+    // Nobody waits for seven days here, and the program does not stop anybody.
+    let [first, second] = nodes(old);
+    lab.play(&["upgrade", &first, "99.0"]);
+    next(&format!("put release 99.0 on {second} too"));
+    lab.play(&["upgrade", &second, "99.0"]);
+    next("Every node that answers runs release 99.0");
+    // Both run the same now, so nobody asks the gate.
+    lab.wait_until("everything is well", 60, || {
+        admin(&["status"]).is_ok_and(|status| status.ends_with("nothing is wrong"))
+    });
+    let (swap, _) = hand_over(old);
+    assert!(swap.contains("run the same"), "{swap}");
+    assert_eq!(lab.sign("fp1", "speed1"), before);
+}

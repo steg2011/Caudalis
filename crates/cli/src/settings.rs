@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use caudalis_db::Database;
 use caudalis_host::{BadSettings, Line, Once, Tls, read_settings};
@@ -16,7 +17,17 @@ pub struct Settings {
     pub database: Option<Database>,
     /// The history of each site.
     pub history: BTreeMap<SiteId, Database>,
+    /// How many steps of the algorithms have to agree before control goes to something newer.
+    pub shadow_steps: u64,
+    /// How long to leave the old site as it is after an upgrade.
+    pub soak: Duration,
 }
+
+/// PROVISIONAL (spec 014, A4). No document gives a number. A step takes 10 s, so this is an hour.
+const SHADOW_STEPS: u64 = 360;
+/// ADR 0011.
+const SOAK_DAYS: u32 = 7;
+const DAY: Duration = Duration::from_secs(86_400);
 
 /// Reads the settings. The operator's token is in a file of its own.
 pub fn read_settings_file(file: &Path) -> Result<Settings, Failure> {
@@ -36,6 +47,7 @@ fn parse(text: &str) -> Result<(Settings, PathBuf), BadSettings> {
     let mut histories: Vec<Line> = Vec::new();
     let mut token = PathBuf::new();
     let mut nodes = Nodes::default();
+    let (mut shadow_steps, mut soak_days) = (SHADOW_STEPS, SOAK_DAYS);
     for line in read_settings(text)? {
         if !matches!(line.key(), "node" | "history") {
             once.check(&line)?;
@@ -53,6 +65,18 @@ fn parse(text: &str) -> Result<(Settings, PathBuf), BadSettings> {
             "authorities" => nodes.authorities = Some(line.path()?),
             "database" => database = Some(line.clone()),
             "history" => histories.push(line.clone()),
+            "shadow-steps" => {
+                shadow_steps = line.only()?;
+                if shadow_steps == 0 {
+                    return Err(line.wrong("nothing goes to the road without a comparison"));
+                }
+            }
+            "soak-days" => {
+                soak_days = line.only()?;
+                if soak_days > 365 {
+                    return Err(line.wrong("must be at most 365"));
+                }
+            }
             "database-tls" => database_tls = Some(Tls::from_line(&line)?),
             "no-tls" => line.exactly::<0>().map(|_| ())?,
             _ => return Err(line.wrong("there is no such setting")),
@@ -102,6 +126,8 @@ fn parse(text: &str) -> Result<(Settings, PathBuf), BadSettings> {
         nodes,
         database,
         history,
+        shadow_steps,
+        soak: DAY * soak_days,
     };
     Ok((settings, token))
 }
@@ -119,6 +145,7 @@ mod tests {
         assert_eq!(token, Path::new("/etc/caudalis/cli.token"));
         assert!(settings.database.is_some());
         assert_eq!(settings.history.len(), 2);
+        assert_eq!((settings.shadow_steps, settings.soak), (360, DAY * 7));
     }
 
     #[test]
@@ -145,6 +172,8 @@ mod tests {
             ("node b1", "node a1", "there already"),
             ("token t", "", "token is missing"),
             ("token t", "token t\ncolour red", "no such setting"),
+            ("token t", "token t\nshadow-steps 0", "without a comparison"),
+            ("token t", "token t\nsoak-days 366", "at most 365"),
         ] {
             let error = parse(&good.replacen(from, to, 1)).unwrap_err();
             assert!(error.to_string().contains(problem), "{to}: {error}");
