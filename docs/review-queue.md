@@ -158,3 +158,15 @@ value it takes one from the configuration.
   10 s is restarted), A7 and A8 (the mark), A9 (images need a signature. The key and the registry
   are placeholders, because who may sign is open).
 - **Read first:** `deploy/README.md`, then `crates/etcd/src/lib.rs` for the mark.
+
+## M10 Identities, TLS and scoped credentials
+
+- **Added:** TLS 1.3 on every bus, to etcd and for the operator API; a certificate for every
+  program; rights on each bus that our programs write from the configuration (`bus-users`);
+  `scripts/dev-ca.sh`; the lab with TLS everywhere.
+- **Confirm:** 010 A2 (every site's authority is trusted for every identity, so one that is
+  stolen can speak as anybody), A5 (no revocation lists: whoever leaves the configuration loses
+  the rights, once the bus reloads), A7 (`no-tls` exists, for labs), A9 (whoever has an etcd
+  certificate may do everything there), A12 (`ring`, without post-quantum key exchange).
+- **Read first:** `deploy/README.md` under Certificates, then `crates/host/src/tls.rs` and
+  `crates/integration/tests/tls.rs`.
