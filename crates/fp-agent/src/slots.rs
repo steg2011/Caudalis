@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use caudalis_proto::PlanId;
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{self, LaneState, OutputValue, PlanClaim, PlanValue};
+use caudalis_proto::field::{self, LaneState, OutputValue, PlanClaim, PlanValue, Slot};
 
 /// One plan's claim on a device.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,20 +35,29 @@ impl Slots {
     /// The value that drives the device: the highest occupied slot (INV-10). `None` if every
     /// slot is empty.
     pub fn resolve(&self) -> Option<OutputValue> {
-        self.local_maintenance
-            .clone()
-            .or_else(|| self.operator.clone())
-            .or_else(|| Some(strongest(&self.plans)?.1.value.clone()))
-            .or_else(|| self.algorithm.clone())
-            .or_else(|| self.local_fallback.clone())
+        self.highest().map(|(_, value)| value.clone())
+    }
+
+    /// The highest occupied slot, and what it wants.
+    pub fn highest(&self) -> Option<(Slot, &OutputValue)> {
+        let plan = strongest(&self.plans).map(|(_, claim)| &claim.value);
+        let slots = [
+            (Slot::LocalMaintenance, self.local_maintenance.as_ref()),
+            (Slot::Operator, self.operator.as_ref()),
+            (Slot::ResponsePlan, plan),
+            (Slot::Algorithm, self.algorithm.as_ref()),
+            (Slot::LocalFallback, self.local_fallback.as_ref()),
+        ];
+        let mut occupied = slots
+            .into_iter()
+            .filter_map(|(slot, value)| Some((slot, value?)));
+        occupied.next()
     }
 
     /// The plan whose claim drives the device, if one does.
     pub fn deciding_plan(&self) -> Option<&PlanId> {
-        let outranked = self.local_maintenance.is_some() || self.operator.is_some();
-        strongest(&self.plans)
-            .filter(|_| !outranked)
-            .map(|(id, _)| id)
+        let decides = matches!(self.highest(), Some((Slot::ResponsePlan, _)));
+        strongest(&self.plans).filter(|_| decides).map(|(id, _)| id)
     }
 
     /// Converts for saving or reporting.

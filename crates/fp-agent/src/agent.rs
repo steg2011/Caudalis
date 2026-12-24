@@ -622,6 +622,35 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         })
     }
 
+    /// What every device shows now and why, for history (spec 012, A7). Neither counted nor
+    /// timed yet.
+    pub fn showing(&self) -> impl Iterator<Item = field::Shown> {
+        self.devices.iter().map(|(id, device)| {
+            // If the controller refuses what the slots call for, they did not decide this.
+            let decided = device.slots.highest();
+            let decided = decided.filter(|(_, value)| device.shown.as_ref() == Some(value));
+            let slot = decided.map(|(slot, _)| slot).unwrap_or_default();
+            let plan = device.slots.deciding_plan();
+            let plan = plan.filter(|_| slot == field::Slot::ResponsePlan);
+            field::Shown {
+                device_id: id.as_str().to_owned(),
+                index: 0,
+                at_ms: 0,
+                output: device.shown.clone(),
+                faulty: device.faulty,
+                slot: slot.into(),
+                plan_id: plan.map(|id| id.as_str().to_owned()).unwrap_or_default(),
+                epoch: device.applied.map(|a| a.epoch).unwrap_or_default(),
+                sequence: device.applied.map(|a| a.sequence).unwrap_or_default(),
+            }
+        })
+    }
+
+    /// Names this start of the agent.
+    pub fn boot(&self) -> u64 {
+        self.boot
+    }
+
     /// What a device is known to show.
     pub fn output(&self, device: &str) -> Option<&OutputValue> {
         self.devices.get(device)?.shown.as_ref()

@@ -207,10 +207,47 @@ message Welcome {
   uint64 session = 2;
 }
 
-// Field processor to both sites: what its detectors have measured.
+// Field processor to both sites: what its detectors have measured and what its signs showed.
+// None of it is live state.
 message Telemetry {
   string field_processor_id = 1;
   repeated Measurement measurements = 2;
+  // For history only. Live state comes from the state report (INV-21).
+  repeated Shown shown = 3;
+  // Names the start of the field processor from which `shown` counts.
+  uint64 boot = 4;
+}
+
+// From here on a sign showed this. A field processor says so once for each change, and once
+// for each sign when it starts.
+message Shown {
+  string device_id = 1;
+  // Counts from 1 at each start, over all signs.
+  uint64 index = 2;
+  // By the clock of the field processor.
+  uint64 at_ms = 3;
+  // Absent if nobody knows.
+  OutputValue output = 4;
+  // The sign is dark or does not answer.
+  bool faulty = 5;
+  // What decided it. Unspecified if nothing did, or if the controller refuses what should be
+  // shown.
+  Slot slot = 6;
+  // The plan, if it was one.
+  string plan_id = 7;
+  // The last command that this sign accepted. Zero if none.
+  uint64 epoch = 8;
+  uint64 sequence = 9;
+}
+
+// Who can want something from a sign (ADR 0006).
+enum Slot {
+  SLOT_UNSPECIFIED = 0;
+  SLOT_LOCAL_MAINTENANCE = 1;
+  SLOT_OPERATOR = 2;
+  SLOT_RESPONSE_PLAN = 3;
+  SLOT_ALGORITHM = 4;
+  SLOT_LOCAL_FALLBACK = 5;
 }
 
 // One round at one detector station. A round that arrives twice counts once.

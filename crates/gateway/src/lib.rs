@@ -136,13 +136,18 @@ impl Gateway {
         }
     }
 
-    /// Keeps the measurements that the sender may speak for.
+    /// Keeps the measurements and signs that the sender may speak for.
     pub fn filter_telemetry(&self, from: &FieldProcessorId, mut telemetry: Telemetry) -> Telemetry {
         from.as_str().clone_into(&mut telemetry.field_processor_id);
         let measurements = &mut telemetry.measurements;
         let all = measurements.len();
         measurements.retain(|measured| self.owns(from, &measured.station_id));
         Self::dropped(from, all - measurements.len());
+        let all = telemetry.shown.len();
+        telemetry
+            .shown
+            .retain(|shown| self.owns(from, &shown.device_id));
+        Self::dropped(from, all - telemetry.shown.len());
         telemetry
     }
 
@@ -162,7 +167,7 @@ impl Gateway {
 mod tests {
     use super::*;
     use caudalis_proto::field::output_value::Value;
-    use caudalis_proto::field::{DeviceReport, Measurement, SourceClass};
+    use caudalis_proto::field::{DeviceReport, Measurement, Shown, SourceClass};
 
     fn gateway() -> Gateway {
         let routes = [("s1", "fp1"), ("s2", "fp2")];
@@ -280,12 +285,19 @@ mod tests {
             station_id: station.into(),
             ..Measurement::default()
         };
+        let shown = |sign: &str| Shown {
+            device_id: sign.into(),
+            ..Shown::default()
+        };
         let telemetry = Telemetry {
             field_processor_id: "fp2".into(),
             measurements: vec![measured("s1"), measured("s2")],
+            shown: vec![shown("s2"), shown("s1")],
+            boot: 1,
         };
         let kept = gateway().filter_telemetry(&"fp1".into(), telemetry);
         assert_eq!(kept.field_processor_id, "fp1");
         assert_eq!(kept.measurements, [measured("s1")]);
+        assert_eq!(kept.shown, [shown("s1")]);
     }
 }

@@ -12,7 +12,9 @@ use caudalis_fp_agent::{
     StoreError,
 };
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{AckResult, Command, LaneState, OutputValue, SourceClass};
+use caudalis_proto::field::{
+    AckResult, Command, LaneState, OutputValue, PlanClaim, Slot, SourceClass,
+};
 use caudalis_proto::{Bytes, DeviceId, Now, Timestamp};
 use proptest::prelude::*;
 
@@ -485,4 +487,39 @@ proptest! {
         // INV-09: epochs applied never go down.
         prop_assert!(history.is_sorted_by_key(|a| a.1));
     }
+}
+
+/// Spec 012, A7: history says who decided what a sign shows.
+#[test]
+fn what_a_sign_shows_comes_with_the_slot_that_decided_it() {
+    let bench = Bench::default();
+    let mut agent = bench.start();
+    let showing = |agent: &Agent<Signs, Disk>| {
+        let shown = agent.showing().find(|shown| shown.device_id == "s1");
+        let shown = shown.unwrap();
+        let value = shown.output.clone().and_then(|output| output.value);
+        let slot = shown.slot();
+        (value.unwrap(), slot, shown.plan_id, shown.sequence)
+    };
+    assert_eq!(
+        showing(&agent),
+        (DEFAULT, Slot::Unspecified, String::new(), 0)
+    );
+    let mut plan = speed(1, 1, 60);
+    plan.source_class = Some(SourceClass::ResponsePlan.into());
+    plan.plan = Some(PlanClaim {
+        plan_id: "p1".into(),
+        ..PlanClaim::default()
+    });
+    agent.on_command(at(0), &plan);
+    let kmh = Value::SpeedKmh;
+    assert_eq!(
+        showing(&agent),
+        (kmh(60), Slot::ResponsePlan, "p1".into(), 1)
+    );
+    agent.on_command(at(0), &speed(1, 2, 80));
+    assert_eq!(showing(&agent), (kmh(80), Slot::Operator, String::new(), 2));
+    // The controller refuses this, so the slot keeps what it had.
+    agent.on_command(at(0), &speed(1, 3, 13));
+    assert_eq!(showing(&agent), (kmh(80), Slot::Operator, String::new(), 3));
 }

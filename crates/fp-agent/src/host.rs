@@ -13,7 +13,9 @@ use caudalis_host::{
     BadServer, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, Tls, check_server,
     random, subject, token,
 };
-use caudalis_proto::field::{AckResult, Command, CommandAck, Hello, StateReport, Welcome};
+use caudalis_proto::field::{
+    AckResult, Command, CommandAck, Hello, StateReport, Telemetry, Welcome,
+};
 use caudalis_proto::{DeviceId, FieldProcessorId, Message, SiteId, Uptime};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
@@ -21,7 +23,8 @@ use tracing::{error, info, warn};
 
 use crate::session::{SessionStep, SiteSession};
 use crate::{
-    Agent, AgentConfig, AgentEvent, Detectors, SignDriver, StartError, StateFile, Stations,
+    Agent, AgentConfig, AgentEvent, Detectors, Displays, SignDriver, StartError, StateFile,
+    Stations,
 };
 
 /// How often to do what is due.
@@ -190,6 +193,7 @@ impl<D: SignDriver + Send + 'static> FieldRunner<D> {
             agent: self.agent,
             clock: self.clock.clone(),
             commands: VecDeque::new(),
+            displays: Displays::default(),
             done: done_sender,
         };
         let worker = match WorkerThread::start(worker) {
@@ -247,6 +251,8 @@ enum Done {
     /// It has decided on a command that came on this connection.
     Decided(u64, Command, CommandAck),
     Report(StateReport),
+    /// What signs show now, and did not before.
+    Shown(Telemetry),
     GaveUp(AgentEvent),
 }
 
@@ -256,6 +262,7 @@ struct Worker<D> {
     clock: Arc<dyn Clock>,
     /// Those that wait, because the signs take their time.
     commands: VecDeque<(u64, Command)>,
+    displays: Displays,
     done: mpsc::UnboundedSender<Done>,
 }
 
@@ -299,6 +306,10 @@ impl<D: SignDriver> Worker<D> {
             }
             if let Some(report) = self.agent.take_report(self.clock.now().uptime) {
                 self.tell(Done::Report(report));
+            }
+            let (boot, showing) = (self.agent.boot(), self.agent.showing());
+            if let Some(shown) = self.displays.look(self.clock.now().wall, boot, showing) {
+                self.tell(Done::Shown(shown));
             }
         }
     }
@@ -464,6 +475,10 @@ impl<D> Sessions<D> {
                 let _ = self.events.send(decided);
             }
             Done::Report(report) => self.send_to_sites(&subject::report(&self.id), &report),
+            Done::Shown(mut shown) => {
+                self.id.as_str().clone_into(&mut shown.field_processor_id);
+                self.send_to_sites(&subject::telemetry(&self.id), &shown);
+            }
             Done::GaveUp(event) => {
                 warn!(field_processor = %self.id, ?event, "no site can be reached");
                 let _ = self.events.send(FieldEvent::GaveUp(event));

@@ -376,6 +376,7 @@ mod tests {
         Telemetry {
             field_processor_id: "fp1".into(),
             measurements: vec![measurement],
+            ..Telemetry::default()
         }
     }
 
