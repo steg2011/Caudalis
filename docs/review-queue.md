@@ -160,7 +160,7 @@ value it takes one from the configuration.
   registry are placeholders, because who may sign is open), A12 (limits for times).
 - **Read first:** `deploy/README.md`, then `crates/etcd/src/lib.rs` for the mark.
 
-## M10 Identities, TLS and scoped credentials
+## M10 Identities, TLS and scoped credentials: pull request 11, merged 2026-12-24 as 6f6819c
 
 - **Added:** TLS 1.3 on every bus, to etcd and for the operator API; a certificate for every
   program; rights on each bus that our programs write from the configuration (`bus-users`);
