@@ -253,7 +253,7 @@ async fn a_node_not_in_control_changes_nothing() {
             _ => String::new(),
         };
         let path = path.replace("p1", &proposal.proposal_id);
-        let (status, body) = ask(&server, &method, &path, "supervisor", &body).await;
+        let (status, body) = ask(&server, method, &path, "supervisor", &body).await;
         assert_eq!(status, 409, "{method} {path}: {body}");
         let error: caudalis_proto::api::Error = from_json(body.as_bytes()).unwrap();
         assert_eq!(error.code, "not_in_control");
@@ -293,7 +293,7 @@ async fn inv_24_a_node_that_is_not_ready_serves_nobody() {
         if path == "/v1/status" {
             continue;
         }
-        let (status, body) = ask(&server, &method, &path, "supervisor", "").await;
+        let (status, body) = ask(&server, method, path, "supervisor", "").await;
         assert_eq!(status, 503, "{method} {path}");
         assert!(body.contains("not_ready"), "{body}");
     }

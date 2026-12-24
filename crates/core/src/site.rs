@@ -247,8 +247,9 @@ struct Tenure {
     astray: BTreeSet<(PlanId, DeviceId)>,
     /// Signs that came back into use, or still hold a cleared plan, already reported.
     told: BTreeSet<(PlanId, DeviceId)>,
-    /// When an operator last commanded each device.
-    overridden: BTreeMap<DeviceId, (Uptime, CommandId)>,
+    /// When an operator last commanded each device, and the command if it set something. A sign
+    /// cannot refuse a release, only what the release uncovers.
+    overridden: BTreeMap<DeviceId, (Uptime, Option<CommandId>)>,
     /// Where control is about to go, and since when.
     handover: Option<(SiteId, Uptime)>,
 }
@@ -492,7 +493,7 @@ impl<S: LogStore> SiteCore<S> {
                 epoch: dispatch.command.epoch(),
                 sequence: dispatch.command.sequence(),
             };
-            let sent = (now.uptime, command);
+            let sent = (now.uptime, value.is_some().then_some(command));
             tenure.overridden.insert(device.clone(), sent);
         }
         self.write_override(now, epoch, device, value);
@@ -794,7 +795,7 @@ impl<S: LogStore> SiteCore<S> {
         }
         let latest = self.tenure.as_ref();
         let latest = latest.and_then(|t| t.overridden.get(&command.device));
-        if latest.is_some_and(|(_, latest)| *latest == command) {
+        if latest.is_some_and(|(_, latest)| latest.as_ref() == Some(&command)) {
             self.alarms.push(Alarm::OverrideRefused {
                 device: command.device,
                 reason: format!("{:?}: {}", ack.result(), ack.detail),
