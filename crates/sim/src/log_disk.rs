@@ -66,8 +66,8 @@ impl LogStore for SimLogDisk {
         Ok(self.0.borrow().stored.clone())
     }
 
-    fn append(&self, record: &LogRecord) -> Result<(), LogStoreError> {
-        self.write(|disk| disk.stored.records.push(record.clone()))
+    fn append(&self, records: &[LogRecord]) -> Result<(), LogStoreError> {
+        self.write(|disk| disk.stored.records.extend_from_slice(records))
     }
 
     fn trying(&self, event: EventId, attempt: u32) -> Result<(), LogStoreError> {

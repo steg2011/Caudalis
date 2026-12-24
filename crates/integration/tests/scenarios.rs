@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use caudalis_core::Alarm;
-use caudalis_integration::{Lab, NODES, WITNESS, site_of};
+use caudalis_integration::{Event, Lab, NODES, WITNESS, site_of};
 use caudalis_proto::DeviceId;
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
@@ -100,6 +100,36 @@ fn inv_26_active_node_loss() {
         Holder::PeerTakesOver,
         SINGLE_FAILURE,
     );
+}
+
+/// A18. Only its bus server stops: it can still renew its lease, but hears nothing.
+#[test]
+fn inv_26_active_node_bus_loss() {
+    let fault = |lab: &Lab, active: &'static str| lab.stop_bus(active);
+    run(
+        "active-node-bus-loss",
+        fault,
+        Holder::PeerTakesOver,
+        SINGLE_FAILURE,
+    );
+}
+
+/// AC10: a program is held up after it has decided on a command, until its fence has passed.
+#[test]
+fn inv_02_a_command_that_was_held_up_is_not_sent() {
+    let (lab, active) = installation();
+    let node = lab.node(active).unwrap();
+    let act = node.act(|core, now| {
+        let value = Value::SpeedKmh(50).into();
+        let dispatch = core.command(now, &"speed1".into(), Some(value));
+        std::thread::sleep(seconds(3));
+        ((), vec![dispatch.unwrap()])
+    });
+    lab.runtime.block_on(act).unwrap();
+    std::thread::sleep(seconds(2));
+    let decided = |event: &Event| matches!(event, Event::Decided { .. });
+    let entries = lab.record.entries();
+    assert!(!entries.iter().any(|entry| decided(&entry.event)));
 }
 
 #[test]
@@ -245,8 +275,16 @@ fn inv_15_16_24_what_is_on_disk_survives() {
     let field = lab.field_names().into_iter().next().unwrap();
     let field = field.as_str().into();
     lab.stop_field(&field);
+    let before = lab.record.entries().len();
     lab.start_field(&field);
     assert_eq!(lab.output(&device), speed(50));
+    // Nor did the sign show anything else for a moment.
+    let entries = lab.record.entries().split_off(before);
+    let shown = entries.into_iter().filter_map(|entry| match entry.event {
+        Event::Showed { device: d, value } if d == device => Some(value),
+        _ => None,
+    });
+    assert!(shown.into_iter().all(|value| Some(value) == speed(50)));
 
     // INV-16: kept for the hold time of 8 s, then cleared.
     let fields = lab.field_names();
@@ -268,10 +306,11 @@ fn inv_15_16_24_what_is_on_disk_survives() {
         lab.runtime.block_on(ask).ok()
     };
     lab.start_node("b2");
-    assert_eq!(lab.holder(), None);
+    let started = lab.record.now();
     lab.wait_until("b2 is in control", seconds(16), || {
         lab.holder() == Some("b2")
     });
+    assert!(lab.record.now().since(started) >= seconds(10));
     assert_eq!(overrides("b2"), Some(1));
     lab.mend();
     lab.wait_until_equal();

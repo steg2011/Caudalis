@@ -19,7 +19,7 @@ pub use commander::{Commander, Dispatch, NotInControl};
 pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order};
 pub use live::{LiveState, STALE_AFTER};
 pub use log::{Extent, LogStore, LogStoreError, StoredLog};
-pub use projection::{Projection, checksum};
+pub use projection::Projection;
 pub use replica::{Replica, ReplicaConfig};
 pub use site::{
     Alarm, ClearError, ConfirmError, HandoverError, PROVISIONAL_PLAN_TIMEOUT, PlanStatus,

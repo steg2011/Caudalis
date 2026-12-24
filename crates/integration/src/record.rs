@@ -61,6 +61,9 @@ impl Default for Record {
     }
 }
 
+/// How long a command that left in time may take, on a busy machine.
+const ON_ITS_WAY: Duration = Duration::from_millis(1_000);
+
 impl Record {
     pub fn now(&self) -> Uptime {
         self.clock.now().uptime
@@ -110,8 +113,12 @@ impl Record {
         let mut seen: BTreeMap<&FieldProcessorId, u64> = BTreeMap::new();
         // INV-06: the last command each device applied.
         let mut applied: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+        // INV-02: when each tenure ended.
+        let mut ends: BTreeMap<u64, Uptime> = BTreeMap::new();
         for Entry { at, event } in &entries {
             match event {
+                // A program that was frozen says it when it runs again.
+                Event::Authority { until, .. } if until <= at => {}
                 Event::Authority { node, epoch, until } => {
                     match last {
                         Some((holder, held, end)) if (holder, held) != (node, *epoch) => {
@@ -126,12 +133,14 @@ impl Record {
                         _ => {}
                     }
                     last = Some((node, *epoch, *until));
+                    ends.insert(*epoch, *until);
                 }
                 Event::Ended { node, epoch } => {
                     if let Some((holder, held, end)) = &mut last
                         && (*holder, *held) == (node.as_str(), *epoch)
                     {
                         *end = *at.min(end);
+                        ends.insert(*epoch, *end);
                     }
                 }
                 Event::Decided {
@@ -143,6 +152,10 @@ impl Record {
                     let highest = seen.entry(field).or_default();
                     let done = applied.get(command.device_id.as_str()).copied();
                     if *result == AckResult::Applied {
+                        let end = ends.get(&this.0).map(|end| *end + ON_ITS_WAY);
+                        if end.is_none_or(|end| *at > end) {
+                            found.push(format!("INV-02 {at}: {this:?}, sent after its tenure"));
+                        }
                         if this.0 < *highest {
                             found.push(format!("INV-05 {at}: {this:?} below {highest}"));
                         }

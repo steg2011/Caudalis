@@ -167,6 +167,9 @@ pub enum Alarm {
         /// Where they differed.
         corridor: CorridorId,
     },
+    /// Nothing reaches this node, not even its own messages: its bus server has failed. If
+    /// it was in control it has given that up.
+    BusLost,
     /// This node cannot save events. If it stops, those that no other node has are lost.
     LogDiskFailed,
     /// A device did not hold what the event log said an operator had set. The log now says
@@ -697,6 +700,16 @@ impl<S: LogStore> SiteCore<S> {
         Ok(())
     }
 
+    /// Leaves control to somebody who hears what happens (spec 005, A18).
+    fn give_up(&mut self, now: Uptime) {
+        let unconfirmed = self.all_unconfirmed();
+        // Its neighbour first, then anybody.
+        let site = self.commander.lease().site().clone();
+        if let Some(desk) = self.commander.release(now, site) {
+            self.end_tenure(desk, unconfirmed);
+        }
+    }
+
     fn continue_handover(&mut self, now: Uptime) {
         let tenure = self.tenure.as_mut();
         let Some((to, since)) = tenure.and_then(|t| t.handover.clone()) else {
@@ -723,6 +736,9 @@ impl<S: LogStore> SiteCore<S> {
     pub fn on_tick(&mut self, now: Now) -> Option<StoreRequest> {
         let authority = self.commander.authority(now.uptime);
         self.replica.on_tick(now.uptime, authority.is_some());
+        if self.replica.deaf() {
+            self.give_up(now.uptime);
+        }
         self.continue_handover(now.uptime);
         let request = self.commander.on_tick(now, self.replica.ready());
         let due = |plan: &SentPlan| {

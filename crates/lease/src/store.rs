@@ -22,7 +22,8 @@ pub struct LeaseId(pub u64);
 /// - **Acquire** is a lease grant, then a transaction that writes the key only if it is
 ///   absent. If the grant answers that the ID exists, the adapter asks how much time that
 ///   lease has left and reports that, never the full TTL. If the key turns out to be taken,
-///   it revokes the lease it was granted.
+///   the lease is left to run out. Revoking it could end a tenure: the request may be so late
+///   that another copy of it has taken the key since.
 /// - **Renew** is a keep-alive, which does not check anything, and after it a linearizable
 ///   read of the key. The adapter answers `Renewed` only if the key still has this lease ID
 ///   and this epoch.

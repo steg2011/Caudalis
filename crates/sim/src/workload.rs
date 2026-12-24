@@ -291,7 +291,11 @@ fn site_fault(world: &mut World) {
     let site_a = ["a1", "a2"].map(Endpoint::new).to_vec();
     let site_b = ["b1", "b2"].map(Endpoint::new).to_vec();
     let witness = Endpoint::new(WITNESS);
-    match world.rng.between(0, 7) {
+    match world.rng.between(0, 8) {
+        8 => {
+            world.stop_bus(&node, true);
+            world.after(duration, move |world| world.stop_bus(&node, false));
+        }
         0 => crash_for(world, duration, node),
         1 => world.pause_node(&node, duration),
         2 => crash_for(world, duration, witness),
