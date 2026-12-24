@@ -1,0 +1,87 @@
+# Spec 013: Availability probe
+
+- Branch: `m13/probe`
+- Status: In progress
+- ADRs relied on: 0001, 0003, 0004
+
+## Goal
+
+ADR 0001 promises 99.999% and asks that this is measured, not argued: once a second and at each
+site something does what an operator at a console does, commands a sign, and the result is
+published. The same measurement tells how long every outage, handover and upgrade really took.
+
+## Out of scope
+
+- Metrics for a monitoring system (M16). This is a report for people.
+- Alarms. A probe logs when an interruption begins and ends.
+- Whether the roadside works. ADR 0001 leaves field communications and devices out of the claim.
+
+## Assumptions
+
+- A1. The probe is a program of its own, `caudalis-probe`, one at each site and best not on a
+  machine with a node: what measures must not fail with what it measures. It is a client of the
+  operator API. Each second it asks every node at once, because only the one in control takes a
+  command, and a console would have to find that too.
+- A2. The command goes to a canary: a sign on the road model that stands on no road, given by the
+  line `canary` in `road.conf`. It should have a field processor of its own, with the sample
+  driver, because each command is saved to the disk there. It goes the way of every other command
+  through the core, the gateways of both sites and the field processor.
+- A3. The command is a no-op: it sets the algorithm slot of the canary to what it has already. An
+  operator's command would add an event to the event log every second, for ever. Operators, plans
+  and algorithms cannot set the canary.
+- A4. A probe has succeeded if the canary applied the command and the answer was back 900 ms after
+  the question. The answer names the sites through whose gateways the canary answered, so the
+  report also has each way by itself. One way is enough for success (INV-08).
+- A5. An interruption lasts from the first probe that failed to the first that succeeded again. It
+  has the reason of its first failure: no node answered, no node was in control, the canary did
+  not answer, or a node refused. If the canary itself fails, that counts too, because a probe
+  cannot tell it from a broken gateway. The reason tells people where to look. Planned work counts
+  (ADR 0001).
+- A6. The report has each UTC day of the last 400 and the last 1,000 interruptions. The program
+  keeps it in a file, written every 10 s. Time in which the probe did not run counts neither way,
+  but the report shows how much was measured.
+- A7. The report is text, at `/availability` beside `/healthz`, and from `caudalis-probe report`.
+  It needs no login: it has only times and counts. The address is 127.0.0.1 unless somebody
+  changes it.
+- A8. A new role `probe` may see everything and use the probe, and do nothing else. A token that
+  is on one more machine should not open more than that.
+- A9. The two sites have a report each. Nobody adds them up, because an operator at a site has only
+  that one.
+
+## Invariants touched
+
+| ID | How this spec touches it |
+|---|---|
+| INV-02 | A probe is a command, so only the lease holder issues it. |
+| INV-08 | Both ways to the field processor are measured, not only that one of them works. |
+| INV-26 | Measured in operation: every interruption with its length. |
+| INV-28 | The same for a planned handover. |
+| INV-29 | One new field in the acknowledgement. An older node leaves it out. |
+
+## Acceptance criteria
+
+- [ ] AC1 (INV-02, INV-08): The node in control sends a probe through both sites and says which of
+  them brought an answer. No other node does.
+- [ ] AC2: A probe changes nothing: no event, no entry for each command that stays in memory, no
+  display that history would record. Nobody can set the canary in another way.
+- [ ] AC3 (INV-26): In simulation, with the loss of a node, a site or a link, the probes of both
+  sites miss no more than 5 s, and miss nothing while nothing is wrong.
+- [ ] AC4: Days, percentages and interruptions are right, over midnight, a restart of the probe and
+  a clock that is set.
+- [ ] AC5: The role `probe` may do nothing on the road.
+- [ ] AC6 (INV-26, INV-28): In the lab: a node is lost and control is handed over, and the reports of
+  both sites say how long that took.
+
+## Plan
+
+1. `proto`, `gateway`, `core`, `sim`: the canary and its command (AC1 to AC3).
+2. `api`: the route and the role (AC5).
+3. `crates/probe`: the program (AC4).
+4. The lab, a unit and the review queue (AC6).
+
+## Handoff
+
+- **Done:** this spec.
+- **Next:** step 1.
+- **Failing:** nothing.
+- **Blocked:** nothing.
