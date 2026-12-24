@@ -1,0 +1,10 @@
+[Unit]
+Description=Caudalis: tell the bus which field processors may use it
+After=caudalis-node.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/etc/caudalis/tls/bus
+# The file is replaced only if all goes well, and the bus keeps what it has otherwise.
+ExecStart=/bin/sh -ec 'caudalis-node bus-users /etc/caudalis/node.conf >users.new; mv users.new users.conf; systemctl reload caudalis-nats.service'
+UMask=0077

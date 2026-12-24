@@ -39,6 +39,6 @@ fn a_node_that_is_alone_lives_and_is_not_ready() {
 fn a_mistake_keeps_it_from_starting() {
     let error = Program::refused(EXE, "bad-node", &NODE.replace("network n", "network"), &[]);
     assert!(error.contains("line 2: network"), "{error}");
-    let error = Program::refused(EXE, "no-road", NODE, &[]);
+    let error = Program::refused(EXE, "no-road", NODE, &[("operators.conf", "")]);
     assert!(error.contains("road.conf"), "{error}");
 }

@@ -20,7 +20,7 @@ use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest}
 use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, Welcome};
 use caudalis_proto::log::PeerMessage;
 use caudalis_proto::plugin::{LeaseAnswer, LeaseRequest};
-use caudalis_proto::{FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
+use caudalis_proto::{DeviceId, FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
@@ -193,7 +193,7 @@ pub struct Stopped;
 /// The name of an integration, and what to tell it.
 type PluginAnswer = (String, LeaseAnswer);
 
-type Request = Box<dyn FnOnce(&mut Core, Now) -> Vec<Dispatch> + Send>;
+type Request = Box<dyn FnOnce(&mut Node) + Send>;
 
 /// Talks to a running node. The node stops when the last handle is gone.
 #[derive(Clone)]
@@ -209,15 +209,38 @@ impl NodeHandle {
         &self,
         action: impl FnOnce(&mut Core, Now) -> (T, Vec<Dispatch>) + Send + 'static,
     ) -> Result<T, Stopped> {
+        self.with(|node| {
+            let (result, dispatches) = action(&mut node.core, node.clock.now());
+            node.dispatch(dispatches);
+            result
+        })
+        .await
+    }
+
+    async fn with<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&mut Node) -> T + Send + 'static,
+    ) -> Result<T, Stopped> {
         let (reply, answer) = oneshot::channel();
-        let request: Request = Box::new(move |core, now| {
-            let (result, dispatches) = action(core, now);
-            // Whoever asked may have gone. The commands count all the same.
-            let _ = reply.send(result);
-            dispatches
+        let request: Request = Box::new(move |node| {
+            // Whoever asked may have gone. What was done counts all the same.
+            let _ = reply.send(action(node));
         });
         self.requests.send(request).await.map_err(|_| Stopped)?;
         answer.await.map_err(|_| Stopped)
+    }
+
+    /// Has the node run another version of the road. The routes must include those of the
+    /// version that the other site runs (spec 011, A8).
+    ///
+    /// Refuses if one of the signs in use would have no route any more, and names them all.
+    /// `road` is `None` if only the routes change.
+    pub async fn load_road(
+        &self,
+        road: Option<RoadModel>,
+        routes: Routes,
+    ) -> Result<Result<(), BTreeSet<DeviceId>>, Stopped> {
+        self.with(|node| node.load_road(road, routes)).await
     }
 
     /// Has the node call its core for something that sends no commands.
@@ -227,6 +250,16 @@ impl NodeHandle {
     ) -> Result<T, Stopped> {
         self.act(|core, now| (question(core, now), Vec::new()))
             .await
+    }
+
+    /// The signs in use that would have no route any more, for which
+    /// [`load_road`](Self::load_road) would refuse these routes.
+    pub async fn would_lose(&self, routes: Routes) -> Result<BTreeSet<DeviceId>, Stopped> {
+        self.with(move |node| {
+            let used = node.core.signs_in_use(node.clock.now().uptime);
+            node.gateway.would_lose(&routes, &used)
+        })
+        .await
     }
 
     /// Everything that happens from now on.
@@ -373,7 +406,7 @@ impl Runner {
                 }
                 Some(message) = self.inbox.recv() => self.node.on_message(message),
                 request = self.requests.recv() => match request {
-                    Some(request) => self.node.on_request(request),
+                    Some(request) => request(&mut self.node),
                     None => break,
                 },
             }
@@ -487,8 +520,30 @@ impl Node {
         }
     }
 
-    fn on_request(&mut self, request: Request) {
-        let dispatches = request(&mut self.core, self.clock.now());
+    fn load_road(
+        &mut self,
+        road: Option<RoadModel>,
+        routes: Routes,
+    ) -> Result<(), BTreeSet<DeviceId>> {
+        let used = self.core.signs_in_use(self.clock.now().uptime);
+        let fields = routes.values().cloned().collect();
+        self.gateway.load(routes, &used)?;
+        self.fields = fields;
+        // Whoever is on neither road any more has no session. One that comes back says hello.
+        let gone = self
+            .sessions
+            .extract_if(.., |field, _| !self.fields.contains(field));
+        for (field, session) in gone.collect::<Vec<_>>() {
+            self.gateway.on_disconnect(&field, SessionId(session.id));
+        }
+        if let Some(road) = road {
+            info!(node = %self.id, version = road.version, "another road");
+            self.core.load_road(road);
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self, dispatches: Vec<Dispatch>) {
         // What was decided before the fence must also leave before it (spec 005, A10).
         let fence = self.core.commander().lease().fence_at();
         for dispatch in dispatches {

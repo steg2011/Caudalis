@@ -27,5 +27,5 @@ pub use replica::{Replica, ReplicaConfig};
 pub use shadow::ShadowCounts;
 pub use site::{
     Alarm, ClearError, ConfirmError, HandoverError, PROVISIONAL_PLAN_TIMEOUT, PlanStatus,
-    ProposalId, ProposeError, SiteConfig, SiteCore,
+    ProposalId, ProposeError, RoadSource, SiteConfig, SiteCore,
 };

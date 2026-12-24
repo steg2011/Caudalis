@@ -219,6 +219,36 @@ services:
       ETCD_ADVERTISE_CLIENT_URLS: https://w:2379
       ETCD_INITIAL_ADVERTISE_PEER_URLS: https://w:2380
 
+  # The database with the versions of the road. Nothing on the road needs it.
+  db:
+    image: timescale/timescaledb:2.32.3-pg17
+    networks: [sites]
+    entrypoint: [/lab/database]
+    stop_grace_period: 1s
+    healthcheck:
+      test: [CMD, pg_isready, --username, caudalis_admin, --dbname, caudalis]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - ./database:/lab/database:ro
+      - ../config/database:/config:ro
+      - ./run/db:/tls:ro
+  # `docker compose run --rm admin config list`
+  admin:
+    image: ${CAUDALIS_LAB_IMAGE:-caudalis-lab}
+    pull_policy: never
+    profiles: [admin]
+    networks: [sites]
+    entrypoint: [caudalis]
+    environment: { CAUDALIS_CLI: /lab/cli.conf, USER: lab }
+    volumes:
+      - ./cli.conf:/lab/cli.conf:ro
+      - ./token:/lab/token:ro
+      - ../config/road.conf:/lab/road.conf:ro
+      - ./road-2.conf:/lab/road-2.conf:ro
+      - ./run/admin:/tls:ro
+
   fp1:
     <<: *machine
     networks: [road-a1, road-a2, road-b1, road-b2]
@@ -276,3 +306,37 @@ services:
       - ./fp2.conf:/lab/fp-agent.conf:ro
       - ./run/field-fp2:/tls/field:ro
       - ./run/agent-fp2:/tls/agent:ro
+
+  # Only once the road has been extended. deploy/README.md says how.
+  fp3:
+    <<: *machine
+    profiles: [grown]
+    networks: [road-a1, road-a2, road-b1, road-b2]
+  nats-fp3:
+    <<: *nats
+    profiles: [grown]
+    network_mode: service:fp3
+    volumes:
+      - ../config/cabinet-nats.conf:/etc/nats/nats.conf:ro
+      - ./run/bus-fp3:/tls:ro
+  driver-fp3:
+    <<: *driver
+    profiles: [grown]
+    network_mode: service:fp3
+    environment:
+      CAUDALIS_DRIVER: sample
+      CAUDALIS_BUS: 127.0.0.1:4222
+      CAUDALIS_DEVICES: speed4,lane4a,lane4b
+      CAUDALIS_SIGNS: /signs
+      CAUDALIS_TLS_AUTHORITIES: /tls/ca.pem
+      CAUDALIS_TLS_CERTIFICATE: /tls/certificate.pem
+      CAUDALIS_TLS_KEY: /tls/key.pem
+    volumes: [./run/driver-sample-fp3:/tls:ro]
+  agent-fp3:
+    <<: *agent
+    profiles: [grown]
+    network_mode: service:fp3
+    volumes:
+      - ./fp3.conf:/lab/fp-agent.conf:ro
+      - ./run/field-fp3:/tls/field:ro
+      - ./run/agent-fp3:/tls/agent:ro

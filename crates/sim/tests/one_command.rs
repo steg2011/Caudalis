@@ -293,6 +293,7 @@ fn random_runs_keep_every_invariant() {
                     Alarm::BusLost => "bus lost",
                     Alarm::LogDiskFailed => "disk failed",
                     Alarm::WrongInstallation => "wrong installation",
+                    Alarm::RoadRefused { .. } => "road refused",
                     Alarm::OverrideDiffers { .. } => "override differs",
                     Alarm::OverrideRefused { .. } => "override refused",
                     Alarm::HandoverFailed { .. } => "handover failed",

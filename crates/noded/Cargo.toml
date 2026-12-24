@@ -18,6 +18,7 @@ path = "src/main.rs"
 caudalis-api.workspace = true
 caudalis-control.workspace = true
 caudalis-core.workspace = true
+caudalis-db.workspace = true
 caudalis-gateway.workspace = true
 caudalis-host.workspace = true
 caudalis-lease.workspace = true

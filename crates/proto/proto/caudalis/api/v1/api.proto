@@ -40,6 +40,18 @@ message NodeStatus {
   repeated ShadowCount shadow = 8;
   // This installation is for development. It may run unsigned plugins.
   bool lab = 9;
+  // The version of the road that it runs.
+  RoadStatus road = 10;
+}
+
+message RoadStatus {
+  uint64 version = 1;
+  // The assignment in the database that brought it. Zero for the file of the installation.
+  uint64 assignment = 2;
+  // The version that it should run instead, or zero.
+  uint64 wanted = 3;
+  // Why it does not.
+  string problem = 4;
 }
 
 message ShadowCount {
@@ -53,6 +65,8 @@ message ShadowCount {
   uint64 agreed = 4;
   // Taking control now would change what the algorithms set, or this node has no measurements.
   bool apart = 5;
+  // Corridors that are not the same in both versions of the road, so that nobody compared them.
+  repeated string changed = 6;
 }
 
 // GET /v1/view: everything there is to see.

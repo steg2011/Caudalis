@@ -4,11 +4,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use caudalis_core::SiteConfig;
+use caudalis_db::Database;
 use caudalis_host::{BadSettings, Line, Once, Tls, check_server, read_settings, token};
 use caudalis_lease::Scope;
 use caudalis_node::{NodeAddress, NodeConfig};
 use caudalis_proto::NodeId;
 
+/// A version that stops the program does so within the first.
+const TRIALS: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(86_400));
 /// Within less, no plan could be confirmed. An operator who waits longer has given up.
 const PLAN_TIMEOUTS: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(60));
 
@@ -17,8 +20,14 @@ const PLAN_TIMEOUTS: (Duration, Duration) = (Duration::from_millis(500), Duratio
 pub struct Program {
     /// Settings of the node. Its road and routes are still empty.
     pub node: NodeConfig,
-    /// The file with the road.
+    /// The file with the road, for as long as the database has not said anything else.
     pub road: PathBuf,
+    /// Where the versions from the database are kept.
+    pub versions: Option<PathBuf>,
+    /// The database with the versions of the road.
+    pub database: Option<Database>,
+    /// How long a new version must work before the node keeps it for good.
+    pub trial: Duration,
     /// Where the operator API listens.
     pub api: SocketAddr,
     /// The files with its certificate and key.
@@ -48,11 +57,15 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             etcd_tls: None,
         },
         road: PathBuf::new(),
+        versions: None,
+        database: None,
+        trial: Duration::from_secs(60),
         api: SocketAddr::from(([127, 0, 0, 1], 8_080)),
         api_tls: None,
         operators: PathBuf::new(),
         health: SocketAddr::from(([127, 0, 0, 1], 8_081)),
     };
+    let (mut database, mut database_tls) = (None::<Line>, None);
     let node = &mut program.node;
     for line in read_settings(text)? {
         if !matches!(line.key(), "site-node" | "plugin") {
@@ -117,6 +130,12 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
                 }
             }
             "road" => program.road = line.path()?,
+            "versions" => program.versions = Some(line.path()?),
+            "database" => database = Some(line.clone()),
+            "database-tls" => database_tls = Some(Tls::from_line(&line)?),
+            "version-trial" => {
+                program.trial = line.time_within(TRIALS.0, TRIALS.1)?;
+            }
             "api" => program.api = line.address()?,
             "operators" => program.operators = line.path()?,
             "health" => program.health = line.address()?,
@@ -154,6 +173,20 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
         }
     } else if node.tls.is_none() || node.etcd_tls.is_none() {
         return whole("needs both tls and etcd-tls, or no-tls in a lab");
+    }
+    if database.is_some() != program.versions.is_some() {
+        return whole("database and versions belong together");
+    }
+    if once.has("no-tls") && database_tls.is_some() {
+        return whole("no-tls contradicts database-tls");
+    }
+    if let Some(line) = database {
+        if database_tls.is_none() && !once.has("no-tls") {
+            return whole("a database needs database-tls, or no-tls in a lab");
+        }
+        let [settings] = line.exactly()?;
+        let database = Database::new(settings, database_tls);
+        program.database = Some(database.map_err(|error| line.wrong(error))?);
     }
     let scheme = if node.etcd_tls.is_some() {
         "https://"
@@ -224,6 +257,19 @@ mod tests {
             ("http://e:1", "http://e:1 http://e:1", "there twice"),
             ("event-log l", "event-log \"\"", "needs a name"),
             ("network n", "network n.m", "n.m"),
+            ("no-tls", "no-tls\nversions v", "belong together"),
+            ("no-tls", "no-tls\ndatabase host=d", "belong together"),
+            ("no-tls", "no-tls\nversions v\ndatabase d", "database:"),
+            (
+                "no-tls",
+                "no-tls\nversions v\ndatabase host=d\ndatabase-tls a c k",
+                "contradicts",
+            ),
+            (
+                "no-tls",
+                "tls a c k\netcd-tls a c k\nversions v\ndatabase host=d",
+                "needs database-tls",
+            ),
             ("no-tls", "", "needs both tls and etcd-tls"),
             ("no-tls", "tls a c k", "needs both tls and etcd-tls"),
             ("no-tls", "tls a c k\netcd-tls a c k", "need https://"),

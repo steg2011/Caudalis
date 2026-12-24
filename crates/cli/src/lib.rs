@@ -1,0 +1,35 @@
+//! The program `caudalis`, with which an administrator looks after an installation.
+//!
+//! What belongs here: commands that a person or a script gives, which ask nodes through the
+//! operator API and write to the database. What does not: anything that must go on by itself.
+
+mod config;
+mod nodes;
+mod settings;
+
+pub use nodes::Nodes;
+pub use settings::{Settings, read_settings_file};
+
+/// Anything that a person has to read.
+pub type Failure = Box<dyn std::error::Error>;
+
+/// What the program can do.
+pub const USAGE: &str = "usage: caudalis [--settings FILE] COMMAND
+
+  config add FILE NOTE   check a road.conf and add it as a new version
+  config list            every version, and which site is to run which
+  config show VERSION    the text of a version
+  config stage VERSION   give a version to the site that is not in control
+  config finish          give it to the other site, once the first is in control with it
+  config revert          take the last version away again, wherever it is
+  config migrate         bring the database up to date, before the nodes of a new release
+
+The settings are in /etc/caudalis/cli.conf, or in the file that CAUDALIS_CLI names.";
+
+/// Does what the arguments say, and returns what to print.
+pub async fn run(settings: &Settings, author: &str, arguments: &[&str]) -> Result<String, Failure> {
+    match arguments {
+        ["config", rest @ ..] => config::run(settings, author, rest).await,
+        _ => Err(USAGE.into()),
+    }
+}

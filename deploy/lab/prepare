@@ -32,7 +32,9 @@ certificates() {
     identity etcd-authorities "$site" "etcd-$node" "$node" 127.0.0.1
   done
   identity etcd-authorities w etcd-w w 127.0.0.1
-  for field in fp1 fp2; do
+  identity authorities a db
+  identity authorities a admin
+  for field in fp1 fp2 fp3; do
     identity authorities a "field-$field"
     "$ca" authority "$run/cabinet-$field" "$field"
     identity "cabinet-$field" "$field" "bus-$field" 127.0.0.1
@@ -42,17 +44,17 @@ certificates() {
       mv "$run/$name" "$run/$name-$field"
     done
   done
-  touch "$run/complete"
+  touch "$run/complete-11"
 }
 
 # They are valid for 30 days.
-if [ ! -e "$run/complete" ] || [ -n "$(find "$run/complete" -mtime +20)" ]; then
+if [ ! -e "$run/complete-11" ] || [ -n "$(find "$run/complete-11" -mtime +20)" ]; then
   certificates
 fi
 
 in_lab() {
   local mounts=()
-  for file in start-node node.conf fp1.conf fp2.conf ../config/road.conf; do
+  for file in start-node node.conf fp1.conf fp2.conf fp3.conf ../config/road.conf; do
     mounts+=(--volume "$PWD/$file:/lab/${file##*/}:ro")
   done
   docker run --rm "${mounts[@]}" "$@"
@@ -61,6 +63,6 @@ image=${CAUDALIS_LAB_IMAGE:-caudalis-lab}
 for node in a1 a2 b1 b2; do
   in_lab --env "NODE=$node" "$image" /lab/start-node bus-users >"$run/bus-$node/users.conf"
 done
-for field in fp1 fp2; do
+for field in fp1 fp2 fp3; do
   in_lab "$image" caudalis-fp-agent bus-users "/lab/$field.conf" >"$run/bus-$field/users.conf"
 done

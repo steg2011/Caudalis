@@ -58,13 +58,18 @@ impl Gateway {
         routes: Routes,
         in_use: &BTreeSet<DeviceId>,
     ) -> Result<(), BTreeSet<DeviceId>> {
-        let lost = |id: &&DeviceId| self.routes.contains_key(*id) && !routes.contains_key(*id);
-        let lost: BTreeSet<_> = in_use.iter().filter(lost).cloned().collect();
+        let lost = self.would_lose(&routes, in_use);
         if !lost.is_empty() {
             return Err(lost);
         }
         self.routes = routes;
         Ok(())
+    }
+
+    /// The signs in use that would have no route any more.
+    pub fn would_lose(&self, routes: &Routes, in_use: &BTreeSet<DeviceId>) -> BTreeSet<DeviceId> {
+        let lost = |id: &&DeviceId| self.routes.contains_key(*id) && !routes.contains_key(*id);
+        in_use.iter().filter(lost).cloned().collect()
     }
 
     /// Which field processor each device is wired to.

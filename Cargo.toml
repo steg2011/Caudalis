@@ -13,6 +13,7 @@ publish = false
 caudalis-api = { path = "crates/api" }
 caudalis-control = { path = "crates/control" }
 caudalis-core = { path = "crates/core" }
+caudalis-db = { path = "crates/db" }
 caudalis-etcd = { path = "crates/etcd" }
 caudalis-fp-agent = { path = "crates/fp-agent" }
 caudalis-gateway = { path = "crates/gateway" }
@@ -20,6 +21,7 @@ caudalis-host = { path = "crates/host" }
 caudalis-integration = { path = "crates/integration" }
 caudalis-lease = { path = "crates/lease" }
 caudalis-node = { path = "crates/node" }
+caudalis-noded = { path = "crates/noded" }
 caudalis-plugin-sdk = { path = "crates/plugin-sdk" }
 caudalis-sim = { path = "crates/sim" }
 caudalis-proto = { path = "crates/proto" }
@@ -42,6 +44,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde_json = "1"
 thiserror = "2"
 tokio = "1"
+tokio-postgres = "0.7"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio-tungstenite = { version = "0.29", default-features = false }
 tracing = "0.1"

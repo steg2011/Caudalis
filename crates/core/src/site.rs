@@ -131,6 +131,15 @@ pub enum PlanStatus {
     PartiallyApplied(BTreeSet<DeviceId>),
 }
 
+/// Where a node has its road model from (spec 011).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoadSource {
+    /// The assignment in the database that brought it, or 0 for the file of the installation.
+    pub assignment: u64,
+    /// The version that the node should run instead, and why it does not.
+    pub missed: Option<(u64, String)>,
+}
+
 /// Something an operator must be told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Alarm {
@@ -196,6 +205,13 @@ pub enum Alarm {
     /// The lease store is of a lab and this node is not, or the other way round. It never
     /// takes control (ADR 0010).
     WrongInstallation,
+    /// This node does not run the version of the road that it should (spec 011).
+    RoadRefused {
+        /// The version it should run.
+        version: u64,
+        /// Why it does not.
+        problem: String,
+    },
     /// This node cannot save events. If it stops, those that no other node has are lost.
     LogDiskFailed,
     /// A sign refused what an operator asked of it, when it was told. The event log says what
@@ -284,6 +300,7 @@ pub struct SiteCore<S> {
     /// When to compare the plans with the signs next.
     watch_at: Uptime,
     alarms: Vec<Alarm>,
+    road_source: RoadSource,
 }
 
 impl<S: LogStore> SiteCore<S> {
@@ -310,6 +327,7 @@ impl<S: LogStore> SiteCore<S> {
             refusals: BTreeSet::new(),
             watch_at: Uptime::default(),
             alarms: Vec::new(),
+            road_source: RoadSource::default(),
             operator: String::new(),
         }
     }
@@ -534,6 +552,25 @@ impl<S: LogStore> SiteCore<S> {
     pub fn load_road(&mut self, road: RoadModel) {
         self.shadow.on_road(&self.planner.road, &road);
         self.plan_event(PlanEvent::Road(road));
+    }
+
+    /// Where the road comes from, and why it is not another one. Tells operators if that is
+    /// new.
+    pub fn tell_road(&mut self, source: RoadSource) {
+        if let Some((version, problem)) = &source.missed
+            && self.road_source.missed != source.missed
+        {
+            self.alarms.push(Alarm::RoadRefused {
+                version: *version,
+                problem: problem.clone(),
+            });
+        }
+        self.road_source = source;
+    }
+
+    /// Where the road comes from.
+    pub fn road_source(&self) -> &RoadSource {
+        &self.road_source
     }
 
     /// The signs that a plan or an operator has set, as far as this node knows. Somebody must

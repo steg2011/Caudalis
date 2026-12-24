@@ -1,0 +1,122 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use caudalis_db::Database;
+use caudalis_host::{BadSettings, Line, Once, Tls, read_settings};
+use caudalis_proto::{NodeId, SiteId};
+
+use crate::{Failure, Nodes};
+
+/// Where everything is.
+#[derive(Debug)]
+pub struct Settings {
+    /// The nodes and how to talk to them.
+    pub nodes: Nodes,
+    /// The database, if there is one.
+    pub database: Option<Database>,
+}
+
+/// Reads the settings. The operator's token is in a file of its own.
+pub fn read_settings_file(file: &Path) -> Result<Settings, Failure> {
+    let name = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
+    let text = std::fs::read_to_string(file).map_err(|error| name(&error))?;
+    let (mut settings, token) = parse(&text).map_err(|error| name(&error))?;
+    let token =
+        std::fs::read_to_string(&token).map_err(|error| format!("{}: {error}", token.display()))?;
+    settings.nodes.token = token.trim().to_owned();
+    Ok(settings)
+}
+
+/// The settings without the token, and the file with it.
+fn parse(text: &str) -> Result<(Settings, PathBuf), BadSettings> {
+    let mut once = Once::default();
+    let (mut database, mut database_tls) = (None::<Line>, None);
+    let mut token = PathBuf::new();
+    let mut nodes = Nodes::default();
+    for line in read_settings(text)? {
+        if line.key() != "node" {
+            once.check(&line)?;
+        }
+        match line.key() {
+            "node" => {
+                let [id, site, api] = line.exactly()?;
+                if nodes.all.contains_key(&NodeId::new(id)) {
+                    return Err(line.wrong("this node is there already"));
+                }
+                let at = (SiteId::new(site), api.to_owned());
+                nodes.all.insert(NodeId::new(id), at);
+            }
+            "token" => token = line.path()?,
+            "authorities" => nodes.authorities = Some(line.path()?),
+            "database" => database = Some(line.clone()),
+            "database-tls" => database_tls = Some(Tls::from_line(&line)?),
+            "no-tls" => line.exactly::<0>().map(|_| ())?,
+            _ => return Err(line.wrong("there is no such setting")),
+        }
+    }
+    once.need(&["token"])?;
+    let whole = |problem: &str| {
+        Err(BadSettings {
+            line: 0,
+            problem: problem.to_owned(),
+        })
+    };
+    let plain = once.has("no-tls");
+    if plain == nodes.authorities.is_some() || (plain && database_tls.is_some()) {
+        return whole("needs either authorities and database-tls, or no-tls");
+    }
+    let sites: BTreeSet<_> = nodes.all.values().map(|(site, _)| site).collect();
+    if sites.len() != 2 {
+        return whole("needs the nodes of two sites");
+    }
+    let database = match database {
+        None => None,
+        Some(line) => {
+            if !plain && database_tls.is_none() {
+                return whole("a database needs database-tls");
+            }
+            let [settings] = line.exactly()?;
+            Some(Database::new(settings, database_tls).map_err(|error| line.wrong(error))?)
+        }
+    };
+    Ok((Settings { nodes, database }, token))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_is_read() {
+        let example = include_str!("../../../deploy/config/cli.conf");
+        let (settings, token) = parse(example).unwrap();
+        assert_eq!(settings.nodes.all.len(), 4);
+        assert_eq!(token, Path::new("/etc/caudalis/cli.token"));
+        assert!(settings.database.is_some());
+    }
+
+    #[test]
+    fn mistakes_are_refused() {
+        let good = "node a1 a x:1\nnode b1 b y:1\ntoken t\nno-tls\n";
+        assert!(parse(good).is_ok());
+        for (from, to, problem) in [
+            ("no-tls", "", "needs either"),
+            ("no-tls", "no-tls\nauthorities a", "needs either"),
+            ("no-tls", "no-tls\ndatabase-tls a c k", "needs either"),
+            (
+                "no-tls",
+                "authorities a\ndatabase host=d",
+                "needs database-tls",
+            ),
+            ("no-tls", "no-tls\ndatabase d", "database:"),
+            ("b1 b", "b1 a", "two sites"),
+            ("node b1", "node a1", "there already"),
+            ("token t", "", "token is missing"),
+            ("token t", "token t\ncolour red", "no such setting"),
+        ] {
+            let error = parse(&good.replacen(from, to, 1)).unwrap_err();
+            assert!(error.to_string().contains(problem), "{to}: {error}");
+        }
+    }
+}

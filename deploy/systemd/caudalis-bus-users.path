@@ -1,0 +1,9 @@
+[Unit]
+Description=Caudalis: a node has taken another version of the road
+
+[Path]
+PathChanged=/var/lib/caudalis-node/versions/state
+Unit=caudalis-bus-users.service
+
+[Install]
+WantedBy=multi-user.target
