@@ -77,7 +77,8 @@ local maintenance came with specs 001 and 003. This spec closes the gaps that ar
   Test: `integration a_site_that_was_away_hears_what_was_measured`, `fp-agent outbox::tests`.
 - [x] AC5: The buffer never grows beyond its limits.
   Test: `fp-agent outbox::tests::nothing_is_lost_and_nothing_grows`.
-- [ ] AC6: The program is built for ARM and starts there.
+- [x] AC6: The program is built for ARM and starts there.
+  Test: `just arm`, in an emulator. Nobody has tried it on the hardware.
 
 ## Plan
 
@@ -88,7 +89,7 @@ local maintenance came with specs 001 and 003. This spec closes the gaps that ar
 
 ## Handoff
 
-- **Done:** steps 1 to 3.
-- **Next:** step 4.
+- **Done:** steps 1 to 4.
+- **Next:** the slow tiers and the review.
 - **Failing:** nothing.
 - **Blocked:** nothing.
