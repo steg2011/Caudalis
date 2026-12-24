@@ -48,6 +48,7 @@ fn installation() -> (Lab, &'static str) {
         lab.holder().is_some()
     });
     lab.wait_until_equal();
+    lab.wait_until_connected();
     let holder = lab.holder().unwrap();
     lab.lead_etcd_from(holder);
     (lab, holder)

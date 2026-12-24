@@ -569,6 +569,25 @@ impl Lab {
         Operators { _stop: stop }
     }
 
+    /// Waits until every node knows what every device shows, for which each field processor
+    /// must have a session with each site.
+    pub fn wait_until_connected(&self) {
+        let devices: Vec<_> = self.world.fields.values().flat_map(|d| d.keys()).collect();
+        self.wait_until(
+            "every node knows every device",
+            Duration::from_secs(10),
+            || {
+                NODES.into_iter().all(|node| {
+                    let Some(ask) = self.node(node) else {
+                        return false;
+                    };
+                    let known = ask.ask(|core, _| core.live().devices().count());
+                    self.runtime.block_on(known) == Ok(devices.len())
+                })
+            },
+        );
+    }
+
     /// Waits until every node is ready and has the same events and the same picture (AC8).
     pub fn wait_until_equal(&self) {
         let picture = |node| {
