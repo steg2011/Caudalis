@@ -103,7 +103,7 @@ value it takes one from the configuration.
 - **Read first:** `crates/node/src/host.rs`, `crates/etcd/src/lib.rs`, then
   `crates/integration/tests/scenarios.rs`.
 
-## M6 One control algorithm in shadow
+## M6 One control algorithm in shadow: pull request 7, merged 2026-12-24 as 4d91657
 
 - **Added:** detector measurements from the field processors to both sites, queue protection
   by speed limits as a pure function, and a comparator. The active node publishes each step
