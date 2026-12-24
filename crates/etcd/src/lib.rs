@@ -1,0 +1,397 @@
+//! The lease store on etcd (ADR 0002).
+//!
+//! What belongs here: turning a request of the lease manager into etcd calls whose result
+//! means exactly what `caudalis_lease::StoreOp` says.
+//!
+//! What does not: any decision about the lease. When to ask, whom to ask next and when to
+//! stop commanding is up to the lease manager.
+//!
+//! Needs etcd 3.5.10 or later (spec 005, A6). Before that, a member that is no longer leader
+//! can still confirm a keep-alive.
+
+use std::time::Duration;
+
+use caudalis_lease::{LeaseId, Scope, StoreOp, StoreOutcome, StoreReply, StoreRequest};
+use caudalis_proto::lease::Holder;
+use caudalis_proto::{Message, NodeId, SiteId};
+use etcd_client::{
+    Client, Compare, CompareOp, ConnectOptions, LeaseGrantOptions, PutOptions, Txn, TxnOp,
+    TxnOpResponse,
+};
+use tracing::{debug, error};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+/// A connection that is dead without having been closed is noticed after twice this.
+const PING_EVERY: Duration = Duration::from_millis(500);
+/// How often to try to take a free lease again if another node changed the epoch meanwhile.
+const MAX_TRIES: u32 = 3;
+
+/// Why a member gave no answer.
+#[derive(Debug, thiserror::Error)]
+pub enum EtcdError {
+    /// etcd, or the way to it, failed.
+    #[error(transparent)]
+    Etcd(#[from] etcd_client::Error),
+    /// A lease ID that etcd cannot hold.
+    #[error("lease ID {0} is zero or above the highest of etcd")]
+    LeaseId(u64),
+    /// A value that this release cannot read.
+    #[error("the value of {0} is not ours")]
+    Foreign(&'static str),
+    /// etcd left something out of a reply.
+    #[error("incomplete reply")]
+    Incomplete,
+    /// Others kept changing the epoch.
+    #[error("too many others are taking the lease")]
+    Contended,
+    /// There is no such member in the configuration.
+    #[error("no endpoint {0}")]
+    NoEndpoint(usize),
+}
+
+/// The members of an etcd cluster as one node sees them.
+#[derive(Clone)]
+pub struct EtcdStore {
+    /// One client each, so that the lease manager decides whom to ask.
+    members: Vec<Client>,
+}
+
+impl EtcdStore {
+    /// Prepares a connection to each endpoint, given as URLs with the nearest first. Does
+    /// not wait for any of them.
+    pub async fn new(endpoints: &[String]) -> Result<Self, EtcdError> {
+        let options = ConnectOptions::new()
+            .with_connect_timeout(CONNECT_TIMEOUT)
+            .with_keep_alive(PING_EVERY, PING_EVERY)
+            .with_keep_alive_while_idle(true)
+            .with_require_leader(true);
+        let mut members = Vec::new();
+        for endpoint in endpoints {
+            members.push(Client::connect([endpoint], Some(options.clone())).await?);
+        }
+        Ok(Self { members })
+    }
+
+    /// Carries out a request. Gives no reply if it is not certain what etcd did; the lease
+    /// manager then asks again.
+    pub async fn ask(&self, request: &StoreRequest) -> Option<StoreReply> {
+        match self.perform(request).await {
+            Ok(outcome) => Some(StoreReply {
+                id: request.id,
+                outcome,
+            }),
+            Err(error @ EtcdError::Etcd(_)) => {
+                debug!(endpoint = request.endpoint, %error, "etcd did not answer");
+                None
+            }
+            Err(error) => {
+                error!(endpoint = request.endpoint, %error, "lease store");
+                None
+            }
+        }
+    }
+
+    async fn perform(&self, request: &StoreRequest) -> Result<StoreOutcome, EtcdError> {
+        let member = self.members.get(request.endpoint).cloned();
+        let mut member = Member {
+            client: member.ok_or(EtcdError::NoEndpoint(request.endpoint))?,
+            keys: Keys::new(&request.scope),
+        };
+        match &request.op {
+            StoreOp::Read => Ok(member.read().await?.outcome()),
+            StoreOp::Acquire {
+                lease,
+                node,
+                site,
+                ttl,
+            } => member.acquire(*lease, node, site, *ttl).await,
+            StoreOp::Renew { lease, epoch } => member.renew(*lease, *epoch).await,
+            StoreOp::Release { lease, epoch, to } => member.release(*lease, *epoch, to).await,
+        }
+    }
+}
+
+/// The keys of one lease.
+struct Keys {
+    /// Present while somebody holds it, and attached to their etcd lease. A [`Holder`].
+    holder: String,
+    /// The last tenure. Never deleted, as it carries the epoch on. A [`Holder`].
+    last: String,
+    /// The site it was released to, as text, until somebody takes it.
+    reserved: String,
+}
+
+impl Keys {
+    fn new(scope: &Scope) -> Self {
+        let key = |name| format!("caudalis/lease/{}/{name}", scope.0);
+        Self {
+            holder: key("holder"),
+            last: key("last"),
+            reserved: key("reserved"),
+        }
+    }
+}
+
+/// Everything about one lease at one moment.
+struct State {
+    holder: Option<(LeaseId, Holder)>,
+    epoch: u64,
+    /// When the epoch was last changed, or zero.
+    epoch_revision: i64,
+    reserved_for: Option<SiteId>,
+}
+
+impl State {
+    fn outcome(&self) -> StoreOutcome {
+        match &self.holder {
+            Some((lease, holder)) => StoreOutcome::Held {
+                lease: *lease,
+                site: SiteId::new(&holder.site_id),
+            },
+            None => StoreOutcome::Free {
+                reserved_for: self.reserved_for.clone(),
+            },
+        }
+    }
+
+    fn is_held_by(&self, lease: LeaseId, epoch: u64) -> bool {
+        let holder = self.holder.as_ref();
+        holder.is_some_and(|(id, holder)| *id == lease && holder.epoch == epoch)
+    }
+}
+
+struct Member {
+    client: Client,
+    keys: Keys,
+}
+
+impl Member {
+    /// Reads all of it in one transaction, which needs a quorum.
+    async fn read(&mut self) -> Result<State, EtcdError> {
+        let Keys {
+            holder,
+            last,
+            reserved,
+        } = &self.keys;
+        let gets = [holder, last, reserved].map(|key| TxnOp::get(key.as_str(), None));
+        let reply = self.client.txn(Txn::new().and_then(gets)).await?;
+        let mut values = Vec::new();
+        for reply in reply.op_responses() {
+            let TxnOpResponse::Get(reply) = reply else {
+                return Err(EtcdError::Incomplete);
+            };
+            values.push(reply.kvs().first().cloned());
+        }
+        let [holder, last, reserved] =
+            <[_; 3]>::try_from(values).map_err(|_| EtcdError::Incomplete)?;
+        let decode = |value: &[u8], what| Holder::decode(value).map_err(|_| foreign(what));
+        let holder = match holder {
+            Some(kv) => Some((
+                LeaseId(kv.lease() as u64),
+                decode(kv.value(), "the holder key")?,
+            )),
+            None => None,
+        };
+        let (epoch, epoch_revision) = match last {
+            Some(kv) => (
+                decode(kv.value(), "the epoch key")?.epoch,
+                kv.mod_revision(),
+            ),
+            None => (0, 0),
+        };
+        let reserved_for = match reserved {
+            Some(kv) => Some(SiteId::new(
+                kv.value_str().map_err(|_| foreign("the reserved key"))?,
+            )),
+            None => None,
+        };
+        Ok(State {
+            holder,
+            epoch,
+            epoch_revision,
+            reserved_for,
+        })
+    }
+
+    async fn acquire(
+        &mut self,
+        lease: LeaseId,
+        node: &NodeId,
+        site: &SiteId,
+        ttl: Duration,
+    ) -> Result<StoreOutcome, EtcdError> {
+        let id = etcd_id(lease)?;
+        let mut remaining = None;
+        for _ in 0..MAX_TRIES {
+            let state = self.read().await?;
+            match state.holder {
+                // An earlier copy of this request succeeded. Its TTL runs since then.
+                Some((holder, tenure)) if holder == lease => {
+                    let remaining = self.remaining(id).await?;
+                    return Ok(StoreOutcome::Granted {
+                        epoch: tenure.epoch,
+                        remaining,
+                    });
+                }
+                Some(_) => {
+                    if remaining.is_some() {
+                        // Started below, for nothing. If this fails it runs out by itself.
+                        let _ = self.client.lease_revoke(id).await;
+                    }
+                    return Ok(state.outcome());
+                }
+                None => {}
+            }
+            let left = match remaining {
+                Some(left) => left,
+                None => self.grant(id, ttl).await?,
+            };
+            remaining = Some(left);
+            let epoch = state.epoch + 1;
+            let holder = Holder {
+                epoch,
+                node_id: node.as_str().to_owned(),
+                site_id: site.as_str().to_owned(),
+            };
+            let holder = holder.encode_to_vec();
+            let Keys {
+                holder: holder_key,
+                last,
+                reserved,
+            } = &self.keys;
+            let is = CompareOp::Equal;
+            let unchanged = [
+                Compare::version(holder_key.as_str(), is, 0),
+                Compare::mod_revision(last.as_str(), is, state.epoch_revision),
+            ];
+            let with_lease = PutOptions::new().with_lease(id);
+            let take = [
+                TxnOp::put(holder_key.as_str(), holder.clone(), Some(with_lease)),
+                TxnOp::put(last.as_str(), holder, None),
+                TxnOp::delete(reserved.as_str(), None),
+            ];
+            let take = Txn::new().when(unchanged).and_then(take);
+            if self.client.txn(take).await?.succeeded() {
+                return Ok(StoreOutcome::Granted {
+                    epoch,
+                    remaining: left,
+                });
+            }
+        }
+        Err(EtcdError::Contended)
+    }
+
+    /// Starts an etcd lease, or finds that an earlier copy of the request did. Returns the
+    /// time left, never more than there is.
+    async fn grant(&mut self, id: i64, ttl: Duration) -> Result<Duration, EtcdError> {
+        let seconds = ttl.as_millis().div_ceil(1_000) as i64;
+        let options = LeaseGrantOptions::new().with_id(id);
+        match self.client.lease_grant(seconds, Some(options)).await {
+            Ok(granted) => Ok(whole_seconds(granted.ttl())),
+            // It says so in words only.
+            Err(etcd_client::Error::GRpcStatus(status))
+                if status.message().contains("lease already exists") =>
+            {
+                self.remaining(id).await
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The time an etcd lease has left, rounded down by etcd to a whole second. Zero if it
+    /// has run out.
+    async fn remaining(&mut self, id: i64) -> Result<Duration, EtcdError> {
+        let status = self.client.lease_time_to_live(id, None).await?;
+        Ok(whole_seconds(status.ttl()))
+    }
+
+    async fn renew(&mut self, lease: LeaseId, epoch: u64) -> Result<StoreOutcome, EtcdError> {
+        let id = etcd_id(lease)?;
+        // This sends one keep-alive, but does not pass on the TTL that etcd replies with. A
+        // second one does.
+        let (mut keeper, mut replies) = match self.client.lease_keep_alive(id).await {
+            Ok(stream) => stream,
+            Err(etcd_client::Error::LeaseKeepAliveError(_)) => return Ok(StoreOutcome::NotHeld),
+            Err(error) => return Err(error.into()),
+        };
+        keeper.keep_alive().await?;
+        let reply = replies.message().await?.ok_or(EtcdError::Incomplete)?;
+        // The keep-alive checks nothing but that the etcd lease exists.
+        if reply.ttl() <= 0 || !self.read().await?.is_held_by(lease, epoch) {
+            return Ok(StoreOutcome::NotHeld);
+        }
+        Ok(StoreOutcome::Renewed {
+            remaining: whole_seconds(reply.ttl()),
+        })
+    }
+
+    async fn release(
+        &mut self,
+        lease: LeaseId,
+        epoch: u64,
+        to: &SiteId,
+    ) -> Result<StoreOutcome, EtcdError> {
+        let id = etcd_id(lease)?;
+        let state = self.read().await?;
+        if !state.is_held_by(lease, epoch) {
+            return Ok(StoreOutcome::NotHeld);
+        }
+        let Keys {
+            holder,
+            last,
+            reserved,
+        } = &self.keys;
+        let is = CompareOp::Equal;
+        let unchanged = [
+            Compare::lease(holder.as_str(), is, id),
+            Compare::mod_revision(last.as_str(), is, state.epoch_revision),
+        ];
+        let give_up = [
+            TxnOp::delete(holder.as_str(), None),
+            TxnOp::put(reserved.as_str(), to.as_str(), None),
+        ];
+        let give_up = Txn::new().when(unchanged).and_then(give_up);
+        // The etcd lease has nothing attached now, and runs out by itself.
+        Ok(if self.client.txn(give_up).await?.succeeded() {
+            StoreOutcome::Free {
+                reserved_for: Some(to.clone()),
+            }
+        } else {
+            StoreOutcome::NotHeld
+        })
+    }
+}
+
+fn foreign(what: &'static str) -> EtcdError {
+    EtcdError::Foreign(what)
+}
+
+/// etcd's IDs are positive and signed. Zero would have etcd choose one.
+fn etcd_id(lease: LeaseId) -> Result<i64, EtcdError> {
+    let id = i64::try_from(lease.0).ok().filter(|id| *id > 0);
+    id.ok_or(EtcdError::LeaseId(lease.0))
+}
+
+fn whole_seconds(ttl: i64) -> Duration {
+    Duration::from_secs(ttl.try_into().unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_ids_that_etcd_can_hold() {
+        assert!(matches!(etcd_id(LeaseId(7)), Ok(7)));
+        for bad in [0, 1 << 63, u64::MAX] {
+            assert!(matches!(etcd_id(LeaseId(bad)), Err(EtcdError::LeaseId(_))));
+        }
+    }
+
+    #[test]
+    fn a_lease_that_has_run_out_has_no_time_left() {
+        // etcd says -1.
+        assert_eq!(whole_seconds(-1), Duration::ZERO);
+        assert_eq!(whole_seconds(2), Duration::from_secs(2));
+    }
+}

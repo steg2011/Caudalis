@@ -107,6 +107,8 @@ const CAPACITY: usize = 4_096;
 /// Where to connect, and what to listen to.
 #[derive(Clone, Debug)]
 pub struct LinkConfig {
+    /// Comes back with every message received, to tell links with one inbox apart.
+    pub id: u64,
     /// The server, as `host:port`.
     pub server: String,
     /// What to call this connection in the server's log.
@@ -118,6 +120,8 @@ pub struct LinkConfig {
 /// A message received.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Incoming {
+    /// The `id` of the link it came through.
+    pub link: u64,
     /// What it is, and for whom or from whom.
     pub subject: String,
     /// The encoded message.
@@ -212,7 +216,7 @@ async fn run(
     let mut readers = JoinSet::new();
     for subject in config.subjects {
         match client.subscribe(subject.clone()).await {
-            Ok(messages) => drop(readers.spawn(read(messages, inbox.clone()))),
+            Ok(messages) => drop(readers.spawn(read(config.id, messages, inbox.clone()))),
             Err(error) => warn!(subject, %error, "cannot subscribe"),
         }
     }
@@ -232,9 +236,10 @@ async fn publish(client: &Client, clock: &dyn Clock, message: Outgoing) {
     }
 }
 
-async fn read(mut messages: async_nats::Subscriber, inbox: mpsc::Sender<Incoming>) {
+async fn read(link: u64, mut messages: async_nats::Subscriber, inbox: mpsc::Sender<Incoming>) {
     while let Some(message) = messages.next().await {
         let incoming = Incoming {
+            link,
             subject: message.subject.to_string(),
             payload: message.payload,
         };
@@ -302,6 +307,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let clock = Arc::new(TestClock(Mutex::new(5_000)));
         let config = LinkConfig {
+            id: 0,
             server: listener.local_addr().unwrap().to_string(),
             name: "test".into(),
             subjects: vec![],

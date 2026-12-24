@@ -187,7 +187,7 @@ message DeviceState {
 
 // A field processor says this to the gateway it is connected to, over and over.
 message Hello {
-  // Names this connection. Higher than that of any earlier connection of this process.
+  // Names this connection. Never used again.
   uint64 session = 1;
 }
 

@@ -183,6 +183,11 @@ fn fnv(hash: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(hash, step)
 }
 
+/// The FNV-1a hash of some bytes. It finds accidents, not attacks.
+pub fn checksum(bytes: &[u8]) -> u64 {
+    fnv(FNV_OFFSET, bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

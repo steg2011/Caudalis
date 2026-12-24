@@ -1,0 +1,462 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use caudalis_control::{PlanState, RoadModel};
+use caudalis_core::{
+    Alarm, Commander, DEFAULT_VALIDITY, Dispatch, LogStoreError, Replica, ReplicaConfig,
+    SiteConfig, SiteCore,
+};
+use caudalis_etcd::{EtcdError, EtcdStore};
+use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
+use caudalis_host::{Clock, Incoming, Link, LinkConfig, NotAToken, random, subject, token};
+use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest};
+use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Welcome};
+use caudalis_proto::log::PeerMessage;
+use caudalis_proto::{FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::time::MissedTickBehavior;
+use tracing::{info, warn};
+
+use crate::LogFile;
+
+/// The core of a node that keeps its log in a file.
+pub type Core = SiteCore<LogFile>;
+
+/// How often to do what is due.
+const TICK: Duration = Duration::from_millis(20);
+/// A field processor that has not said hello for this long is gone.
+const SESSION_TIMEOUT: Duration = Duration::from_secs(2);
+/// The lease manager has long given up on a reply that takes this long.
+const STORE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How many messages, requests or events may wait.
+const CAPACITY: usize = 4_096;
+
+/// Where a node is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeAddress {
+    /// Its site.
+    pub site: SiteId,
+    /// Its bus server, as `host:port`.
+    pub bus: String,
+}
+
+/// Settings of one node.
+#[derive(Clone, Debug)]
+pub struct NodeConfig {
+    /// This node.
+    pub id: NodeId,
+    /// Every node of the installation, this one included.
+    pub nodes: BTreeMap<NodeId, NodeAddress>,
+    /// The members of the etcd cluster as URLs, nearest first.
+    pub etcd: Vec<String>,
+    /// What the lease covers.
+    pub scope: Scope,
+    /// The road.
+    pub road: RoadModel,
+    /// Which field processor each device is wired to.
+    pub routes: Routes,
+    /// The file with the event log.
+    pub log: PathBuf,
+    /// Settings of the core.
+    pub site: SiteConfig,
+}
+
+/// The node could not start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// The list of nodes lacks this one.
+    #[error("node {0} is not in the list of nodes")]
+    NotListed(NodeId),
+    /// An identifier that cannot be used on the bus.
+    #[error("identifier {0}")]
+    Identifier(#[from] NotAToken),
+    /// The event log could not be opened.
+    #[error("event log: {0}")]
+    Log(#[from] io::Error),
+    /// The event log could not be read.
+    #[error(transparent)]
+    LogContent(#[from] LogStoreError),
+    /// An address of an etcd member is wrong.
+    #[error(transparent)]
+    Etcd(#[from] EtcdError),
+}
+
+/// Something that people or other services may want to know at once.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NodeEvent {
+    /// This node may command until the given moment on its own clock. Sent for each renewal.
+    Authority {
+        /// The epoch.
+        epoch: u64,
+        /// When that ends.
+        until: Uptime,
+    },
+    /// Something an operator must be told.
+    Alarm(Alarm),
+}
+
+/// The node has stopped, or is stopping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the node has stopped")]
+pub struct Stopped;
+
+type Request = Box<dyn FnOnce(&mut Core, Now) -> Vec<Dispatch> + Send>;
+
+/// Talks to a running node. The node stops when the last handle is gone.
+#[derive(Clone)]
+pub struct NodeHandle {
+    requests: mpsc::Sender<Request>,
+    events: broadcast::WeakSender<NodeEvent>,
+}
+
+impl NodeHandle {
+    /// Has the node call its core. The answer comes with the commands to send, which leave
+    /// at once.
+    pub async fn act<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&mut Core, Now) -> (T, Vec<Dispatch>) + Send + 'static,
+    ) -> Result<T, Stopped> {
+        let (reply, answer) = oneshot::channel();
+        let request: Request = Box::new(move |core, now| {
+            let (result, dispatches) = action(core, now);
+            // Whoever asked may have gone. The commands count all the same.
+            let _ = reply.send(result);
+            dispatches
+        });
+        self.requests.send(request).await.map_err(|_| Stopped)?;
+        answer.await.map_err(|_| Stopped)
+    }
+
+    /// Has the node call its core for something that sends no commands.
+    pub async fn ask<T: Send + 'static>(
+        &self,
+        question: impl FnOnce(&mut Core, Now) -> T + Send + 'static,
+    ) -> Result<T, Stopped> {
+        self.act(|core, now| (question(core, now), Vec::new()))
+            .await
+    }
+
+    /// Everything that happens from now on.
+    pub fn events(&self) -> Result<broadcast::Receiver<NodeEvent>, Stopped> {
+        let events = self.events.upgrade().ok_or(Stopped)?;
+        Ok(events.subscribe())
+    }
+}
+
+/// A node ready to run.
+pub struct Runner {
+    node: Node,
+    inbox: mpsc::Receiver<Incoming>,
+    replies: mpsc::Receiver<StoreReply>,
+    requests: mpsc::Receiver<Request>,
+}
+
+/// Prepares a node. It does nothing until [`Runner::run`]. Call it within a Tokio runtime.
+pub async fn start(
+    config: NodeConfig,
+    clock: Arc<dyn Clock>,
+) -> Result<(NodeHandle, Runner), StartError> {
+    let own = config.nodes.get(&config.id);
+    let site = own.ok_or_else(|| StartError::NotListed(config.id.clone()))?;
+    let site = site.site.clone();
+    for node in config.nodes.keys() {
+        token(node.as_str())?;
+    }
+    for field in config.routes.values() {
+        token(field.as_str())?;
+    }
+    let now = clock.now();
+    let store = EtcdStore::new(&config.etcd).await?;
+    let lease = LeaseConfig::new(
+        config.scope.clone(),
+        config.id.clone(),
+        site.clone(),
+        config.etcd.len(),
+    );
+    // Small enough to count up from, and still be an ID that etcd accepts.
+    let lease = LeaseManager::new(lease, (random() >> 2) + 1, now.uptime);
+    let others = config.nodes.iter().filter(|(id, _)| **id != config.id);
+    let others = others.map(|(id, node)| (id.clone(), node.site.clone()));
+    let replica = Replica::start(
+        ReplicaConfig::new(config.id.clone(), others.collect()),
+        LogFile::open(&config.log)?,
+        random(),
+        now.uptime,
+    )?;
+    let gateways = config.nodes.keys().cloned().collect();
+    let core = SiteCore::new(
+        config.site,
+        Commander::new(lease, gateways, DEFAULT_VALIDITY),
+        replica,
+        PlanState {
+            road: config.road.clone(),
+            ..PlanState::default()
+        },
+    );
+    let (inbox_sender, inbox) = mpsc::channel(CAPACITY);
+    let (reply_sender, replies) = mpsc::channel(CAPACITY);
+    let (request_sender, requests) = mpsc::channel(CAPACITY);
+    let (events, _) = broadcast::channel(CAPACITY);
+    let handle = NodeHandle {
+        requests: request_sender,
+        events: events.downgrade(),
+    };
+    let links = config.nodes.iter().map(|(id, node)| {
+        // Everything for this node comes through its own server.
+        let subjects = if *id == config.id {
+            vec![
+                subject::node_command(id, "*"),
+                subject::node_ack(id),
+                subject::node_report(id),
+                subject::node_peer(id),
+                subject::hello("*"),
+                subject::ack("*"),
+                subject::report("*"),
+            ]
+        } else {
+            Vec::new()
+        };
+        let link = LinkConfig {
+            id: 0,
+            server: node.bus.clone(),
+            name: format!("node {}", config.id),
+            subjects,
+        };
+        let link = Link::open(link, clock.clone(), inbox_sender.clone());
+        (id.clone(), link)
+    });
+    let node = Node {
+        links: links.collect(),
+        fields: config.routes.values().cloned().collect(),
+        gateway: Gateway::new(config.routes),
+        id: config.id,
+        site,
+        nodes: config.nodes,
+        clock,
+        core,
+        store,
+        sessions: BTreeMap::new(),
+        store_replies: reply_sender,
+        events,
+    };
+    let runner = Runner {
+        node,
+        inbox,
+        replies,
+        requests,
+    };
+    Ok((handle, runner))
+}
+
+impl Runner {
+    /// Runs the node until every handle is gone.
+    pub async fn run(mut self) {
+        info!(node = %self.node.id, "node started");
+        let mut tick = tokio::time::interval(TICK);
+        // After a pause it is enough to catch up once.
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => self.node.on_tick(),
+                Some(reply) = self.replies.recv() => self.node.on_store_reply(&reply),
+                Some(message) = self.inbox.recv() => self.node.on_message(message),
+                request = self.requests.recv() => match request {
+                    Some(request) => self.node.on_request(request),
+                    None => break,
+                },
+            }
+            self.node.pass_on();
+        }
+        info!(node = %self.node.id, "node stopped");
+    }
+}
+
+struct Session {
+    id: u64,
+    heard_at: Uptime,
+}
+
+struct Node {
+    id: NodeId,
+    site: SiteId,
+    nodes: BTreeMap<NodeId, NodeAddress>,
+    fields: BTreeSet<FieldProcessorId>,
+    clock: Arc<dyn Clock>,
+    core: Core,
+    gateway: Gateway,
+    store: EtcdStore,
+    links: BTreeMap<NodeId, Link>,
+    sessions: BTreeMap<FieldProcessorId, Session>,
+    store_replies: mpsc::Sender<StoreReply>,
+    events: broadcast::Sender<NodeEvent>,
+}
+
+impl Node {
+    fn on_tick(&mut self) {
+        let now = self.clock.now();
+        if let Some(request) = self.core.on_tick(now) {
+            self.ask_store(request);
+        }
+        let gone = self
+            .sessions
+            .extract_if(.., |_, session| {
+                now.uptime.since(session.heard_at) >= SESSION_TIMEOUT
+            })
+            .collect::<Vec<_>>();
+        for (field, session) in gone {
+            info!(field_processor = %field, "field processor gone");
+            self.gateway.on_disconnect(&field, SessionId(session.id));
+        }
+    }
+
+    fn ask_store(&self, request: StoreRequest) {
+        let (store, replies) = (self.store.clone(), self.store_replies.clone());
+        tokio::spawn(async move {
+            let asked = tokio::time::timeout(STORE_TIMEOUT, store.ask(&request));
+            if let Ok(Some(reply)) = asked.await {
+                let _ = replies.send(reply).await;
+            }
+        });
+    }
+
+    fn on_store_reply(&mut self, reply: &StoreReply) {
+        let now = self.clock.now().uptime;
+        self.core.on_store_reply(now, reply);
+        let commander = self.core.commander();
+        let authority = commander.authority(now);
+        if let Some((epoch, until)) = authority.zip(commander.lease().fence_at()) {
+            self.tell(NodeEvent::Authority { epoch, until });
+        }
+    }
+
+    fn on_request(&mut self, request: Request) {
+        let dispatches = request(&mut self.core, self.clock.now());
+        // What was decided before the fence must also leave before it (spec 005, A10).
+        let fence = self.core.commander().lease().fence_at();
+        for dispatch in dispatches {
+            let bytes = dispatch.command.encode_to_vec();
+            for gateway in &dispatch.gateways {
+                if let Some(link) = self.links.get(gateway) {
+                    let subject = subject::node_command(gateway, &self.id);
+                    link.send_before(subject, bytes.clone(), fence.unwrap_or_default());
+                }
+            }
+        }
+    }
+
+    /// Sends and tells what followed from the last call to the core.
+    fn pass_on(&mut self) {
+        for alarm in self.core.take_alarms() {
+            warn!(node = %self.id, ?alarm, "alarm");
+            self.tell(NodeEvent::Alarm(alarm));
+        }
+        for (to, message) in self.core.take_messages() {
+            self.send(&to, subject::node_peer(&to), &message);
+        }
+        // Their commands have been reported by alarms.
+        self.core.take_ended();
+    }
+
+    fn tell(&self, event: NodeEvent) {
+        // There may be nobody listening.
+        let _ = self.events.send(event);
+    }
+
+    fn send(&self, to: &NodeId, subject: String, message: &impl Message) {
+        if let Some(link) = self.links.get(to) {
+            link.send(subject, message.encode_to_vec());
+        }
+    }
+
+    fn on_message(&mut self, message: Incoming) {
+        let Incoming {
+            subject, payload, ..
+        } = message;
+        let mut parts = subject.split('.');
+        let (kind, name, what) = (parts.next(), parts.next(), parts.next());
+        let handled = match (kind, name, what) {
+            (Some("node"), _, Some("command")) => Command::decode(payload)
+                .map(|command| self.command_from_core(parts.next().unwrap_or_default(), &command)),
+            (Some("node"), _, Some("ack")) => {
+                CommandAck::decode(payload).map(|ack| self.core.on_ack(&ack))
+            }
+            (Some("node"), _, Some("report")) => StateReport::decode(payload)
+                .map(|report| self.core.on_report(self.clock.now().uptime, &report)),
+            (Some("node"), _, Some("peer")) => PeerMessage::decode(payload)
+                .map(|message| self.core.on_peer(self.clock.now().uptime, &message)),
+            (Some("field"), Some(field), Some(what)) => {
+                let Some(field) = self.fields.get(field).cloned() else {
+                    warn!(field_processor = field, "message from a stranger");
+                    return;
+                };
+                match what {
+                    "hello" => Hello::decode(payload).map(|hello| self.hello(field, &hello)),
+                    "ack" => CommandAck::decode(payload).map(|ack| self.ack_from(&field, &ack)),
+                    "report" => {
+                        StateReport::decode(payload).map(|report| self.report_from(&field, report))
+                    }
+                    _ => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = handled {
+            warn!(subject, %error, "undecodable message");
+        }
+    }
+
+    /// The gateway's part from here on.
+    fn command_from_core(&self, from: &str, command: &Command) {
+        match self.gateway.on_command(command) {
+            Delivery::Forward(field) => self.send(&self.id, subject::command(field), command),
+            Delivery::NoSession => {}
+            Delivery::Refuse(ack) => {
+                let from = NodeId::new(from);
+                self.send(&from, subject::node_ack(&from), &ack);
+            }
+        }
+    }
+
+    fn hello(&mut self, field: FieldProcessorId, hello: &Hello) {
+        let session = Session {
+            id: hello.session,
+            heard_at: self.clock.now().uptime,
+        };
+        let known = self.sessions.insert(field.clone(), session);
+        if known.is_none_or(|known| known.id != hello.session) {
+            info!(field_processor = %field, session = hello.session, "field processor connected");
+            self.gateway
+                .on_connect(field.clone(), SessionId(hello.session));
+        }
+        let welcome = Welcome {
+            node_id: self.id.as_str().to_owned(),
+            session: hello.session,
+        };
+        self.send(&self.id, subject::welcome(&field), &welcome);
+    }
+
+    fn ack_from(&self, field: &FieldProcessorId, ack: &CommandAck) {
+        if self.gateway.authorises(field, &ack.device_id) {
+            // Only the node that sent the command recognises it (spec 002, A11).
+            for node in self.nodes.keys() {
+                self.send(node, subject::node_ack(node), ack);
+            }
+        }
+    }
+
+    /// Reports go to this site only. The field processor reports to the other site itself.
+    fn report_from(&self, field: &FieldProcessorId, report: StateReport) {
+        let report = self.gateway.filter_report(field, report);
+        let here = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.site == self.site)
+            .map(|(id, _)| id);
+        for node in here {
+            self.send(node, subject::node_report(node), &report);
+        }
+    }
+}
