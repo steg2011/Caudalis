@@ -208,6 +208,15 @@ pub fn displays<'a>(
             Event::Unsaved { field, unsaved } => {
                 if let Some(field) = fields.get_mut(field.as_str()) {
                     if !unsaved {
+                        // A command that is hidden by another changes no sign when a restart
+                        // carries it out. Only a controller that refuses would have said so.
+                        if let Some(command) = field.in_doubt
+                            && let Some((device, _)) =
+                                showing.get_key_value(&DeviceId::new(&command.device_id))
+                            && let Some(value) = showing.get(device).copied()
+                        {
+                            field.finish_doubtful(device, value);
+                        }
                         (field.on_disk, field.in_doubt) = (None, None);
                     } else if field.on_disk.is_none() {
                         field.on_disk = Some(field.before.clone());
