@@ -202,7 +202,7 @@ value it takes one from the configuration.
 - **Read first:** `deploy/README.md` under Versions of the road, then `crates/core/src/course.rs`,
   `crates/noded/src/versions.rs` and `crates/db/src/assignment.rs`.
 
-## M12 History and audit log
+## M12 History and audit log: pull request 13, open, waits for CI
 
 - **Added:** a TimescaleDB at each site with the operator events, an audit log, what every sign
   showed with its reason, and the measurements; a recorder in each node on a thread of its own;
@@ -215,7 +215,7 @@ value it takes one from the configuration.
   in the operator API).
 - **Read first:** `crates/db/src/history/`, then `crates/noded/src/recorder.rs`.
 
-## M13 Availability probe
+## M13 Availability probe: pull request 14, open, waits for CI
 
 - **Added:** a canary, which is a sign on no road; `POST /v1/probe` and the role `probe` in the
   operator API; the program `caudalis-probe`, one at each site, with a report of every day and every
@@ -228,7 +228,7 @@ value it takes one from the configuration.
   `CommandAck.via_site` and `Telemetry.sent_at_ms`.
 - **Read first:** `crates/probe/src/report.rs`, then `probe` in `crates/core/src/site.rs`.
 
-## M14 Admin CLI
+## M14 Admin CLI: pull request 15, open, waits for CI
 
 - **Added:** `caudalis status`, `caudalis handover SITE` and `caudalis upgrade`, with the gate of
   ADR 0011; the lab command `play upgrade`, and a lab test that plays an upgrade and the way back.
@@ -242,7 +242,7 @@ value it takes one from the configuration.
   assigned, ignored a node that did not answer, and let a node through that was deaf to its detectors.
 - **Read first:** `crates/cli/src/gate.rs`, then "Upgrades" in `deploy/README.md`.
 
-## M15 Field processor hardening
+## M15 Field processor hardening: pull request 16, open, waits for CI
 
 - **Added:** the time without a site is counted over restarts, so that an agent that restarts again
   and again still clears the algorithm slot; an hour of telemetry in memory for a site that cannot
@@ -256,7 +256,7 @@ value it takes one from the configuration.
 - **Read first:** "At a cabinet" in `deploy/README.md`, then `crates/fp-agent/src/cabinet.rs` and
   `outbox.rs`.
 
-## M16 Metrics and logs
+## M16 Metrics and logs: pull request 17, open, waits for CI
 
 - **Added:** a page of metrics at each node, agent and probe; the name of the program in every line
   of a log; three lines that tell the way of a command, with who asked for it; a warning before a
@@ -267,7 +267,7 @@ value it takes one from the configuration.
   The limits in the table are my guesses. Nobody has watched a real installation yet.
 - **Read first:** `crates/node/src/metrics.rs`, then "Metrics" in `deploy/README.md`.
 
-## M17 Runbooks
+## M17 Runbooks: pull request 18, open, waits for CI
 
 - **Added:** `docs/runbooks/`, one page for each thing that goes wrong or is done on purpose, and a
   test that every alarm is explained there, that every name of a metric, command, file and test exists,
@@ -276,3 +276,14 @@ value it takes one from the configuration.
   members of the lease store with `--force-new-cluster` and restoring a database are among them. Try
   them on a test installation before somebody needs them.
 - **Read first:** `docs/runbooks/README.md`, then `nobody-in-control.md`.
+- **Review found and fixed:** steps that would have failed in an outage: adding members back to the lease
+  store, a diagnosis that needed the quorum whose loss it was for, a change of authority that would have
+  stopped the lease store, and nothing at all about the loss of both sites.
+
+## M18 Strengthening: branch `m18/strengthen`, not finished, no pull request
+
+- **Added:** only step 1 of 5. A node that asks for the lease names the highest epoch that it knows, and the store
+  never gives out one that is not higher. So a lease store that has lost its data no longer locks every cabinet
+  out. A new alarm, `epoch_refused`, for when a cabinet knows a higher one all the same.
+- **Confirm:** 018 A4 and A5. It changes `crates/lease`, and **no fresh agent has reviewed it**.
+- **Read first:** `StoreOp::Acquire` in `crates/lease/src/store.rs`, then `on_ack` in `crates/core/src/site.rs`.

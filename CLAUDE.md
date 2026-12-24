@@ -5,6 +5,8 @@ control lease, driving roadside field processors.
 
 ## Read first
 
+- `docs/handover.md` for what is merged, open, provisional and next, and for what costs time in
+  this environment.
 - `docs/architecture.md` for the design.
 - `docs/adr/` for each decision and the alternatives that were rejected. Do not reintroduce
   a rejected alternative without a new ADR.
@@ -17,7 +19,11 @@ control lease, driving roadside field processors.
 - First delivery target: variable speed signs, lane-use signs and variable message signs,
   with operator-confirmed incident response plans.
 - Field processor target: ARM64 Linux (`aarch64-unknown-linux-musl`).
-- Lease store: etcd. Bus and field link: NATS. History store: TimescaleDB.
+- Lease store: etcd. Bus and field link: NATS. Versions of the road: Postgres. History:
+  TimescaleDB.
+- Everything has run in simulation and Docker only, never on real machines or signs.
+- Do not decide the open questions in `docs/architecture.md`. They have configurable, provisional
+  defaults, listed in `docs/review-queue.md`.
 - All 12 ADRs are Accepted. Changing one needs a new ADR that supersedes it.
 
 ## Commands
@@ -25,31 +31,41 @@ control lease, driving roadside field processors.
 Run `scripts/setup.sh` first if a tool is missing.
 
 - `just check` runs format, clippy with warnings as errors, unit and property tests, and
-  the fast simulation suite. It must pass before any task is done.
-- `just sim` runs the full simulation and scenario suite.
-- `just sim-replay <seed>` reruns a failed simulation from its seed.
-- `just integration` runs the slow tier against real etcd and NATS. It needs Docker.
-- `just lab` starts two sites, a witness and two cabinets in Docker. See `deploy/README.md`.
+  the fast simulation suite. It must pass before any task is done. Run `cargo fmt --all` first.
+- `just sim [seeds]` runs the full simulation and scenario suite, 5,000 seeds by default.
+- `just sim-replay <seed> [scenario]` reruns a failed simulation from its seed.
+- `just integration` runs the slow tier against real etcd, NATS and Postgres. It needs Docker.
+- `just integration-clean` removes what a killed run left behind.
+- `just lab` starts two sites, a witness, cabinets and databases in Docker, `just lab-play` plays
+  outages in it, and `just lab-down` removes it. See `deploy/README.md`.
 - `just lab-test` plays outages in a lab of its own.
+- `just arm` builds the programs of a cabinet for ARM64 and runs their tests in an emulator.
+
+One test: `cargo nextest run -p caudalis-core <name>`. Tests that cover INV-NN have `inv_NN` in
+their name.
 
 ## Workspace layout
 
 - `crates/proto` protobuf contracts for the field protocol and the event log.
 - `crates/lease` lease, epoch and self-fencing logic.
-- `crates/fp-agent` field processor agent.
+- `crates/fp-agent` field processor agent, the program `caudalis-fp-agent`.
 - `crates/gateway` field gateway.
 - `crates/core` operator commands, plans, projections.
 - `crates/control` control algorithms. Pure functions only.
 - `crates/host` clocks, files and bus links that programs share.
 - `crates/etcd` the lease store on etcd.
 - `crates/node` runs the core and the gateway as a site node.
-- `crates/integration` the slow test tier: real etcd and NATS in Docker.
+- `crates/db` versions of the road, and history, in Postgres and TimescaleDB.
+- `crates/integration` the slow test tier: real etcd, NATS and Postgres in Docker, and the lab.
 - `crates/sim` simulated controllers, field processors, network and clock.
 - `crates/plugin-sdk` for writing plugins, and the conformance check.
 - `crates/api` the operator API and its client.
 - `crates/noded` the program `caudalis-node`.
-- `plugins/` drivers and integrations, each its own process.
-- `deploy/` systemd units, Quadlet files, appliance image build.
+- `crates/cli` the administrator's program `caudalis`: status, handover, upgrade, road, history.
+- `crates/probe` the availability probe `caudalis-probe`.
+- `plugins/sample-sign` a sample driver. Each driver and integration is its own process.
+- `deploy/` configuration, systemd units, Quadlet files and the lab in Docker.
+- `docs/runbooks/` what to do when something is wrong. A test compares the names in them with the code.
 - `specs/` one spec per feature.
 
 ## Conventions
@@ -76,8 +92,11 @@ Run `scripts/setup.sh` first if a tool is missing.
 1. Work from a spec in `specs/`. If there isn't one, write it first.
 2. Plan before editing anything that touches more than one crate.
 3. Write the failing test, then the implementation.
-4. Run `just check`.
+4. Run `just check`. If the change touches programs, `deploy/` or a real server, run
+   `just integration` and `just lab-test` too.
 5. If a decision changed, update its ADR in the same commit.
+6. Update the spec's Handoff. When it is merged without a review by a person, add it to
+   `docs/review-queue.md`.
 
 ## Needs human sign-off
 

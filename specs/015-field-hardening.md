@@ -1,7 +1,7 @@
 # Spec 015: Field processor hardening
 
 - Branch: `m15/field-hardening`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0004, 0005, 0006
 
 ## Goal
@@ -101,7 +101,10 @@ local maintenance came with specs 001 and 003. This spec closes the gaps that ar
 
 ## Handoff
 
-- **Done:** steps 1 to 4.
-- **Next:** the slow tiers and the review.
+- **Open** as pull request 16, on 15.
+- **Done:** all steps, and what the review by a fresh agent found: a value that the controller refuses at the
+  cabinet is rolled back, a command from the centre is not blamed for what the cabinet wants, and a short
+  break of a connection loses nothing.
+- **Next:** merge. Confirm A1 and A3.
 - **Failing:** nothing.
-- **Blocked:** nothing.
+- **Blocked:** the merge. GitHub Actions does not start because of the billing of the account.

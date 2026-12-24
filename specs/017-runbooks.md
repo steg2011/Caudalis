@@ -53,6 +53,7 @@ the design hopes for, and tests keep the two together.
 
 ## Handoff
 
+- **Open** as pull request 18, on 17.
 - **Done:** both steps, and what the review by a fresh agent found in the procedures: adding members back
   after `ETCD_FORCE_NEW_CLUSTER`, a diagnosis that works without a quorum, the loss of both sites, a change
   of authority that would have stopped the lease store, and "Tried by" lines that claimed too much.

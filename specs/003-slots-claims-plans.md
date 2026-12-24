@@ -1,7 +1,7 @@
 # Spec 003: Slots, claims and response plans
 
 - Branch: `m3/slots-claims-plans`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0005, 0006, 0007, 0012
 
 ## Goal
@@ -170,9 +170,10 @@ Plans:
 
 ## Handoff
 
+- **Merged** into `main` with pull request 4, as 98cbd21.
 - **Done:** all plan steps, and the review by a fresh agent with its findings fixed. `just
   check` and `just sim` pass.
-- **Next:** milestone M4, spec 004.
+- **Next:** decide A16 and A18.
 - **Failing:** nothing.
 - **Blocked:** nothing.
 - **For people to decide:** A16. INV-13 as written can be broken by a sign that returns

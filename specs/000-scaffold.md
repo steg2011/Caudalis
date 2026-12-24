@@ -65,9 +65,10 @@ Any product behaviour. The crates hold only their doc comments. `just sim`,
 
 ## Handoff
 
+- **Merged** into `main` with pull request 1, as f8f53a1.
 - **Done:** everything. CI passes. Reviewed by a fresh agent and its findings fixed: the Stop
   hook failed on very long log lines, and the lints missed `elapsed()` and file access.
-- **Next:** milestone M1, spec 001.
+- **Next:** nothing here.
 - **Failing:** nothing.
 - **Blocked:** nothing. This session's network policy refuses `get.nexte.st`,
   `sh.rustup.rs` and GitHub release downloads; `setup.sh` needs none of them.

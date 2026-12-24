@@ -1,7 +1,7 @@
 # Spec 007: Plugin SDK and a sample driver process
 
 - Branch: `m7/plugin-sdk`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0002, 0003, 0004, 0005, 0009, 0010
 
 ## Goal
@@ -160,9 +160,10 @@ General:
 
 ## Handoff
 
+- **Merged** into `main` with pull request 8, as 9512318.
 - **Done:** all plan steps. `just check` and `just integration` pass.
 - **Reviewed** by a fresh agent, and the fixes by another. What they found is fixed: AC9 to AC13
   are new, and two property tests carry every message apart.
-- **Next:** milestone M8, spec 008.
+- **Next:** decide who may sign plugins. A message for what detectors measure is missing in the contract.
 - **Failing:** nothing.
 - **Blocked:** nothing.
