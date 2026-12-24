@@ -46,7 +46,7 @@ cannot stop a node, and control moves between sites on request in under a second
   - A plan or override that no sign holds any more, though all its signs report, is deleted
     from the log, with an alarm for whatever the operator has not been told yet. A field
     processor that lost both sites for long enough does this. Only reports count that come
-    6 s or more after the last command that could change them.
+    11 s or more after the last command that could change them: it is valid for 10 s.
   - A claim or override that the log does not know is added to the log. Its event was lost
     with the node that wrote it. For an override there is an alarm, as somebody may have
     released it.
