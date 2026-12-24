@@ -164,7 +164,7 @@ fn random_plan(world: &mut World) {
             .unwrap_or(IncidentKind::Queue),
         corridor: fixture::CORRIDOR.into(),
         position_m: world.rng.between(400, 2_000) as u32,
-        blocked_lanes: (1..=world.rng.between(0, 1) as u8).collect(),
+        blocked_lanes: (1..=2).filter(|_| world.rng.chance(400)).collect(),
     };
     let Some(node) = world.controller() else {
         return;
@@ -195,6 +195,14 @@ fn field_fault(world: &mut World, field: Endpoint) {
         1 => world.crash_field_on_next_command(&field, duration),
         2 => {
             world.set_disk_full(&field, true);
+            if world.rng.chance(300) {
+                // It is restarted while its disk is behind.
+                let (wait, field) = (duration / 2, field.clone());
+                world.after(wait, move |world| {
+                    world.stop_field(&field);
+                    world.start_field(&field);
+                });
+            }
             world.after(duration, move |world| world.set_disk_full(&field, false));
         }
         _ => {

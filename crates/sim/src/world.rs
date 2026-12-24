@@ -88,11 +88,12 @@ impl WorldConfig {
     pub fn small(field_links: LinkProfile) -> Self {
         let mut road = fixture::road();
         for corridor in road.corridors.values_mut() {
-            corridor.lanes = 1;
+            corridor.lanes = 2;
             corridor.gantries.truncate(2);
             for (n, gantry) in (1..).zip(&mut corridor.gantries) {
                 gantry.speed = Some(DeviceId::new(format!("speed{n}")));
-                gantry.lanes = [(1, DeviceId::new(format!("lane{n}")))].into();
+                let lane = |of| DeviceId::new(format!("lane{n}{of}"));
+                gantry.lanes = [(1, lane("")), (2, lane("b"))].into();
                 gantry.message = Some(DeviceId::new(format!("msg{n}")));
             }
         }
@@ -282,6 +283,7 @@ impl World {
             nodes: BTreeMap::new(),
             fields,
         };
+        world.record(Event::Road(world.road.clone()));
         for (node, _) in NODES {
             world.start_node(&node.into());
         }
@@ -488,7 +490,7 @@ impl World {
         for node in self.nodes.values_mut() {
             node.core.load_road(road.clone());
         }
-        self.note(format!("road model {}", road.version));
+        self.record(Event::Road(road.clone()));
         self.road = road;
     }
 
@@ -524,7 +526,10 @@ impl World {
     pub fn set_dark(&mut self, device: &DeviceId, dark: bool) {
         if let Some(field) = self.field_of(device).and_then(|f| self.fields.get(&f)) {
             field.signs.set_dark(device, dark);
-            self.note(format!("{device} dark: {dark}"));
+            self.record(Event::Dark {
+                device: device.clone(),
+                dark,
+            });
         }
     }
 
@@ -544,6 +549,13 @@ impl World {
                 known.push(Event::Known {
                     node: node.clone(),
                     value: report.and_then(|r| r.output.clone()),
+                    plans: report
+                        .and_then(|r| r.slots.as_ref())
+                        .into_iter()
+                        .flat_map(|slots| &slots.plans)
+                        .filter_map(|plan| plan.claim.as_ref())
+                        .map(|claim| PlanId::new(&claim.plan_id))
+                        .collect(),
                     device,
                 });
             }
@@ -1152,9 +1164,12 @@ impl World {
         };
         let clock = node.clock.uptime(self.start, self.now);
         let (config, signs, disk) = (node.config.clone(), node.signs.clone(), node.disk.clone());
-        node.unsaved = false;
         match Agent::start(config, signs, disk, clock) {
-            Ok(agent) => node.agent = Some(agent),
+            Ok(agent) => {
+                // Has it be recorded either way: starting may settle a command in doubt.
+                node.unsaved = !agent.unsaved();
+                node.agent = Some(agent);
+            }
             Err(error) => self.record(Event::StartFailed {
                 field: field.clone(),
                 reason: error.to_string(),

@@ -6,6 +6,7 @@ use caudalis_proto::field::{AckResult, CommandAction};
 use caudalis_proto::{DeviceId, Timestamp};
 
 use crate::displays::displays;
+use crate::outcome::outcome;
 use crate::{Endpoint, Entry, Event, History};
 
 /// A history broke a rule.
@@ -34,7 +35,8 @@ pub fn check(history: &History) -> Vec<Violation> {
     authority(history, &mut found);
     decisions(history, &mut found);
     plans(history, &mut found);
-    displays(history, &mut found);
+    let signs = displays(history, &mut found);
+    outcome(history, &signs, &mut found);
     knowledge(history, &mut found);
     beliefs(history, &mut found);
     found
@@ -287,6 +289,7 @@ fn knowledge(history: &History, found: &mut Vec<Violation>) {
                 node,
                 device,
                 value,
+                ..
             } if value.as_ref() != showing.get(device).copied() => {
                 found.push(Violation {
                     rule: "INV-21",

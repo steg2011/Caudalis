@@ -11,7 +11,8 @@ pub const STALE_AFTER: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Debug)]
 struct Live {
-    revision: u64,
+    /// Revision and serial number of the report.
+    version: (u64, u64),
     heard_at: Uptime,
     report: DeviceReport,
 }
@@ -28,16 +29,17 @@ pub struct LiveState {
 impl LiveState {
     /// Takes a report. Reports may arrive twice or out of order.
     pub fn on_report(&mut self, now: Uptime, report: &StateReport) {
+        let version = (report.revision, report.serial);
         for device in &report.devices {
             let id = DeviceId::new(&device.device_id);
             // A device that has been silent this long may have a new field processor, which
             // counts from the beginning again.
             let old = self.devices.get(&id).is_some_and(|live| {
-                report.revision < live.revision && now.since(live.heard_at) < STALE_AFTER
+                version < live.version && now.since(live.heard_at) < STALE_AFTER
             });
             if !old {
                 let live = Live {
-                    revision: report.revision,
+                    version,
                     heard_at: now,
                     report: device.clone(),
                 };
@@ -109,7 +111,7 @@ mod tests {
             device_id: id.into(),
             output: Some(Value::SpeedKmh(kmh).into()),
             slots: Some(Slots::default()),
-            faulty: false,
+            ..DeviceReport::default()
         }
     }
 
@@ -117,8 +119,8 @@ mod tests {
         StateReport {
             field_processor_id: "fp1".into(),
             revision,
-            snapshot: false,
             devices,
+            ..StateReport::default()
         }
     }
 

@@ -156,8 +156,8 @@ pub struct Proposal {
     pub skipped: BTreeSet<DeviceId>,
     /// Contradictions with the plans in force, or within the proposal.
     pub conflicts: Vec<Conflict>,
-    /// The plans that were in force.
-    pub active: BTreeSet<PlanId>,
+    /// The plans that were in force, as far as was known.
+    pub active: BTreeMap<PlanId, PlanValues>,
 }
 
 /// Takes one event. An incident gives exactly one proposal; nothing else gives any.
@@ -186,7 +186,7 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
         devices: BTreeMap::new(),
         skipped: BTreeSet::new(),
         conflicts: Vec::new(),
-        active: state.active.keys().cloned().collect(),
+        active: state.active.clone(),
         incident,
     };
     let incident = &proposal.incident;

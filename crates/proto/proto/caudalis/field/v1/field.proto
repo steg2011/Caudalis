@@ -126,11 +126,13 @@ message PlanValue {
 // What a field processor tells a site about its devices.
 message StateReport {
   string field_processor_id = 1;
-  // Grows with every change. A report older than one already received is out of date.
+  // Grows with every save. A report older than one already received is out of date.
   uint64 revision = 2;
   // True if every device is included.
   bool snapshot = 3;
   repeated DeviceReport devices = 4;
+  // Orders the reports of one revision. Grows with every report.
+  uint64 serial = 5;
 }
 
 // The state of one device.
@@ -141,6 +143,17 @@ message DeviceReport {
   Slots slots = 3;
   // The device is dark or not answering.
   bool faulty = 4;
+  // Set while the controller refuses what the slots call for.
+  Refusal refusal = 5;
+}
+
+// The controller will not show a value that some slot calls for.
+message Refusal {
+  OutputValue value = 1;
+  // The controller's reason, for people.
+  string reason = 2;
+  // The plan whose claim it is. Empty if it is not a plan's.
+  string plan_id = 3;
 }
 
 // What a field processor saves to disk.
@@ -162,7 +175,9 @@ message DeviceState {
   // Set if the controller refused that command, with its reason. A later copy of the
   // command then gets the same answer instead of "already applied".
   optional string controller_rejection = 5;
-  reserved 6;
+  // Written by a release that had no slots: what the device shows if the controller accepts
+  // the last command.
+  OutputValue pending_output = 6;
   // The slots as they stand.
   Slots slots = 7;
   // The slots as they will be if the controller accepts the last command, saved before it

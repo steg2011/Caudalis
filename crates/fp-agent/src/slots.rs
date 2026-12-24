@@ -38,9 +38,17 @@ impl Slots {
         self.local_maintenance
             .clone()
             .or_else(|| self.operator.clone())
-            .or_else(|| combine(&self.plans))
+            .or_else(|| Some(strongest(&self.plans)?.1.value.clone()))
             .or_else(|| self.algorithm.clone())
             .or_else(|| self.local_fallback.clone())
+    }
+
+    /// The plan whose claim drives the device, if one does.
+    pub fn deciding_plan(&self) -> Option<&PlanId> {
+        let outranked = self.local_maintenance.is_some() || self.operator.is_some();
+        strongest(&self.plans)
+            .filter(|_| !outranked)
+            .map(|(id, _)| id)
     }
 
     /// Converts for saving or reporting.
@@ -86,10 +94,10 @@ impl Slots {
     }
 }
 
-/// Combines the claims in the response plan slot. The result does not depend on the order in
-/// which they arrived (INV-11, INV-31).
-fn combine(claims: &BTreeMap<PlanId, Claim>) -> Option<OutputValue> {
-    let strongest = claims.iter().max_by_key(|(id, claim)| {
+/// The claim that counts in the response plan slot. The result does not depend on the order
+/// in which they arrived (INV-11, INV-31).
+fn strongest(claims: &BTreeMap<PlanId, Claim>) -> Option<(&PlanId, &Claim)> {
+    claims.iter().max_by_key(|(id, claim)| {
         let restriction = match &claim.value.value {
             // The lowest speed.
             Some(Value::SpeedKmh(kmh)) => u32::MAX - kmh,
@@ -110,6 +118,5 @@ fn combine(claims: &BTreeMap<PlanId, Claim>) -> Option<OutputValue> {
             Reverse(claim.distance_m),
             Reverse(*id),
         )
-    });
-    strongest.map(|(_, claim)| claim.value.clone())
+    })
 }

@@ -2,13 +2,14 @@
 
 use std::time::Duration;
 
-use caudalis_core::{CommandId, CommandStatus};
+use caudalis_control::{Corridor, Gantry, RoadModel};
+use caudalis_core::{Alarm, CommandId, CommandStatus};
 use caudalis_fp_agent::{AgentConfig, AgentEvent, DeviceConfig, DeviceKind};
-use caudalis_proto::Timestamp;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
     AckResult, Command, CommandAction, OutputValue, PlanClaim, SourceClass,
 };
+use caudalis_proto::{DeviceId, Timestamp};
 use caudalis_sim::{Event, History, check};
 
 fn speed(kmh: u32) -> OutputValue {
@@ -486,8 +487,188 @@ fn catches_a_node_with_the_wrong_picture() {
         node: "a1".into(),
         device: "s1".into(),
         value,
+        plans: [].into(),
     };
     assert_eq!(rules([known(Some(speed(100)))]), Vec::<&str>::new());
+    let ghost = Event::Known {
+        node: "a1".into(),
+        device: "s1".into(),
+        value: Some(speed(100)),
+        plans: ["p1".into()].into(),
+    };
+    assert_eq!(rules([ghost]), ["INV-21"]);
     assert_eq!(rules([known(Some(speed(60)))]), ["INV-21"]);
     assert_eq!(rules([known(None)]), ["INV-21"]);
+}
+
+fn refused(kmh: u32) -> Event {
+    Event::Refused {
+        device: "s1".into(),
+        value: speed(kmh),
+    }
+}
+
+#[test]
+fn catches_an_agent_that_stops_asking_a_controller_that_refuses() {
+    let released = || {
+        let release = release(command(1, 2, speed(60)));
+        let [set, shown] = applied(1, 1, 60);
+        let release = Event::Decided {
+            field: "fp1".into(),
+            clock: Timestamp::from_millis(0),
+            command: release,
+            result: AckResult::ControllerRejected,
+            in_doubt: false,
+        };
+        [(0, set), (0, shown), (1, release), (1, refused(100))]
+    };
+    let asked = (1..10).map(|n| (1 + n * 1_000, refused(100)));
+    let good = released().into_iter().chain(asked);
+    assert_eq!(rules_at(good), Vec::<&str>::new());
+    let given_up = released().into_iter().chain([(9_000, starting())]);
+    assert!(rules_at(given_up).contains(&"display"));
+}
+
+#[test]
+fn a_command_is_no_longer_in_doubt_once_a_restart_has_settled_it() {
+    let doubtful = Event::Decided {
+        field: "fp1".into(),
+        clock: Timestamp::from_millis(0),
+        command: command(1, 1, speed(60)),
+        result: AckResult::StorageFailed,
+        in_doubt: true,
+    };
+    let unsaved = |unsaved| Event::Unsaved {
+        field: "fp1".into(),
+        unsaved,
+    };
+    let start = [
+        refused(60),
+        doubtful,
+        unsaved(true),
+        stopped(false),
+        starting(),
+    ];
+    let restart = [stopped(false), starting(), showed(60)];
+    // Refused again and saved. The next restart has nothing to finish.
+    let settled = [refused(60), unsaved(false)];
+    let bad = start
+        .clone()
+        .into_iter()
+        .chain(settled)
+        .chain(restart.clone());
+    assert_eq!(rules(bad), ["INV-15", "display"]);
+    // Refused again, but the disk is still behind.
+    let open = [refused(60), unsaved(true)];
+    let good = start.into_iter().chain(open).chain(restart);
+    assert_eq!(rules(good), Vec::<&str>::new());
+}
+
+/// A plan of node a1 on s1, and then twenty quiet seconds.
+fn planned(obeyed: bool, more: impl IntoIterator<Item = Event>) -> Vec<&'static str> {
+    let command = plan_command(1, "p1", 60, 0);
+    let mut events = vec![
+        (0, granted("a1", 1)),
+        (0, authority("a1", 1, 60_000)),
+        (5, confirmed("p1")),
+        (
+            5,
+            Event::Issued {
+                node: "a1".into(),
+                command: command.clone(),
+            },
+        ),
+    ];
+    if obeyed {
+        events.extend([(6, self::obeyed(command)), (6, showed(60))]);
+    }
+    events.extend(more.into_iter().map(|event| (7, event)));
+    events.push((20_100, Event::Note("the end".into())));
+    rules_at([(0, session(true))].into_iter().chain(events))
+}
+
+fn confirmed(plan: &str) -> Event {
+    Event::Confirmed {
+        node: "a1".into(),
+        plan: plan.into(),
+    }
+}
+
+fn alarm(alarm: Alarm) -> Event {
+    Event::Alarm {
+        node: "a1".into(),
+        alarm,
+    }
+}
+
+#[test]
+fn catches_a_sign_that_silently_fails_to_follow_its_plan() {
+    let dark = || Event::Dark {
+        device: "s1".into(),
+        dark: true,
+    };
+    let none = Vec::<&str>::new;
+    assert_eq!(planned(true, []), none());
+    assert_eq!(planned(false, []), ["INV-14"]);
+    assert_eq!(planned(true, [dark()]), ["INV-14"]);
+    let missing = alarm(Alarm::NotAcknowledged {
+        plan: "p1".into(),
+        devices: ["s1".into()].into(),
+    });
+    assert_eq!(planned(false, [missing]), none());
+    let lost = |plan: &str| {
+        alarm(Alarm::SignLost {
+            plan: plan.into(),
+            device: "s1".into(),
+        })
+    };
+    assert_eq!(planned(true, [dark(), lost("p1")]), none());
+    assert_eq!(planned(true, [dark(), lost("p2")]), ["INV-14"]);
+    // Cleared, but the claim is still there.
+    let cleared = Event::Cleared {
+        node: "a1".into(),
+        plan: "p1".into(),
+    };
+    assert_eq!(planned(true, [cleared]), ["INV-14"]);
+}
+
+#[test]
+fn catches_a_step_that_is_too_steep() {
+    let road = |max_step_kmh| {
+        let gantry = |position_m, sign: &str| Gantry {
+            position_m,
+            speed: Some(sign.into()),
+            lanes: [].into(),
+            message: None,
+        };
+        let corridor = Corridor {
+            gantries: vec![gantry(100, "s0"), gantry(200, "s1")],
+            normal_kmh: 100,
+            max_step_kmh,
+            lanes: 1,
+        };
+        Event::Road(RoadModel {
+            version: 1,
+            corridors: [("c".into(), corridor)].into(),
+        })
+    };
+    let other = || {
+        let Event::Configured(mut config) = configured() else {
+            return Vec::new();
+        };
+        config.id = "fp2".into();
+        config.algorithm_timeout = Duration::from_secs(90);
+        config.claim_hold = Duration::from_secs(90);
+        let device = config.devices.remove(&DeviceId::new("s1"));
+        config.devices.extend(device.map(|d| ("s0".into(), d)));
+        let showed = Event::Showed {
+            field: "fp2".into(),
+            device: "s0".into(),
+            value: speed(100),
+        };
+        vec![Event::Configured(config), showed]
+    };
+    let run = |step| planned(true, other().into_iter().chain([road(step)]));
+    assert_eq!(run(40), Vec::<&str>::new());
+    assert_eq!(run(30), ["INV-13"]);
 }

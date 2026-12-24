@@ -13,8 +13,8 @@ use caudalis_core::{
 };
 use caudalis_lease::{LeaseConfig, LeaseManager, MemoryStore, Scope, StoreReply};
 use caudalis_proto::field::{
-    AckResult, CommandAction, DeviceReport, OutputValue, PlanClaim, PlanValue, Slots, SourceClass,
-    StateReport,
+    AckResult, CommandAction, DeviceReport, OutputValue, PlanClaim, PlanValue, Refusal, Slots,
+    SourceClass, StateReport,
 };
 use caudalis_proto::log::LogRecord;
 use caudalis_proto::{DeviceId, EventId, Now, PlanId, Timestamp, Uptime};
@@ -86,6 +86,7 @@ pub struct Road {
     pub overrides: BTreeMap<DeviceId, OutputValue>,
     pub claims: BTreeMap<DeviceId, BTreeMap<String, PlanValue>>,
     pub faulty: BTreeSet<DeviceId>,
+    pub refusals: BTreeMap<DeviceId, Refusal>,
 }
 
 impl Road {
@@ -96,6 +97,7 @@ impl Road {
             overrides: BTreeMap::new(),
             claims: devices.into_iter().map(|d| (d, BTreeMap::new())).collect(),
             faulty: BTreeSet::new(),
+            refusals: BTreeMap::new(),
         }
     }
 
@@ -133,10 +135,12 @@ impl Road {
                 ..Slots::default()
             }),
             faulty: self.faulty.contains(device),
+            refusal: self.refusals.get(device).cloned(),
         });
         StateReport {
             field_processor_id: "fp1".into(),
             revision: self.revision,
+            serial: 0,
             snapshot: true,
             devices: devices.collect(),
         }
