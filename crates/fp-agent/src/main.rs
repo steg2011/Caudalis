@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use caudalis_fp_agent::host::{FieldHandle, start};
-use caudalis_fp_agent::{Agent, Detectors, Reading, RemoteSigns, read_config};
+use caudalis_fp_agent::{Agent, Detectors, Reading, RemoteSigns, cabinet_users, read_config};
 use caudalis_host::{Clock, Health, SystemClock, run_program, start_logging};
 use caudalis_proto::DeviceId;
 use tracing::warn;
@@ -24,13 +24,22 @@ impl Detectors for NoDetectors {
 }
 
 fn main() -> ExitCode {
-    run_program(run)
+    run_program(run, |config| {
+        Ok(cabinet_users(&read_config(config)?.drivers))
+    })
 }
 
 fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
     let config = read_config(config)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
     start_logging(clock.clone());
+    // A mistake in the files is told now, and not only when there is a bus.
+    for tls in [&config.field.tls, &config.drivers.tls] {
+        match tls {
+            Some(tls) => _ = tls.client()?,
+            None => warn!("no TLS: anybody on the way can change the signs. For tests only"),
+        }
+    }
     if !config.field.stations.is_empty() {
         warn!("no driver can read detectors yet, so nothing is reported of the stations");
     }

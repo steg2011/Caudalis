@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use caudalis_host::{Clock, Incoming, Link, LinkConfig, random, subject};
+use caudalis_host::{Clock, Incoming, Link, LinkConfig, Tls, random, subject};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::plugin::{DriverStatus, Show, Shown};
 use caudalis_proto::{DeviceId, Message};
@@ -48,9 +48,10 @@ pub async fn check_driver(name: &str, wire: Wire, signs: &[TestSign]) -> Vec<Str
     check.broken
 }
 
-/// The same over the bus.
+/// The same over the bus. It needs the rights of the field processor agent there.
 pub async fn check_driver_at(
     server: String,
+    tls: Option<Tls>,
     name: &str,
     clock: Arc<dyn Clock>,
     signs: &[TestSign],
@@ -61,6 +62,7 @@ pub async fn check_driver_at(
         server,
         name: "conformance".into(),
         subjects: vec![subject::shown(name, "*"), subject::driver_status(name)],
+        tls,
     };
     let link = Link::open(config, clock, sender);
     let wire = Wire::new(move |subject, bytes| link.send(subject, bytes), inbox);

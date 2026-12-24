@@ -1,3 +1,13 @@
 # The tokens in operators.conf are hashes, but nobody else needs them.
 d /etc/caudalis 0750 root caudalis -
 d /var/lib/caudalis-etcd 0700 root root -
+# Certificates and keys, one directory for each identity. Containers run as root.
+d /etc/caudalis/tls 0750 root caudalis -
+d /etc/caudalis/tls/node 0750 root caudalis -
+d /etc/caudalis/tls/api 0750 root caudalis -
+d /etc/caudalis/tls/etcd-client 0750 root caudalis -
+d /etc/caudalis/tls/field 0750 root caudalis -
+d /etc/caudalis/tls/agent 0750 root caudalis -
+d /etc/caudalis/tls/bus 0700 root root -
+d /etc/caudalis/tls/driver-sample 0700 root root -
+d /etc/caudalis/tls/etcd 0700 root root -

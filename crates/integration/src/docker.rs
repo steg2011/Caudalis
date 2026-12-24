@@ -32,10 +32,17 @@ impl Docker {
 
     /// Starts a container. `machine` names it within this installation.
     pub fn run(&self, machine: &str, image: &str, args: &[&str]) {
+        self.run_with(machine, &[], image, args);
+    }
+
+    /// The same with more options for Docker.
+    pub fn run_with(&self, machine: &str, options: &[&str], image: &str, args: &[&str]) {
         let container = self.container(machine);
         let label = format!("{LABEL}={}", self.name);
         let mut command = vec!["run", "--detach", "--name", &container, "--label", &label];
-        command.extend(["--network", &self.name, image]);
+        command.extend(["--network", &self.name]);
+        command.extend(options);
+        command.push(image);
         command.extend(args);
         docker(&command).unwrap();
     }
@@ -55,6 +62,20 @@ impl Docker {
     /// Starts it again with its disk as it was.
     pub fn start(&self, machine: &str) {
         docker(&["start", &self.container(machine)]).unwrap();
+    }
+
+    /// Everything that a container has printed.
+    pub fn all_logs(&self, machine: &str) -> String {
+        let output = Command::new("docker")
+            .args(["logs", &self.container(machine)])
+            .output();
+        let output = output.unwrap();
+        String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
+    }
+
+    /// Has a program read its files again.
+    pub fn hang_up(&self, machine: &str) {
+        docker(&["kill", "--signal", "HUP", &self.container(machine)]).unwrap();
     }
 
     fn container(&self, machine: &str) -> String {

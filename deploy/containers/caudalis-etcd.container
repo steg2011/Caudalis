@@ -11,6 +11,8 @@ ContainerName=caudalis-etcd
 # Its members and its cluster are in there.
 EnvironmentFile=/etc/caudalis/etcd.env
 Volume=/var/lib/caudalis-etcd:/etcd-data
+# Its certificate and key, and whom it trusts.
+Volume=/etc/caudalis/tls/etcd:/tls:ro
 Network=host
 ReadOnly=true
 NoNewPrivileges=true

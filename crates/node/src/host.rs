@@ -13,8 +13,8 @@ use caudalis_core::{
 use caudalis_etcd::{EtcdError, EtcdStore, Installation};
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
 use caudalis_host::{
-    BadServer, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, check_server, random,
-    subject, token,
+    BadServer, BusUser, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, Tls,
+    check_server, random, subject, token,
 };
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest};
 use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, Welcome};
@@ -72,8 +72,74 @@ pub struct NodeConfig {
     pub log: PathBuf,
     /// Settings of the core.
     pub site: SiteConfig,
+    /// How to prove who this node is to every bus server. `None` only in a lab.
+    pub tls: Option<Tls>,
+    /// The same for etcd, which has an authority of its own (spec 010, A9).
+    pub etcd_tls: Option<Tls>,
     /// The integrations that may ask for a lease here (spec 007).
     pub plugins: BTreeSet<String>,
+}
+
+/// Who may use the bus server of this node, and for what (spec 010, A4).
+pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
+    let me = &config.id;
+    let from_fields = [
+        subject::hello,
+        subject::ack,
+        subject::report,
+        subject::telemetry,
+    ];
+    let to_nodes = [
+        subject::node_ack,
+        subject::node_report,
+        subject::node_telemetry,
+        subject::node_peer,
+    ];
+    let nodes = config.nodes.keys().map(|node| {
+        // Through this server a node reaches this one, and nobody else. Only its own node hears
+        // and answers what is said here.
+        let mut publish: Vec<_> = to_nodes.iter().map(|subject| subject(me)).collect();
+        publish.push(subject::node_command(me, node));
+        let mut subscribe = Vec::new();
+        if node == me {
+            publish.extend([subject::command("*"), subject::welcome("*")]);
+            publish.push(subject::plugin_answer("*"));
+            subscribe = own_subjects(me);
+        }
+        BusUser {
+            name: format!("node-{node}"),
+            publish,
+            subscribe,
+        }
+    });
+    let fields: BTreeSet<_> = config.routes.values().collect();
+    let fields = fields.into_iter().map(|field| BusUser {
+        name: format!("field-{field}"),
+        publish: from_fields.iter().map(|subject| subject(field)).collect(),
+        subscribe: vec![subject::command(field), subject::welcome(field)],
+    });
+    let plugins = config.plugins.iter().map(|plugin| BusUser {
+        name: format!("plugin-{plugin}"),
+        publish: vec![subject::plugin_lease(plugin)],
+        subscribe: vec![subject::plugin_answer(plugin)],
+    });
+    nodes.chain(fields).chain(plugins).collect()
+}
+
+/// Everything for a node comes through its own server.
+fn own_subjects(id: &NodeId) -> Vec<String> {
+    vec![
+        subject::node_command(id, "*"),
+        subject::node_ack(id),
+        subject::node_report(id),
+        subject::node_telemetry(id),
+        subject::node_peer(id),
+        subject::hello("*"),
+        subject::ack("*"),
+        subject::report("*"),
+        subject::telemetry("*"),
+        subject::plugin_lease("*"),
+    ]
 }
 
 /// The node could not start.
@@ -202,7 +268,7 @@ pub async fn start(
         lab: config.site.lab,
         network: config.scope.0.clone(),
     };
-    let store = EtcdStore::new(&config.etcd, installation).await?;
+    let store = EtcdStore::new(&config.etcd, installation, config.etcd_tls).await?;
     let lease = LeaseConfig::new(
         config.scope.clone(),
         config.id.clone(),
@@ -239,20 +305,8 @@ pub async fn start(
         events: events.downgrade(),
     };
     let links = config.nodes.iter().map(|(id, node)| {
-        // Everything for this node comes through its own server.
         let subjects = if *id == config.id {
-            vec![
-                subject::node_command(id, "*"),
-                subject::node_ack(id),
-                subject::node_report(id),
-                subject::node_telemetry(id),
-                subject::node_peer(id),
-                subject::hello("*"),
-                subject::ack("*"),
-                subject::report("*"),
-                subject::telemetry("*"),
-                subject::plugin_lease("*"),
-            ]
+            own_subjects(id)
         } else {
             Vec::new()
         };
@@ -261,6 +315,7 @@ pub async fn start(
             server: node.bus.clone(),
             name: format!("node {}", config.id),
             subjects,
+            tls: config.tls.clone(),
         };
         let link = Link::open(link, clock.clone(), inbox_sender.clone());
         (id.clone(), link)

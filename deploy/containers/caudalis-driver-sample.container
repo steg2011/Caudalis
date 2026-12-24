@@ -11,6 +11,8 @@ ContainerName=caudalis-driver-sample
 EnvironmentFile=/etc/caudalis/driver-sample.env
 # Its signs are files. A real driver has a device or an address here.
 Volume=caudalis-sample-signs:/signs
+# Its certificate and key, and whom it trusts.
+Volume=/etc/caudalis/tls/driver-sample:/tls:ro
 Network=host
 ReadOnly=true
 NoNewPrivileges=true

@@ -61,7 +61,11 @@ impl Lab {
     }
 
     fn client(&self, node: &str) -> Client {
-        Client::new(self.compose(&["port", node, "8080"]), "lab")
+        let authorities = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/lab/run/api-a1/ca.pem"
+        );
+        Client::new(self.compose(&["port", node, "8080"]), "lab").trusting(authorities)
     }
 
     /// The node in control, among those that have an address.
@@ -196,4 +200,16 @@ fn inv_15_26_the_lab_plays_outages() {
     lab.wait_until("the sign shows it", 10, || {
         lab.sign("fp1", "speed1").0 == "speed 70"
     });
+    // Spec 010: every program may do all that it does.
+    for bus in [
+        "nats-a1", "nats-a2", "nats-b1", "nats-b2", "nats-fp1", "nats-fp2",
+    ] {
+        let said = lab.run(
+            "sh",
+            &["-c", &format!("docker compose logs --no-color {bus} 2>&1")],
+        );
+        let said = said.unwrap();
+        assert!(said.contains("Server is ready"), "{said}");
+        assert!(!said.contains("Violation"), "{said}");
+    }
 }

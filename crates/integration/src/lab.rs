@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -9,16 +10,17 @@ use caudalis_api::{self as api, Api, ApiConfig, Role, token_hash};
 use caudalis_core::{ReplicaConfig, SiteConfig};
 use caudalis_fp_agent::host::{FieldConfig, FieldEvent, FieldHandle};
 use caudalis_fp_agent::{AgentConfig, ControllerRejection, Detectors, Reading, SignDriver};
+use caudalis_host::{BusUser, Tls, bus_users};
 use caudalis_lease::Scope;
 use caudalis_node::{NodeAddress, NodeConfig, NodeEvent, NodeHandle};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::{DeviceId, FieldProcessorId};
 use caudalis_sim::{LinkProfile, WorldConfig};
-use etcd_client::Client;
+use etcd_client::{Certificate, Client, ConnectOptions, Identity, TlsOptions};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, oneshot};
 
-use crate::{Docker, Event, Links, Record};
+use crate::{Docker, Event, Links, Pki, Record, pki};
 
 pub const NODES: [&str; 4] = ["a1", "a2", "b1", "b2"];
 pub const WITNESS: &str = "w";
@@ -26,7 +28,10 @@ pub const WITNESS: &str = "w";
 pub const ETCD: [&str; 5] = ["a1", "a2", "b1", "b2", WITNESS];
 
 const ETCD_IMAGE: &str = "gcr.io/etcd-development/etcd:v3.6.7";
-pub const NATS_IMAGE: &str = "nats:2.12-alpine";
+pub const NATS_IMAGE: &str = "nats:2.12.15-alpine";
+
+/// Where this machine reaches servers, as every test runs on one.
+const HERE: [&str; 2] = ["localhost", "127.0.0.1"];
 
 /// The two nodes of a site.
 pub fn site_of(node: &str) -> [&'static str; 2] {
@@ -148,6 +153,9 @@ pub struct Lab {
     /// Of this harness: the proxies and the operators.
     pub runtime: Runtime,
     dir: PathBuf,
+    /// For the bus and the API, and for etcd.
+    pub pki: Pki,
+    pub etcd_pki: Pki,
     world: WorldConfig,
     /// Where each machine finds each etcd member and each bus server.
     etcd: BTreeMap<(String, &'static str), String>,
@@ -157,6 +165,8 @@ pub struct Lab {
     stations: Stations,
     /// Machines without power.
     off: Mutex<BTreeSet<&'static str>>,
+    /// Whether a test has asked a bus server for more than it gives.
+    pub greedy: AtomicBool,
     /// Containers of bus servers that were stopped.
     busless: Mutex<Vec<String>>,
 }
@@ -166,12 +176,15 @@ impl Lab {
     pub fn new() -> Self {
         let mut runtime = Builder::new_multi_thread();
         let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
+        let dir = free_dir();
         let mut lab = Self {
+            pki: Pki::new(dir.join("pki"), &["a", "b"]),
+            etcd_pki: Pki::new(dir.join("etcd-pki"), &["a", "b", WITNESS]),
             docker: Docker::new(),
             links: Links::default(),
             record: Record::default(),
             runtime,
-            dir: free_dir(),
+            dir,
             world: WorldConfig::small(LinkProfile::steady(0)),
             etcd: BTreeMap::new(),
             bus: BTreeMap::new(),
@@ -179,20 +192,27 @@ impl Lab {
             fields: Mutex::default(),
             stations: Stations::default(),
             off: Mutex::default(),
+            greedy: AtomicBool::new(false),
             busless: Mutex::default(),
         };
         // Short enough for a test. Longer than any interruption.
         lab.world.algorithm_timeout = Duration::from_secs(6);
         lab.world.claim_hold = Duration::from_secs(8);
         lab.start_etcd();
+        for node in NODES {
+            lab.pki.issue(&node[..1], &format!("node-{node}"), &[]);
+            lab.pki.issue(&node[..1], &format!("bus-{node}"), &HERE);
+            lab.pki.issue(&node[..1], &format!("api-{node}"), &HERE);
+            lab.etcd_pki.issue(&node[..1], &format!("node-{node}"), &[]);
+        }
+        for field in lab.world.fields.keys() {
+            lab.pki.issue("a", &format!("field-{field}"), &[]);
+        }
+        lab.pki.issue("b", &format!("plugin-{PLUGIN}"), &[]);
         std::thread::scope(|scope| {
             for node in NODES {
                 let lab = &lab;
-                scope.spawn(move || {
-                    let args = ["--addr", "0.0.0.0"];
-                    lab.docker.run(&format!("nats-{node}"), NATS_IMAGE, &args);
-                    lab.find(&format!("nats-{node}"));
-                });
+                scope.spawn(move || lab.start_bus(node));
             }
         });
         let fields = lab.world.fields.keys().map(|field| field.as_str());
@@ -201,7 +221,7 @@ impl Lab {
             for to in ETCD {
                 let container = format!("etcd-{to}");
                 let etcd = lab.links.proxy(&from, to, &container, 2_379);
-                let url = format!("http://{}", lab.runtime.block_on(etcd));
+                let url = format!("https://{}", lab.runtime.block_on(etcd));
                 lab.etcd.insert((from.clone(), to), url);
             }
             for to in NODES {
@@ -214,14 +234,54 @@ impl Lab {
         lab
     }
 
+    fn start_bus(&self, node: &str) {
+        let (name, users) = (format!("bus-{node}"), bus_users(&self.bus_users(node)));
+        let config = format!("{name}.conf");
+        std::fs::write(self.pki.dir().join(&config), pki::bus_config(&name, &users)).unwrap();
+        let volume = format!("{}:/pki:ro", self.pki.dir().display());
+        let container = format!("nats-{node}");
+        let args = ["--config", &format!("/pki/{config}")];
+        self.docker
+            .run_with(&container, &["--volume", &volume], NATS_IMAGE, &args);
+        self.find(&container);
+    }
+
+    fn bus_users(&self, node: &str) -> Vec<BusUser> {
+        let ids = NODES.map(|id| {
+            let (site, bus) = (id[..1].into(), String::new());
+            (id.into(), NodeAddress { site, bus })
+        });
+        caudalis_node::bus_users(&NodeConfig {
+            nodes: ids.into(),
+            ..self.config_without_addresses(node)
+        })
+    }
+
+    /// What the bus servers refused to users that they know.
+    pub fn refused_by_bus(&self) -> Vec<String> {
+        let mut refused = Vec::new();
+        for node in NODES {
+            let log = self.docker.all_logs(&format!("nats-{node}"));
+            let lines = log.lines().filter(|line| line.contains("Violation"));
+            refused.extend(lines.map(str::to_owned));
+        }
+        refused
+    }
+
     fn start_etcd(&self) {
+        for member in ETCD {
+            let also = [&HERE[..], &[self.docker.gateway.as_str()]].concat();
+            self.etcd_pki
+                .issue(&member[..1], &format!("etcd-{member}"), &also);
+        }
+        let volume = format!("{}:/pki:ro", self.etcd_pki.dir().display());
         let peers = ETCD.map(|member| {
             let container = format!("etcd-{member}");
             let gateway = &self.docker.gateway;
             let proxy = self
                 .links
                 .proxy_for_containers(gateway, member, &container, 2_380);
-            (member, format!("http://{}", self.runtime.block_on(proxy)))
+            (member, format!("https://{}", self.runtime.block_on(proxy)))
         });
         let cluster = peers
             .each_ref()
@@ -229,25 +289,38 @@ impl Lab {
         let cluster = cluster.join(",");
         std::thread::scope(|scope| {
             for (member, url) in &peers {
-                let cluster = &cluster;
+                let (cluster, volume) = (&cluster, &volume);
                 scope.spawn(move || {
+                    let certificate = format!("=/pki/etcd-{member}.pem");
+                    let key = format!("=/pki/etcd-{member}.key");
                     let args = [
                         "etcd",
                         "--name",
                         member,
                         "--data-dir=/etcd-data",
-                        "--listen-client-urls=http://0.0.0.0:2379",
-                        "--advertise-client-urls=http://127.0.0.1:2379",
-                        "--listen-peer-urls=http://0.0.0.0:2380",
+                        "--listen-client-urls=https://0.0.0.0:2379",
+                        "--advertise-client-urls=https://127.0.0.1:2379",
+                        "--listen-peer-urls=https://0.0.0.0:2380",
                         "--initial-advertise-peer-urls",
                         url,
                         "--initial-cluster",
                         cluster,
                         "--heartbeat-interval=100",
                         "--election-timeout=500",
+                        "--tls-min-version=TLS1.3",
+                        "--client-cert-auth",
+                        "--trusted-ca-file=/pki/ca.pem",
+                        &format!("--cert-file{certificate}"),
+                        &format!("--key-file{key}"),
+                        "--peer-client-cert-auth",
+                        "--peer-trusted-ca-file=/pki/ca.pem",
+                        &format!("--peer-cert-file{certificate}"),
+                        &format!("--peer-key-file{key}"),
                     ];
                     let container = format!("etcd-{member}");
-                    self.docker.run(&container, ETCD_IMAGE, &args);
+                    let options = ["--volume", volume];
+                    self.docker
+                        .run_with(&container, &options, ETCD_IMAGE, &args);
                     self.find(&container);
                 });
             }
@@ -280,17 +353,29 @@ impl Lab {
         members.into_iter().map(url).collect()
     }
 
+    /// How a node proves to etcd who it is.
+    pub fn etcd_tls(&self, node: &str) -> Option<Tls> {
+        Some(self.etcd_pki.of(&format!("node-{node}")))
+    }
+
+    /// Talks to one member directly.
+    pub async fn etcd_client(&self, member: &str) -> Client {
+        let pem = self.etcd_pki.of("node-a1").read().unwrap();
+        let tls = TlsOptions::new()
+            // Asked at its own address, which is not in the certificate.
+            .domain_name("localhost")
+            .ca_certificate(Certificate::from_pem(&pem.authorities))
+            .identity(Identity::from_pem(&pem.certificate, &pem.key));
+        let address = self.docker.address(&format!("etcd-{member}"));
+        let options = ConnectOptions::new().with_tls(tls);
+        let url = format!("https://{address}:2379");
+        Client::connect([url], Some(options)).await.unwrap()
+    }
+
     /// Makes the member on this machine the leader of etcd. Waits until there is a quorum.
     pub fn lead_etcd_from(&self, machine: &str) {
         self.runtime.block_on(async {
-            let connect = |member: &str| {
-                let url = format!(
-                    "http://{}:2379",
-                    self.docker.address(&format!("etcd-{member}"))
-                );
-                async move { Client::connect([url], None).await.unwrap() }
-            };
-            let mut wanted = connect(machine).await;
+            let mut wanted = self.etcd_client(machine).await;
             for _ in 0..100 {
                 if let Ok(status) = wanted.status().await
                     && status.leader() != 0
@@ -301,7 +386,7 @@ impl Lab {
                     }
                     // Only the leader can hand over.
                     for member in ETCD {
-                        let mut member = connect(member).await;
+                        let mut member = self.etcd_client(member).await;
                         if member.move_leader(id).await.is_ok() {
                             break;
                         }
@@ -319,6 +404,14 @@ impl Lab {
             let site = id[..1].into();
             (id.into(), NodeAddress { site, bus })
         });
+        NodeConfig {
+            nodes: nodes.into(),
+            etcd: self.etcd_seen_from(node),
+            ..self.config_without_addresses(node)
+        }
+    }
+
+    fn config_without_addresses(&self, node: &str) -> NodeConfig {
         let routes = self.world.fields.iter().flat_map(|(field, devices)| {
             let stations = self.world.stations.get(field).into_iter().flatten();
             let devices = devices.keys().chain(stations).cloned();
@@ -326,8 +419,10 @@ impl Lab {
         });
         NodeConfig {
             id: node.into(),
-            nodes: nodes.into(),
-            etcd: self.etcd_seen_from(node),
+            nodes: BTreeMap::new(),
+            etcd: Vec::new(),
+            tls: Some(self.pki.of(&format!("node-{node}"))),
+            etcd_tls: self.etcd_tls(node),
             scope: Scope("network".into()),
             road: self.world.road.clone(),
             routes: routes.collect(),
@@ -348,6 +443,7 @@ impl Lab {
     /// The same, as a node of a lab or of a production network.
     pub fn start_node_as(&self, node: &'static str, lab: bool) {
         let (mut config, record) = (self.node_config(node), self.record.clone());
+        let tls = self.pki.of(&format!("api-{node}"));
         config.site.lab = lab;
         let (ready, handle) = std::sync::mpsc::channel();
         let main = async move {
@@ -362,6 +458,7 @@ impl Lab {
             let api = ApiConfig {
                 listen: ([127, 0, 0, 1], 0).into(),
                 operators,
+                tls: Some((tls.certificate, tls.key)),
             };
             // It goes when this program goes.
             let api = Api::start(handle.clone(), api).unwrap();
@@ -404,7 +501,8 @@ impl Lab {
     pub fn client(&self, node: &str) -> Option<api::Client> {
         let nodes = self.nodes.lock().unwrap();
         let address = nodes.get(node)?.api;
-        Some(api::Client::new(address.to_string(), TOKEN))
+        let client = api::Client::new(address.to_string(), TOKEN);
+        Some(client.trusting(self.pki.dir().join("ca.pem")))
     }
 
     /// The program only. Its etcd member and bus server run on.
@@ -512,6 +610,7 @@ impl Lab {
             },
             stations: self.world.stations.get(field).cloned().unwrap_or_default(),
             sites: ["a", "b"].map(|site| (site.into(), servers(site))).into(),
+            tls: Some(self.pki.of(&format!("field-{field}"))),
             state: self.dir.join(format!("{field}.state")),
         };
         let (record, field) = (self.record.clone(), field.clone());
@@ -682,6 +781,10 @@ impl Drop for Lab {
     fn drop(&mut self) {
         self.nodes.lock().unwrap().clear();
         self.fields.lock().unwrap().clear();
+        // Every program may do all that it does.
+        if !std::thread::panicking() && !self.greedy.load(Ordering::Relaxed) {
+            assert_eq!(self.refused_by_bus(), Vec::<String>::new());
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

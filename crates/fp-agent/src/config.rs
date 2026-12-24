@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use caudalis_host::{BadSettings, Line, Once, check_server, read_settings, token};
+use caudalis_host::{BadSettings, Line, Once, Tls, check_server, read_settings, token};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{DeviceId, SiteId};
@@ -43,6 +43,7 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
     let mut stations = BTreeSet::new();
     let mut drivers = DriversConfig::default();
     let mut driven = BTreeSet::new();
+    let mut tls = None;
     let mut agent = AgentConfig {
         id: "".into(),
         devices: BTreeMap::new(),
@@ -59,6 +60,9 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             "field-processor" => id = identifier(&line, line.exactly::<1>()?[0])?.into(),
             "state" => state = line.path()?,
             "health" => health = line.address()?,
+            "tls" => tls = Some(Tls::from_line(&line)?),
+            "cabinet-tls" => drivers.tls = Some(Tls::from_line(&line)?),
+            "no-tls" => line.exactly::<0>().map(|_| ())?,
             // More would let through what the expiry is there to stop (INV-07).
             "expiry-tolerance" => agent.expiry_tolerance = line.time_within(NONE, 5 * SECOND)?,
             // Less would clear them at every restart, before a site can be reached (INV-15).
@@ -122,6 +126,13 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
     if sites.is_empty() {
         return Err(whole("there is no site".into()));
     }
+    // Nobody should go without by mistake.
+    let without = once.has("no-tls");
+    if without == tls.is_some() || without == drivers.tls.is_some() {
+        return Err(whole(
+            "needs both tls and cabinet-tls, or only no-tls".into(),
+        ));
+    }
     // One without a driver could never show anything, and one without settings never would.
     let alone = |sign: &&DeviceId| devices.contains_key(*sign) != driven.contains(*sign);
     if let Some(sign) = devices.keys().chain(&driven).find(alone) {
@@ -139,6 +150,7 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             agent,
             stations,
             sites,
+            tls,
             state,
         },
         drivers,
@@ -210,14 +222,18 @@ mod tests {
         assert_eq!(signs, program.field.agent.devices.len());
     }
 
+    fn good_text(tls: &str) -> String {
+        format!("field-processor f\nstate s\ncabinet-bus c:1\n{tls}\nsite a x:1\n")
+    }
+
     /// AC1: the program does not start with a file that somebody got wrong.
     #[test]
     fn mistakes_are_refused() {
-        let good = "field-processor f\nstate s\ncabinet-bus c:1\nsite a x:1\n";
-        assert!(read_config(good).is_ok());
+        let good = good_text("no-tls");
+        assert!(read_config(&good).is_ok());
         for (added, problem) in [
-            ("speed 5", "line 5: speed: there is no such setting"),
-            ("state t", "line 5: state: may be given only once"),
+            ("speed 5", "line 6: speed: there is no such setting"),
+            ("state t", "line 6: state: may be given only once"),
             ("site a y:1", "this site is there already"),
             ("site b", "needs a bus server"),
             ("site b x:port", "x:port"),
@@ -234,6 +250,8 @@ mod tests {
             ("device s.t speed 100\ndriver d s.t", "s.t"),
             ("device s speed 100\ndriver d s\nstation s", "both a sign"),
             ("claim-hold 60", "a time looks like"),
+            ("tls a c k", "or only no-tls"),
+            ("cabinet-tls a c k", "or only no-tls"),
             ("claim-hold 9s", "from 10s"),
             ("algorithm-timeout 0s", "from 10s"),
             ("expiry-tolerance 6s", "from 0ns to 5s"),
@@ -244,6 +262,15 @@ mod tests {
             let error = read_config(&format!("{good}{added}")).unwrap_err();
             assert!(error.to_string().contains(problem), "{added}: {error}");
         }
+        for (instead, good) in [
+            ("", false),
+            ("tls a c k", false),
+            ("cabinet-tls a c k", false),
+            ("tls a c k\ncabinet-tls a c k", true),
+        ] {
+            let result = read_config(&good_text(instead));
+            assert_eq!(result.is_ok(), good, "{instead}: {result:?}");
+        }
         assert!(read_config("").is_err());
         let error = read_config(good.trim_end().trim_end_matches("site a x:1")).unwrap_err();
         assert!(error.to_string().contains("no site"), "{error}");
@@ -253,7 +280,7 @@ mod tests {
         #[test]
         fn no_file_makes_it_panic(
             lines in proptest::collection::vec(
-                "(field-processor|state|site|device|driver|station|claim-hold|health|cabinet-bus)\
+                "(field-processor|state|site|device|driver|station|claim-hold|health|cabinet-bus|tls|no-tls)\
                  ( [a-z0-9:.]{0,6}| speed| lane| open| 5s| \"\")*",
                 0..12,
             )

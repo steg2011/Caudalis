@@ -1,14 +1,19 @@
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::probe;
+use crate::{BusUser, bus_users, probe};
+
+type Failure = Box<dyn std::error::Error>;
 
 /// What somebody wants of a program.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Wanted {
     /// To run, with this configuration file.
     Run(PathBuf),
+    /// To see who may use its bus server, and for what, according to this configuration file:
+    /// `bus-users FILE`.
+    BusUsers(PathBuf),
     /// To ask a program that runs whether it is well: `health 127.0.0.1:8081 [readyz]`.
     Probe(std::net::SocketAddr, String),
 }
@@ -18,7 +23,8 @@ pub fn wanted(
     arguments: impl IntoIterator<Item = String>,
     config: Option<String>,
 ) -> Result<Wanted, &'static str> {
-    const USAGE: &str = "usage: FILE, or CAUDALIS_CONFIG=FILE, or health ADDRESS [healthz|readyz]";
+    const USAGE: &str = "usage: FILE, or CAUDALIS_CONFIG=FILE, or bus-users FILE, or \
+                         health ADDRESS [healthz|readyz]";
     let arguments: Vec<_> = arguments.into_iter().collect();
     let words: Vec<_> = arguments.iter().map(String::as_str).collect();
     match (words.as_slice(), config) {
@@ -31,15 +37,20 @@ pub fn wanted(
             let address = address.parse().map_err(|_| USAGE)?;
             Ok(Wanted::Probe(address, what.to_owned()))
         }
-        ([file], _) if !file.starts_with('-') && *file != "health" => Ok(Wanted::Run(file.into())),
+        (["bus-users", file], _) => Ok(Wanted::BusUsers(file.into())),
+        (["health" | "bus-users"], _) => Err(USAGE),
+        ([file], _) if !file.starts_with('-') => Ok(Wanted::Run(file.into())),
         ([], Some(file)) => Ok(Wanted::Run(file.into())),
         _ => Err(USAGE),
     }
 }
 
 /// The main function of our programs. `run` gets the text of the configuration file, and
-/// returns only if the program cannot go on.
-pub fn run_program(run: impl FnOnce(&str) -> Result<(), Box<dyn std::error::Error>>) -> ExitCode {
+/// returns only if the program cannot go on. `users` says who may use its bus server.
+pub fn run_program(
+    run: impl FnOnce(&str) -> Result<(), Failure>,
+    users: impl FnOnce(&str) -> Result<Vec<BusUser>, Failure>,
+) -> ExitCode {
     let wanted = wanted(
         std::env::args().skip(1),
         std::env::var("CAUDALIS_CONFIG").ok(),
@@ -51,21 +62,23 @@ pub fn run_program(run: impl FnOnce(&str) -> Result<(), Box<dyn std::error::Erro
             let well = probe(address, &what).unwrap_or(false);
             return ExitCode::from(u8::from(!well));
         }
-        Ok(Wanted::Run(file)) => std::fs::read_to_string(&file)
-            .map_err(|error: io::Error| format!("{}: {error}", file.display()).into())
-            .and_then(|text| run(&text)),
+        Ok(Wanted::Run(file)) => read(&file).and_then(|text| run(&text)),
+        Ok(Wanted::BusUsers(file)) => read(&file)
+            .and_then(|text| users(&text))
+            .and_then(|users| Ok(io::stdout().write_all(bus_users(&users).as_bytes())?)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // Where a person who starts it by hand sees it, and in the journal.
-            let _ = std::io::Write::write_all(
-                &mut std::io::stderr(),
-                format!("error: {error}\n").as_bytes(),
-            );
+            let _ = io::stderr().write_all(format!("error: {error}\n").as_bytes());
             ExitCode::FAILURE
         }
     }
+}
+
+fn read(file: &Path) -> Result<String, Failure> {
+    std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()).into())
 }
 
 #[cfg(test)]
@@ -95,12 +108,18 @@ mod tests {
             wanted("health 127.0.0.1:81 readyz", None),
             Ok(Wanted::Probe(here, "readyz".into()))
         );
+        assert_eq!(
+            wanted("bus-users a.conf", Some("b")),
+            Ok(Wanted::BusUsers("a.conf".into()))
+        );
         for wrong in [
             "",
             "--help",
             "a b",
             "health",
             "health x",
+            "bus-users",
+            "bus-users a b",
             "health 127.0.0.1:81 x",
         ] {
             assert!(wanted(wrong, None).is_err(), "{wrong}");

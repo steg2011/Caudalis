@@ -45,7 +45,7 @@ integration-clean:
 # Two sites, a witness and two cabinets in Docker. deploy/README.md says what to do with them.
 lab: _lab-image
     docker compose -f deploy/lab/compose.yaml up --detach --wait
-    @echo "a1 http://127.0.0.1:8101, a2 :8102, b1 :8103, b2 :8104, token lab"
+    @echo "a1 https://127.0.0.1:8101, a2 :8102, b1 :8103, b2 :8104, token lab, authorities in deploy/lab/run/api-a1/ca.pem"
 
 # Plays outages in the lab, for example `just lab-play kill a1`.
 lab-play *args:
@@ -66,6 +66,7 @@ _lab-image:
     trap 'rm -rf "$context"' EXIT
     cp "${CARGO_TARGET_DIR:-target}"/release/caudalis-{node,fp-agent,sample-sign} "$context"
     docker build --quiet --tag caudalis-lab --file deploy/lab/Dockerfile "$context"
+    deploy/lab/prepare
 
 _hooks:
     scripts/test-claude-hooks.sh

@@ -10,7 +10,8 @@ const EXE: &str = env!("CARGO_BIN_EXE_caudalis-node");
 
 const NODE: &str = "node a1
 network n
-installation production
+installation lab
+no-tls
 site-node a1 a 127.0.0.1:1
 site-node b1 b 127.0.0.1:2
 etcd http://127.0.0.1:3

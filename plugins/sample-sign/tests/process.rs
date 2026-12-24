@@ -59,6 +59,7 @@ impl Cabinet {
         program
             .env("CAUDALIS_DRIVER", "sample")
             .env("CAUDALIS_BUS", &self.server)
+            .env("CAUDALIS_NO_TLS", "1")
             .env("CAUDALIS_DEVICES", SIGNS.join(","))
             .env("CAUDALIS_SIGNS", self.dir.join("signs"));
         Killed(program.spawn().unwrap())
@@ -68,6 +69,7 @@ impl Cabinet {
         let devices = SIGNS.map(DeviceId::new);
         let drivers = DriversConfig {
             server: self.server.clone(),
+            tls: None,
             drivers: [("sample".into(), devices.clone().into())].into(),
         };
         let device = DeviceConfig {
@@ -208,6 +210,22 @@ fn the_sample_keeps_to_the_contract() {
         .build()
         .unwrap();
     let clock = cabinet.clock.clone();
-    let checked = check_driver_at(cabinet.server.clone(), "sample", clock, &signs);
+    let checked = check_driver_at(cabinet.server.clone(), None, "sample", clock, &signs);
     assert_eq!(runtime.block_on(checked), Vec::<String>::new());
+}
+
+/// Spec 010, AC5: whoever forgets the certificates is told, and does not get a driver that
+/// believes any bus.
+#[test]
+fn a_driver_does_not_go_without_tls_by_itself() {
+    let output = Program::new(env!("CARGO_BIN_EXE_caudalis-sample-sign"))
+        .env("CAUDALIS_DRIVER", "sample")
+        .env("CAUDALIS_BUS", "127.0.0.1:1")
+        .env("CAUDALIS_DEVICES", "s1")
+        .env("CAUDALIS_SIGNS", "/nowhere")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("CAUDALIS_NO_TLS"), "{error}");
 }

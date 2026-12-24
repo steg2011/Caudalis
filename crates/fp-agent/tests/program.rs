@@ -12,6 +12,7 @@ const AGENT: &str = "field-processor fp1
 state DIR/state
 site a 127.0.0.1:1
 cabinet-bus 127.0.0.1:2
+no-tls
 driver sample s1
 device s1 speed 100
 health 127.0.0.1:HEALTH
@@ -26,7 +27,7 @@ fn an_agent_without_a_site_lives_and_is_not_ready() {
 #[test]
 fn a_mistake_keeps_it_from_starting() {
     let error = Program::refused(EXE, "bad-agent", &AGENT.replace("speed 100", "speed"), &[]);
-    assert!(error.contains("line 6: device"), "{error}");
+    assert!(error.contains("line 7: device"), "{error}");
     // It could never save, and so would refuse every command.
     let config = AGENT.replace("DIR/state", "DIR/nowhere/state");
     let error = Program::refused(EXE, "no-state", &config, &[]);

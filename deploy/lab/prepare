@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Makes what the machines of the lab need beside their configuration: certificates, and who may
+# do what on each bus (spec 010). It all goes to `run`, one directory for each identity.
+set -euo pipefail
+cd "$(dirname "$0")"
+run=$PWD/run
+ca=../../scripts/dev-ca.sh
+
+# identity AUTHORITY SITE NAME [ALSO...]
+identity() {
+  "$ca" certificate "$run/$1" "$2" "$3" "${@:4}"
+  mkdir -p "$run/$3"
+  cp "$run/$1/ca.pem" "$run/$3/ca.pem"
+  mv "$run/$1/$3.pem" "$run/$3/certificate.pem"
+  mv "$run/$1/$3.key" "$run/$3/key.pem"
+}
+
+certificates() {
+  rm -rf "$run"
+  for site in a b; do
+    "$ca" authority "$run/authorities" "$site"
+    "$ca" authority "$run/etcd-authorities" "$site"
+  done
+  "$ca" authority "$run/etcd-authorities" w
+  for node in a1 a2 b1 b2; do
+    site=${node%[12]}
+    identity authorities "$site" "node-$node"
+    # A node reaches what runs beside it without the network.
+    identity authorities "$site" "bus-$node" "$node" 127.0.0.1
+    identity authorities "$site" "api-$node" "$node" localhost 127.0.0.1
+    identity etcd-authorities "$site" "etcd-client-$node"
+    identity etcd-authorities "$site" "etcd-$node" "$node" 127.0.0.1
+  done
+  identity etcd-authorities w etcd-w w 127.0.0.1
+  for field in fp1 fp2; do
+    identity authorities a "field-$field"
+    "$ca" authority "$run/cabinet-$field" "$field"
+    identity "cabinet-$field" "$field" "bus-$field" 127.0.0.1
+    # The names are the same in every cabinet.
+    for name in agent driver-sample; do
+      identity "cabinet-$field" "$field" "$name"
+      mv "$run/$name" "$run/$name-$field"
+    done
+  done
+  touch "$run/complete"
+}
+
+# They are valid for 30 days.
+if [ ! -e "$run/complete" ] || [ -n "$(find "$run/complete" -mtime +20)" ]; then
+  certificates
+fi
+
+in_lab() {
+  local mounts=()
+  for file in start-node node.conf fp1.conf fp2.conf ../config/road.conf; do
+    mounts+=(--volume "$PWD/$file:/lab/${file##*/}:ro")
+  done
+  docker run --rm "${mounts[@]}" "$@"
+}
+image=${CAUDALIS_LAB_IMAGE:-caudalis-lab}
+for node in a1 a2 b1 b2; do
+  in_lab --env "NODE=$node" "$image" /lab/start-node bus-users >"$run/bus-$node/users.conf"
+done
+for field in fp1 fp2; do
+  in_lab "$image" caudalis-fp-agent bus-users "/lab/$field.conf" >"$run/bus-$field/users.conf"
+done

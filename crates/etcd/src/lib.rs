@@ -9,16 +9,17 @@
 //! Needs etcd 3.5.10 or later (spec 005, A6). Before that, a member that is no longer leader
 //! can still confirm a keep-alive.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use caudalis_host::{Pem, Tls, TlsError};
 use caudalis_lease::{LeaseId, Scope, StoreOp, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_proto::lease::Holder;
 use caudalis_proto::{Message, NodeId, SiteId};
 use etcd_client::{
-    Client, Compare, CompareOp, ConnectOptions, GetOptions, LeaseGrantOptions, PutOptions, Txn,
-    TxnOp, TxnOpResponse,
+    Certificate, Client, Compare, CompareOp, ConnectOptions, GetOptions, Identity,
+    LeaseGrantOptions, PutOptions, TlsOptions, Txn, TxnOp, TxnOpResponse,
 };
 use tracing::{debug, error};
 
@@ -73,6 +74,9 @@ pub enum EtcdError {
     /// A lab node at the store of a production network, the other way round, or another network.
     #[error("the lease store is of another installation")]
     OtherInstallation,
+    /// The files with the certificates cannot be used.
+    #[error(transparent)]
+    Tls(#[from] TlsError),
     /// There is no such member in the configuration.
     #[error("no endpoint {0}")]
     NoEndpoint(usize),
@@ -82,27 +86,57 @@ pub enum EtcdError {
 #[derive(Clone)]
 pub struct EtcdStore {
     /// One client each, so that the lease manager decides whom to ask.
-    members: Vec<Client>,
+    members: Vec<Endpoint>,
+    tls: Option<Tls>,
     installation: Installation,
     /// The last member to answer has the mark of another installation. Shared by all clones.
     foreign: Arc<AtomicBool>,
 }
 
+#[derive(Clone)]
+struct Endpoint {
+    url: String,
+    /// Shared by all clones, and replaced when the certificates have changed.
+    client: Arc<Mutex<(Client, Option<Pem>)>>,
+}
+
+/// A connection to a member, which is made when it is first used.
+async fn connect(url: &str, pem: Option<&Pem>) -> Result<Client, EtcdError> {
+    let mut options = ConnectOptions::new()
+        .with_connect_timeout(CONNECT_TIMEOUT)
+        .with_keep_alive(PING_EVERY, PING_EVERY)
+        .with_keep_alive_while_idle(true)
+        .with_require_leader(true);
+    if let Some(pem) = pem {
+        options = options.with_tls(
+            TlsOptions::new()
+                .ca_certificate(Certificate::from_pem(&pem.authorities))
+                .identity(Identity::from_pem(&pem.certificate, &pem.key)),
+        );
+    }
+    Ok(Client::connect([url], Some(options)).await?)
+}
+
 impl EtcdStore {
     /// Prepares a connection to each endpoint, given as URLs with the nearest first. Does
     /// not wait for any of them.
-    pub async fn new(endpoints: &[String], installation: Installation) -> Result<Self, EtcdError> {
-        let options = ConnectOptions::new()
-            .with_connect_timeout(CONNECT_TIMEOUT)
-            .with_keep_alive(PING_EVERY, PING_EVERY)
-            .with_keep_alive_while_idle(true)
-            .with_require_leader(true);
+    pub async fn new(
+        endpoints: &[String],
+        installation: Installation,
+        tls: Option<Tls>,
+    ) -> Result<Self, EtcdError> {
+        let pem = tls.as_ref().map(Tls::read).transpose()?;
         let mut members = Vec::new();
-        for endpoint in endpoints {
-            members.push(Client::connect([endpoint], Some(options.clone())).await?);
+        for url in endpoints {
+            let client = connect(url, pem.as_ref()).await?;
+            members.push(Endpoint {
+                url: url.clone(),
+                client: Arc::new(Mutex::new((client, pem.clone()))),
+            });
         }
         Ok(Self {
             members,
+            tls,
             installation,
             foreign: Arc::default(),
         })
@@ -139,6 +173,9 @@ impl EtcdStore {
             }
             Err(error @ EtcdError::Etcd(_)) => {
                 debug!(endpoint = request.endpoint, %error, "etcd did not answer");
+                if let Err(error) = self.look_at_files(request.endpoint).await {
+                    error!(endpoint = request.endpoint, %error, "certificates");
+                }
                 None
             }
             Err(error) => {
@@ -148,9 +185,23 @@ impl EtcdStore {
         }
     }
 
+    /// Connects anew to a member that did not answer, if the certificates have been replaced.
+    async fn look_at_files(&self, endpoint: usize) -> Result<(), EtcdError> {
+        let (Some(tls), Some(member)) = (&self.tls, self.members.get(endpoint)) else {
+            return Ok(());
+        };
+        let pem = Some(tls.read()?);
+        if locked(&member.client).1 != pem {
+            let client = connect(&member.url, pem.as_ref()).await?;
+            *locked(&member.client) = (client, pem);
+        }
+        Ok(())
+    }
+
     async fn perform(&self, request: &StoreRequest) -> Result<StoreOutcome, EtcdError> {
-        let member = self.members.get(request.endpoint).cloned();
-        let client = member.ok_or(EtcdError::NoEndpoint(request.endpoint))?;
+        let member = self.members.get(request.endpoint);
+        let member = member.ok_or(EtcdError::NoEndpoint(request.endpoint))?;
+        let client = locked(&member.client).0.clone();
         let mut member = Member {
             client,
             mark: self.installation.mark(),
@@ -169,6 +220,11 @@ impl EtcdStore {
             StoreOp::Release { lease, epoch, to } => member.release(*lease, *epoch, to).await,
         }
     }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Nothing that is done under the lock can leave it half done.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The keys of one lease.

@@ -1,6 +1,9 @@
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use caudalis_host::client_trusting;
 use caudalis_proto::api::{Error, WatchMessage, watch_message::Message as Seen};
 use futures_util::StreamExt;
 use http_body_util::{BodyExt, Full};
@@ -8,7 +11,10 @@ use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderValue};
 use hyper::{Method, Request};
 use hyper_util::rt::TokioIo;
 use prost::{Message, Name};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -38,7 +44,12 @@ fn lost(error: impl ToString) -> ClientError {
 pub struct Client {
     server: String,
     token: String,
+    authorities: Option<PathBuf>,
 }
+
+trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 
 impl Client {
     /// A client for the node at `host:port`.
@@ -46,7 +57,31 @@ impl Client {
         Self {
             server: server.into(),
             token: token.into(),
+            authorities: None,
         }
+    }
+
+    /// Uses TLS, and believes a server that has a certificate of one of the authorities in this
+    /// file.
+    pub fn trusting(self, authorities: impl Into<PathBuf>) -> Self {
+        Self {
+            authorities: Some(authorities.into()),
+            ..self
+        }
+    }
+
+    async fn connect(&self) -> Result<Box<dyn Stream>, ClientError> {
+        let stream = TcpStream::connect(&self.server).await.map_err(lost)?;
+        let Some(authorities) = &self.authorities else {
+            return Ok(Box::new(stream));
+        };
+        let host = self.server.rsplit_once(':').map_or("", |(host, _)| host);
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let name = ServerName::try_from(host.to_owned()).map_err(lost)?;
+        let connector = TlsConnector::from(Arc::new(client_trusting(authorities).map_err(lost)?));
+        Ok(Box::new(
+            connector.connect(name, stream).await.map_err(lost)?,
+        ))
     }
 
     fn bearer(&self) -> Result<HeaderValue, ClientError> {
@@ -105,7 +140,7 @@ impl Client {
         path: &str,
         body: Bytes,
     ) -> Result<(u16, Bytes), ClientError> {
-        let stream = TcpStream::connect(&self.server).await.map_err(lost)?;
+        let stream = self.connect().await?;
         let connected = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await;
         let (mut sender, connection) = connected.map_err(lost)?;
         let request = Request::builder()
@@ -139,14 +174,14 @@ impl Client {
         let url = format!("ws://{}/v1/watch", self.server);
         let mut request = url.into_client_request().map_err(lost)?;
         request.headers_mut().insert(AUTHORIZATION, self.bearer()?);
-        let stream = TcpStream::connect(&self.server).await.map_err(lost)?;
+        let stream = self.connect().await?;
         let opened = tokio_tungstenite::client_async(request, stream).await;
         Ok(Watch(opened.map_err(lost)?.0))
     }
 }
 
 /// A connection that tells what changes.
-pub struct Watch(WebSocketStream<TcpStream>);
+pub struct Watch(WebSocketStream<Box<dyn Stream>>);
 
 impl Watch {
     /// The next message. The first is a snapshot.

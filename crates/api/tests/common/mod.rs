@@ -5,6 +5,7 @@
 pub mod bench;
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -132,9 +133,14 @@ impl Server {
     }
 
     pub fn of(node: Fake) -> Self {
+        Self::with(node, None)
+    }
+
+    pub fn with(node: Fake, tls: Option<(PathBuf, PathBuf)>) -> Self {
         let config = ApiConfig {
             listen: ([127, 0, 0, 1], 0).into(),
             operators: operators(),
+            tls,
         };
         let api = Api::start(node.clone(), config).unwrap();
         Self {

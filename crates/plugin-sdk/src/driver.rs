@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use caudalis_host::{Clock, Link, LinkConfig, subject};
+use caudalis_host::{Clock, Link, LinkConfig, Tls, subject};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::plugin::{DriverStatus, Show, Shown, SignStatus};
 use caudalis_proto::{DeviceId, Message};
@@ -52,6 +52,8 @@ pub struct DriverConfig {
     pub name: String,
     /// The bus server of the cabinet, as `host:port`.
     pub server: String,
+    /// How to prove that this is the driver. `None` only in a lab.
+    pub tls: Option<Tls>,
 }
 
 /// Connects a driver to the bus of its cabinet. Runs for ever.
@@ -62,6 +64,7 @@ pub async fn run_driver(config: DriverConfig, clock: Arc<dyn Clock>, driver: imp
         server: config.server,
         name: format!("driver {}", config.name),
         subjects: vec![subject::show(&config.name, "*")],
+        tls: config.tls,
     };
     let link = Link::open(link, clock, sender);
     let wire = Wire::new(move |subject, bytes| link.send(subject, bytes), inbox);

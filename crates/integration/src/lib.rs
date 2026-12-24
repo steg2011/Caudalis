@@ -9,10 +9,12 @@
 
 mod docker;
 mod lab;
+mod pki;
 mod proxy;
 mod record;
 
 pub use docker::Docker;
 pub use lab::{ETCD, Lab, NATS_IMAGE, NODES, NodeProcess, PLUGIN, WITNESS, free_dir, site_of};
+pub use pki::{Pki, bus_config};
 pub use proxy::Links;
 pub use record::{Entry, Event, Record};

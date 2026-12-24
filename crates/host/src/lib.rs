@@ -15,8 +15,12 @@ mod logging;
 mod program;
 mod random;
 mod settings;
+mod tls;
 
-pub use bus::{BadServer, Incoming, Link, LinkConfig, NotAToken, check_server, subject, token};
+pub use bus::{
+    BadServer, BusUser, Incoming, Link, LinkConfig, NotAToken, bus_users, check_server, subject,
+    token,
+};
 pub use clock::{Clock, END_OF_TIME, SystemClock};
 pub use files::write_atomically;
 pub use health::{HANGS_AFTER, Health, probe};
@@ -24,3 +28,4 @@ pub use logging::start_logging;
 pub use program::{Wanted, run_program, wanted};
 pub use random::random;
 pub use settings::{BadSettings, Line, Once, read_settings};
+pub use tls::{Pem, Tls, TlsError, client_trusting, server_with};
