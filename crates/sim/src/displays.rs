@@ -50,6 +50,8 @@ const TURN: Duration = Duration::from_secs(1);
 const MARGIN: Duration = Duration::from_millis(500);
 /// How long an agent that has restarted may look for a site, whatever is due.
 const GRACE: Duration = Duration::from_secs(10);
+/// When an agent first saves for how long it has been without a site.
+const SAVED_AFTER: Duration = Duration::from_secs(1);
 
 type Wants = BTreeMap<DeviceId, BTreeMap<Who, Want>>;
 
@@ -63,6 +65,8 @@ struct Field<'a> {
     in_doubt: Option<&'a Command>,
     /// `wants` as it was before the last event.
     before: Wants,
+    /// When it last gave up. That is on its disk unless it says otherwise at once.
+    gave_up_at: Option<Timestamp>,
     running: bool,
     sites: BTreeSet<&'a SiteId>,
     /// Since when it has run without a site.
@@ -105,6 +109,9 @@ pub fn displays<'a>(
     let end = [None];
     for entry in history.entries.iter().map(Some).chain(end) {
         if entry.is_none_or(|e| e.at > now) {
+            for field in fields.values_mut() {
+                field.saved_by(entry.map_or(now, |e| e.at));
+            }
             // A refusal is no excuse for giving up.
             let next = entry.map_or(now, |e| e.at);
             let overdue = refused.extract_if(.., |device, (value, at)| {
@@ -352,6 +359,7 @@ impl<'a> Field<'a> {
             on_disk: None,
             in_doubt: None,
             before: Wants::new(),
+            gave_up_at: None,
             running: true,
             sites: BTreeSet::new(),
             alone_since: Some(at),
@@ -424,10 +432,14 @@ impl<'a> Field<'a> {
         }
     }
 
-    /// It has stopped. What it saved last is at least half of what this run has added.
+    /// It has stopped. What it saved last is at least half of what this run has added, or nothing if
+    /// that was less than a second.
     fn stopped(&mut self, at: Timestamp) {
         if let Some(since) = self.alone_since.take() {
-            self.counted += at.since(since) / 2;
+            let alone = at.since(since);
+            if self.starts > 0 || alone > SAVED_AFTER {
+                self.counted += alone / 2;
+            }
         }
         self.lonely_since = self.lonely_since.or(Some(at));
         self.unsure |= self.disk_behind;
@@ -462,7 +474,8 @@ impl<'a> Field<'a> {
         if !self.unsure && most.is_none_or(|most| most + tolerance(limit) < limit) {
             report("INV-16", format!("{what:?} after {alone:?} alone"));
         }
-        self.before = self.wants.clone();
+        self.saved_by(at);
+        self.gave_up_at = Some(at);
         for (device, wants) in &mut self.wants {
             match what {
                 AgentEvent::AlgorithmTimedOut => {
@@ -476,6 +489,13 @@ impl<'a> Field<'a> {
                 }
                 AgentEvent::HoldExpired => wants.retain(|who, _| *who == Who::Maintenance),
             }
+        }
+    }
+
+    /// What it gave up before this moment is on its disk.
+    fn saved_by(&mut self, at: Timestamp) {
+        if self.gave_up_at.take_if(|gave_up| *gave_up < at).is_some() {
+            self.before = self.wants.clone();
         }
     }
 
