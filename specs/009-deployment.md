@@ -1,7 +1,7 @@
 # Spec 009: Programs, units, health and a lab in Docker
 
 - Branch: `m9/deployment`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0002, 0009, 0010
 
 ## Goal
@@ -32,7 +32,8 @@ sites, a witness and two field processors in Docker, for development and demonst
   are on an address of their own, by default on the loopback interface, need no token and tell
   nothing else. `caudalis-node health` asks them, for containers that have no other tool.
 - A5. systemd's watchdog restarts a program whose loop has not turned for 10 s. The lease and
-  the field processors' own rules cover that time.
+  the field processors' own rules cover that time. Nothing else restarts a program for being
+  unwell: one that is not ready is doing what it can.
 - A6. etcd and NATS run as containers through Quadlet at each node, on the host's network and
   with fixed versions. Our own programs run directly under systemd (ADR 0009).
 - A7. A lab node must never hold the lease of a production network (ADR 0010). The lease store
@@ -43,8 +44,8 @@ sites, a witness and two field processors in Docker, for development and demonst
   happens on the road meanwhile.
 - A9. Images are accepted only with a signature, by `deploy/containers/policy.json`. The key
   there is a placeholder. The policy for labs accepts everything.
-- A10. Docker Compose is for the lab only (ADR 0009). The networks of the lab can be taken
-  away from a node one by one, to play outages.
+- A10. Docker Compose is for the lab only (ADR 0009). A machine of the lab can be turned off, and
+  a node can be cut off from the other nodes while it still reaches the cabinets.
 - A11. Logs go to the standard output as one line for each event, `key=value`. The level comes
   from `CAUDALIS_LOG`. M16 has the rest.
 
@@ -59,18 +60,24 @@ sites, a witness and two field processors in Docker, for development and demonst
 
 ## Acceptance criteria
 
-- [ ] AC1: the example configurations are read. Every mistake in a file is reported with its
+- [x] AC1: the example configurations are read. Every mistake in a file is reported with its
   line, and the program does not start. Property test: no file makes the reader panic.
-- [ ] AC2 (INV-24): `/healthz` and `/readyz` tell the truth: a loop that hangs is not healthy,
+  Test: `noded config::tests`, `noded road::tests`, `fp-agent config::tests`, `host settings::tests`.
+- [x] AC2 (INV-24): `/healthz` and `/readyz` tell the truth: a loop that hangs is not healthy,
   a node that catches up is healthy and not ready.
-- [ ] AC3: the watchdog is fed only while the loop turns.
-- [ ] AC4 (INV-01): a node with another flag than the lease store never gets the lease, and
+  Test: `host the_endpoints_tell_the_truth`, and the health checks of the lab.
+- [x] AC3: the watchdog is fed only while the loop turns.
+  Test: `host the_watchdog_is_fed_while_the_loop_turns`.
+- [x] AC4 (INV-01): a node with another flag than the lease store never gets the lease, and
   raises an alarm (`just integration`).
-- [ ] AC5: `systemd-analyze verify` accepts every unit, and Podman's generator every Quadlet
+  Test: `integration inv_01_a_lab_node_never_holds_the_lease_of_a_production_network`.
+- [x] AC5: `systemd-analyze verify` accepts every unit, and Podman's generator every Quadlet
   file. Every program and file that a unit names exists here.
-- [ ] AC6 (INV-26, INV-15): in the lab, an operator's command reaches a sign, goes on doing so
+  Test: `scripts/test-units.sh`, a part of `just check`. It says so if systemd or Podman is not there.
+- [x] AC6 (INV-26, INV-15): in the lab, an operator's command reaches a sign, goes on doing so
   after the node in control is killed, and a restarted agent changes nothing
   (`just lab-test`).
+  Test: `integration inv_15_26_the_lab_plays_outages`.
 
 ## Plan
 
@@ -81,7 +88,12 @@ sites, a witness and two field processors in Docker, for development and demonst
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** plan step 1.
+- **Done:** all of the plan.
+- **Next:** review by a fresh agent, then milestone M10, spec 010.
 - **Failing:** nothing.
 - **Blocked:** nothing.
+- Units and Quadlet files are checked by `systemd-analyze` and Podman's generator. Nobody has
+  installed them on a machine yet.
+- A driver cannot deliver what detectors measure yet: the contract of spec 007 has no message for
+  it, so the agent's program reports no detectors, and the algorithms of a real installation
+  would see none.

@@ -29,6 +29,8 @@ Run `scripts/setup.sh` first if a tool is missing.
 - `just sim` runs the full simulation and scenario suite.
 - `just sim-replay <seed>` reruns a failed simulation from its seed.
 - `just integration` runs the slow tier against real etcd and NATS. It needs Docker.
+- `just lab` starts two sites, a witness and two cabinets in Docker. See `deploy/README.md`.
+- `just lab-test` plays outages in a lab of its own.
 
 ## Workspace layout
 
@@ -45,6 +47,7 @@ Run `scripts/setup.sh` first if a tool is missing.
 - `crates/sim` simulated controllers, field processors, network and clock.
 - `crates/plugin-sdk` for writing plugins, and the conformance check.
 - `crates/api` the operator API and its client.
+- `crates/noded` the program `caudalis-node`.
 - `plugins/` drivers and integrations, each its own process.
 - `deploy/` systemd units, Quadlet files, appliance image build.
 - `specs/` one spec per feature.

@@ -2,7 +2,8 @@
 # production (ADR 0009). `just lab` starts it.
 #
 # Each machine is a container that only holds its network, and the programs on it share that.
-# The network `sites` joins the nodes and the witness, `road` joins the nodes and the cabinets.
+# The network `sites` joins the nodes and the witness. Each node has a network of its own to the
+# cabinets, so that nodes do not find each other that way.
 
 name: caudalis-lab
 
@@ -68,12 +69,15 @@ x-etcd-environment: &etcd-environment
 
 networks:
   sites:
-  road:
+  road-a1:
+  road-a2:
+  road-b1:
+  road-b2:
 
 services:
   a1:
     <<: *machine
-    networks: [sites, road]
+    networks: [sites, road-a1]
     ports: ["127.0.0.1:${A1_API:-8101}:8080"]
   etcd-a1:
     <<: *etcd
@@ -93,7 +97,7 @@ services:
 
   a2:
     <<: *machine
-    networks: [sites, road]
+    networks: [sites, road-a2]
     ports: ["127.0.0.1:${A2_API:-8102}:8080"]
   etcd-a2:
     <<: *etcd
@@ -113,7 +117,7 @@ services:
 
   b1:
     <<: *machine
-    networks: [sites, road]
+    networks: [sites, road-b1]
     ports: ["127.0.0.1:${B1_API:-8103}:8080"]
   etcd-b1:
     <<: *etcd
@@ -133,7 +137,7 @@ services:
 
   b2:
     <<: *machine
-    networks: [sites, road]
+    networks: [sites, road-b2]
     ports: ["127.0.0.1:${B2_API:-8104}:8080"]
   etcd-b2:
     <<: *etcd
@@ -165,7 +169,7 @@ services:
 
   fp1:
     <<: *machine
-    networks: [road]
+    networks: [road-a1, road-a2, road-b1, road-b2]
   nats-fp1:
     <<: *nats
     network_mode: service:fp1
@@ -185,7 +189,7 @@ services:
 
   fp2:
     <<: *machine
-    networks: [road]
+    networks: [road-a1, road-a2, road-b1, road-b2]
   nats-fp2:
     <<: *nats
     network_mode: service:fp2

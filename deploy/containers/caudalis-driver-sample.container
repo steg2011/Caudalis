@@ -18,7 +18,14 @@ DropCapability=all
 
 [Service]
 Restart=always
+# Soon at first, and less often if it goes on crashing.
 RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+# Whatever is wrong with a plugin, the agent beside it needs room (ADR 0010).
+MemoryMax=128M
+TasksMax=64
+CPUQuota=50%
 
 [Install]
 WantedBy=multi-user.target

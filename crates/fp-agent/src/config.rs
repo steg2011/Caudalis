@@ -204,7 +204,7 @@ mod tests {
             ("state t", "line 5: state: may be given only once"),
             ("site a y:1", "this site is there already"),
             ("site b", "needs a bus server"),
-            ("site b here", "here"),
+            ("site b x:port", "x:port"),
             ("device s speed fast\ndriver d s", "fast"),
             ("device s door open\ndriver d s", "speed, lane or message"),
             ("device l lane shut\ndriver d l", "a lane is"),

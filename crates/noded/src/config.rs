@@ -145,7 +145,7 @@ mod tests {
         for (added, problem) in [
             ("node b", "line 9: node: may be given only once"),
             ("site-node a s c:1", "there already"),
-            ("site-node b s c", "c"),
+            ("site-node b s x:port", "x:port"),
             ("plugin p\nplugin p", "there already"),
             ("api 8080", "8080"),
             ("colour red", "no such setting"),

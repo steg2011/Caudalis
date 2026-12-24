@@ -49,6 +49,8 @@ jobs:
       - run: |
           docker pull --quiet gcr.io/etcd-development/etcd:v3.6.7
           docker pull --quiet nats:2.12-alpine
+          docker pull --quiet debian:trixie-slim
       - run: just integration
+      - run: just lab-test
       - name: Nothing is left behind
         run: test -z "$(docker ps --all --quiet --filter label=caudalis-lab)"

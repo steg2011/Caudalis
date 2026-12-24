@@ -31,7 +31,7 @@ pub fn wanted(
             let address = address.parse().map_err(|_| USAGE)?;
             Ok(Wanted::Probe(address, what.to_owned()))
         }
-        ([file], _) if !file.starts_with('-') => Ok(Wanted::Run(file.into())),
+        ([file], _) if !file.starts_with('-') && *file != "health" => Ok(Wanted::Run(file.into())),
         ([], Some(file)) => Ok(Wanted::Run(file.into())),
         _ => Err(USAGE),
     }
