@@ -76,11 +76,20 @@ fn inv_18_a_plan_outlives_the_road_it_was_made_for() {
     assert!(world.controller().unwrap().as_str().starts_with('b'));
     assert_eq!(world.showing(sign.as_str()).as_ref(), Some(&shows.value));
 
-    // The other site keeps the sign as long as the plan does.
+    // Now no site has the sign, and all have to keep the way to it.
     world.assign_road("a", road);
-    world.run_for(seconds(5));
-    assert_eq!(version(&world, "a1"), 1);
+    world.run_for(seconds(20));
+    assert_eq!(version(&world, "a1"), newer);
+    assert_eq!(world.showing(sign.as_str()).as_ref(), Some(&shows.value));
+    // Also those that start only now, and see nothing at first.
+    let lost = world.controller().unwrap();
+    world.crash_node(&"a1".into());
+    world.start_node(&"a1".into());
+    world.crash_node(&lost);
+    world.run_for(seconds(20));
+    assert_ne!(world.controller().unwrap(), lost);
     world.clear_plan(&plan).unwrap();
+    world.start_node(&lost);
     world.run_for(seconds(20));
     assert_eq!(world.showing(sign.as_str()), text(""));
     for node in ["a1", "a2", "b1", "b2"] {
@@ -104,13 +113,87 @@ fn an_override_outlives_the_road_as_well() {
     assert!(world.operator_command(&sign, text("FOG").unwrap()));
     world.run_for(seconds(1));
     world.load_road(road);
-    world.run_for(seconds(5));
+    world.run_for(seconds(20));
     assert_eq!(world.showing(sign.as_str()), text("FOG"));
-    assert_eq!(version(&world, "a1"), 1);
+    assert_eq!(version(&world, "a1"), 2);
+    assert!(world.reaches(&"a1".into(), &sign));
     assert!(world.operator_release(&sign));
     world.run_for(seconds(20));
     assert_eq!(world.showing(sign.as_str()), text(""));
+    // Nobody can set it any more, so nobody has to reach it.
+    for node in ["a1", "a2", "b1", "b2"] {
+        assert!(!world.reaches(&node.into(), &sign), "{node}");
+    }
+    assert_eq!(check(&world.finish()), []);
+}
+
+/// AC5: a site that was away while the sign was set, and while it left the road, takes over. It
+/// has seen neither.
+#[test]
+fn a_site_that_was_away_can_release_what_the_other_set() {
+    let mut world = world();
+    world.run_for(seconds(2));
+    world.hand_over("b").ok();
+    world.run_for(seconds(3));
+    for node in ["a1", "a2"] {
+        world.crash_node(&node.into());
+    }
+    world.run_for(seconds(5));
+    let road = road_version(world.first_road(), 2);
+    let left_out = |sign: &&DeviceId| !road.signs().any(|s| s == *sign);
+    let sign = world.first_road().signs().find(left_out).unwrap().clone();
+    assert!(world.operator_command(&sign, text("FOG").unwrap()));
+    world.run_for(seconds(1));
+    world.load_road(road);
+    world.run_for(seconds(5));
+    for node in ["b1", "b2"] {
+        world.crash_node(&node.into());
+    }
+    for node in ["a1", "a2"] {
+        world.start_node(&node.into());
+    }
+    world.run_for(seconds(20));
+    let node = world.controller().unwrap();
+    assert!(node.as_str().starts_with('a'));
+    assert_eq!(version(&world, node.as_str()), 2);
+    assert_eq!(world.showing(sign.as_str()), text("FOG"));
+    assert!(world.operator_release(&sign));
+    world.run_for(seconds(20));
+    assert_eq!(world.showing(sign.as_str()), text(""));
+    // The other site might still set it, as far as this one knows.
+    world.run_for(seconds(60));
+    assert!(world.reaches(&node, &sign));
+    for node in ["b1", "b2"] {
+        world.start_node(&node.into());
+    }
+    world.run_for(seconds(20));
+    assert!(!world.reaches(&node, &sign));
+    assert_eq!(check(&world.finish()), []);
+}
+
+/// A9: control comes to the site where a version is staged before anybody has compared it.
+#[test]
+fn a_staged_version_waits_for_a_handover() {
+    let mut world = world();
+    world.run_for(seconds(2));
+    world.hand_over("a").ok();
+    world.run_for(seconds(3));
+    let road = road_version(world.first_road(), 2);
+    world.assign_road("a", road.clone());
+    world.run_for(seconds(20));
+    assert_eq!([version(&world, "a1"), version(&world, "a2")], [1, 1]);
+    // The other site has it too, so somebody has finished it.
+    world.assign_road("b", road.clone());
+    world.run_for(seconds(2));
+    assert_eq!([version(&world, "a1"), version(&world, "b2")], [2, 2]);
+    // Or control goes away.
+    let road = road_version(world.first_road(), 3);
+    world.assign_road("a", road);
+    world.run_for(seconds(2));
     assert_eq!(version(&world, "a1"), 2);
+    world.hand_over("b").unwrap();
+    world.run_for(seconds(5));
+    assert_eq!([version(&world, "a1"), version(&world, "b1")], [3, 2]);
     assert_eq!(check(&world.finish()), []);
 }
 
@@ -142,5 +225,12 @@ fn inv_30_the_gate_opens_for_a_new_version() {
     let other = counts(&world);
     assert!(other.may_take_over(4), "{other:?}");
     assert_eq!(other.changed, BTreeSet::from([fixture::CORRIDOR.into()]));
+    // The other site gets the same road. What was seen until now shows nothing of the limits.
+    world.assign_road("a", road_version(world.first_road(), 2));
+    world.run_for(seconds(25));
+    let same = counts(&world);
+    assert!(same.changed.is_empty() && same.compared <= 3, "{same:?}");
+    world.run_for(seconds(60));
+    assert!(counts(&world).may_take_over(4));
     assert_eq!(check(&world.finish()), []);
 }

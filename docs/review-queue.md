@@ -180,8 +180,10 @@ value it takes one from the configuration.
   the bus about new field processors; the database and a third cabinet in the lab.
 - **Confirm:** 011 A2 (users and plan rules are not versioned yet, though ADR 0008 lists them), A3
   (nobody has chosen replication and failover of the database), A5 (`stage` and `finish` need a
-  node in control that answers, with no way around), A7 (back after two stops within 60 s), A8 (a
-  version waits while a sign that it lacks is set), A10 (what the gate asks of a corridor that has
+  node in control that answers, with no way around), A7 (back after two stops within 60 s), A8 (nodes
+  keep the way to a sign that left the road until they know that nobody holds it), A8a (a device
+  moves to another field processor only by way of a version without it), A9 (a staged version does
+  not go live because the other site failed), A10 (what the gate asks of a corridor that has
   changed).
 - **Read first:** `deploy/README.md` under Versions of the road, then `crates/noded/src/versions.rs`
   and `crates/db/src/assignment.rs`.

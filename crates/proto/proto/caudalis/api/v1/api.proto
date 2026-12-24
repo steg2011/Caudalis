@@ -63,6 +63,9 @@ message RoadStatus {
   uint64 wanted = 3;
   // Why it does not.
   string problem = 4;
+  // Signs that are on no site's road any more, but that somebody may still hold. They can be
+  // released as before.
+  repeated string kept = 5;
 }
 
 message ShadowCount {

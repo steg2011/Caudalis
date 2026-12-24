@@ -49,7 +49,7 @@ impl History {
         let days = i32::try_from(days).unwrap_or(i32::MAX);
         let add = "SELECT add_retention_policy('measurement', make_interval(days => $1))";
         within(transaction.query(add, &[&days])).await?;
-        Ok(within(transaction.commit()).await?)
+        within(transaction.commit()).await
     }
 
     /// The last operator event of each epoch. There are no gaps before it.

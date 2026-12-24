@@ -20,7 +20,7 @@ use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest}
 use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, Welcome};
 use caudalis_proto::log::PeerMessage;
 use caudalis_proto::plugin::{LeaseAnswer, LeaseRequest};
-use caudalis_proto::{DeviceId, FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
+use caudalis_proto::{FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
@@ -43,6 +43,8 @@ const PLUGIN_STORE_TIMEOUT: Duration = Duration::from_millis(250);
 const STORE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How many messages, requests or events may wait.
 const CAPACITY: usize = 4_096;
+/// The same for measurements, which nobody has to read at once.
+const TELEMETRY: usize = 32_768;
 
 /// Where a node is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,6 +185,22 @@ pub enum NodeEvent {
     },
     /// Something an operator must be told.
     Alarm(Alarm),
+    /// An operator asked for a handover.
+    HandoverAsked {
+        /// Who.
+        operator: String,
+        /// The site that is to take control.
+        to: SiteId,
+        /// Why not, if it was refused.
+        refused: Option<String>,
+    },
+    /// The node runs another version of the road.
+    RoadTaken {
+        /// The version.
+        version: u64,
+        /// The assignment in the database that brought it.
+        assignment: u64,
+    },
 }
 
 /// The node has stopped, or is stopping.
@@ -200,6 +218,7 @@ type Request = Box<dyn FnOnce(&mut Node) + Send>;
 pub struct NodeHandle {
     requests: mpsc::Sender<Request>,
     events: broadcast::WeakSender<NodeEvent>,
+    telemetry: broadcast::WeakSender<Telemetry>,
 }
 
 impl NodeHandle {
@@ -230,16 +249,10 @@ impl NodeHandle {
         answer.await.map_err(|_| Stopped)
     }
 
-    /// Has the node run another version of the road. The routes must include those of the
-    /// version that the other site runs (spec 011, A8).
-    ///
-    /// Refuses if one of the signs in use would have no route any more, and names them all.
-    /// `road` is `None` if only the routes change.
-    pub async fn load_road(
-        &self,
-        road: Option<RoadModel>,
-        routes: Routes,
-    ) -> Result<Result<(), BTreeSet<DeviceId>>, Stopped> {
+    /// Has the node run another version of the road. The routes must include those of the version
+    /// that the other site runs, and those that [`caudalis_gateway::to_keep`] names (spec 011,
+    /// A8). `road` is `None` if only the routes change.
+    pub async fn load_road(&self, road: Option<RoadModel>, routes: Routes) -> Result<(), Stopped> {
         self.with(|node| node.load_road(road, routes)).await
     }
 
@@ -252,20 +265,25 @@ impl NodeHandle {
             .await
     }
 
-    /// The signs in use that would have no route any more, for which
-    /// [`load_road`](Self::load_road) would refuse these routes.
-    pub async fn would_lose(&self, routes: Routes) -> Result<BTreeSet<DeviceId>, Stopped> {
-        self.with(move |node| {
-            let used = node.core.signs_in_use(node.clock.now().uptime);
-            node.gateway.would_lose(&routes, &used)
-        })
-        .await
-    }
-
     /// Everything that happens from now on.
     pub fn events(&self) -> Result<broadcast::Receiver<NodeEvent>, Stopped> {
         let events = self.events.upgrade().ok_or(Stopped)?;
         Ok(events.subscribe())
+    }
+
+    /// Everything that the field processors measure and show from now on.
+    pub fn telemetry(&self) -> Result<broadcast::Receiver<Telemetry>, Stopped> {
+        let telemetry = self.telemetry.upgrade().ok_or(Stopped)?;
+        Ok(telemetry.subscribe())
+    }
+
+    /// Lets everybody who listens to [`events`](Self::events) know of something that the node
+    /// cannot see itself.
+    pub fn tell(&self, event: NodeEvent) {
+        if let Some(events) = self.events.upgrade() {
+            // There may be nobody listening.
+            let _ = events.send(event);
+        }
     }
 }
 
@@ -333,9 +351,11 @@ pub async fn start(
     let (plugin_answers, answers) = mpsc::channel(CAPACITY);
     let (request_sender, requests) = mpsc::channel(CAPACITY);
     let (events, _) = broadcast::channel(CAPACITY);
+    let (telemetry, _) = broadcast::channel(TELEMETRY);
     let handle = NodeHandle {
         requests: request_sender,
         events: events.downgrade(),
+        telemetry: telemetry.downgrade(),
     };
     let links = config.nodes.iter().map(|(id, node)| {
         let subjects = if *id == config.id {
@@ -378,6 +398,7 @@ pub async fn start(
         member: Arc::default(),
         store_replies: reply_sender,
         events,
+        telemetry,
     };
     let runner = Runner {
         node,
@@ -446,6 +467,7 @@ struct Node {
     member: Arc<AtomicUsize>,
     store_replies: mpsc::Sender<StoreReply>,
     events: broadcast::Sender<NodeEvent>,
+    telemetry: broadcast::Sender<Telemetry>,
 }
 
 impl Node {
@@ -520,15 +542,9 @@ impl Node {
         }
     }
 
-    fn load_road(
-        &mut self,
-        road: Option<RoadModel>,
-        routes: Routes,
-    ) -> Result<(), BTreeSet<DeviceId>> {
-        let used = self.core.signs_in_use(self.clock.now().uptime);
-        let fields = routes.values().cloned().collect();
-        self.gateway.load(routes, &used)?;
-        self.fields = fields;
+    fn load_road(&mut self, road: Option<RoadModel>, routes: Routes) {
+        self.fields = routes.values().cloned().collect();
+        self.gateway.load(routes);
         // Whoever is on neither road any more has no session. One that comes back says hello.
         let gone = self
             .sessions
@@ -540,7 +556,6 @@ impl Node {
             info!(node = %self.id, version = road.version, "another road");
             self.core.load_road(road);
         }
-        Ok(())
     }
 
     fn dispatch(&mut self, dispatches: Vec<Dispatch>) {
@@ -602,8 +617,12 @@ impl Node {
             }
             (Some("node"), _, Some("report")) => StateReport::decode(payload)
                 .map(|report| self.core.on_report(self.clock.now().uptime, &report)),
-            (Some("node"), _, Some("telemetry")) => Telemetry::decode(payload)
-                .map(|telemetry| self.core.on_telemetry(self.clock.now().wall, &telemetry)),
+            (Some("node"), _, Some("telemetry")) => Telemetry::decode(payload).map(|telemetry| {
+                self.core.on_telemetry(self.clock.now().wall, &telemetry);
+                if self.telemetry.receiver_count() > 0 {
+                    let _ = self.telemetry.send(telemetry);
+                }
+            }),
             (Some("node"), _, Some("peer")) => PeerMessage::decode(payload)
                 .map(|message| self.core.on_peer(self.clock.now().uptime, &message)),
             (Some("plugin"), Some(plugin), Some("lease")) => {

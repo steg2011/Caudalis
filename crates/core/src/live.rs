@@ -13,7 +13,7 @@ pub const STALE_AFTER: Duration = Duration::from_secs(12);
 /// How long a field processor must have been silent before any other start of it is believed,
 /// even one that by its clock and its counts is earlier: its disk or its clock may have been
 /// lost. Longer than any message can be on its way.
-const FORGET_AFTER: Duration = Duration::from_secs(60);
+pub const FORGET_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 struct Live {
@@ -37,9 +37,19 @@ pub struct LiveState {
     devices: BTreeMap<DeviceId, Live>,
     /// Counts the times that something changed.
     changes: u64,
+    /// When this node began to listen.
+    since: Uptime,
 }
 
 impl LiveState {
+    /// Knows nothing yet.
+    pub fn new(since: Uptime) -> Self {
+        Self {
+            since,
+            ..Self::default()
+        }
+    }
+
     /// Takes a report. Reports may arrive twice or out of order.
     pub fn on_report(&mut self, now: Uptime, report: &StateReport) {
         let version = (report.revision, report.serial);
@@ -114,6 +124,12 @@ impl LiveState {
     pub fn heard(&self, now: Uptime, device: &DeviceId) -> bool {
         let live = self.devices.get(device);
         live.is_some_and(|live| now.since(live.heard_at) < STALE_AFTER)
+    }
+
+    /// How long nobody has reported on this device. Since this node began to listen, if nobody ever has.
+    pub fn silent_for(&self, now: Uptime, device: &DeviceId) -> Duration {
+        let live = self.devices.get(device);
+        now.since(live.map_or(self.since, |live| live.heard_at))
     }
 
     /// Has this device been reported on lately, and later than the given moment? Not if the

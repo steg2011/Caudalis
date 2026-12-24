@@ -62,6 +62,12 @@ impl Extent {
     }
 }
 
+impl From<BTreeMap<u64, u64>> for Extent {
+    fn from(last: BTreeMap<u64, u64>) -> Self {
+        Self(last)
+    }
+}
+
 impl From<&[log::EventId]> for Extent {
     fn from(last: &[log::EventId]) -> Self {
         Self(last.iter().map(|id| (id.epoch, id.index)).collect())

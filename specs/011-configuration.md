@@ -25,29 +25,44 @@ once. A node never needs the database to run.
   node, because how operators prove who they are is an open question. The plan rules are a part
   of the release.
 - A3. ADR 0008 asks for one writable primary with one-way replication and automated failover. A
-  node is given several servers and reads from the first that answers, so a replica will do. The
+  node is given several servers and reads from any that answers, so a replica will do. The
   tool that writes needs the primary. Replication and failover are those of Postgres and of
   whatever supervises it, which no document chooses, so this milestone does not set them up.
+  Assignments are numbered. A node ignores one that is older than what it has, because a replica
+  may lag, and the status says so.
 - A4. `assignment` in the database says for each site which version it is to run, and which one it
-  ran before. That is all that staging, activating and reverting change.
+  ran before. That is all that staging, activating and reverting change. Version 0 is the
+  `road.conf` of each node, which it runs if nothing was assigned.
 - A5. The order of ADR 0011 is kept by the tool: `stage` gives a version to the site that is not
-  in control. `finish` gives it to the other site, once the first one has control and runs it.
-  `revert` gives each site back what it had, at any time and in any order. The tool asks the
-  nodes who has control. If they do not answer, it refuses to stage or finish, and there is no
-  way around that. `revert` never asks.
+  in control. Until that site has control, another version can take the place of a staged one.
+  `finish` gives it to the other site, once the first one has control and runs it. `revert`
+  undoes the last of these steps at any time, and both sites then have the same version again.
+  It goes back one step only: nobody can tell whether an older version would still work. The tool
+  asks the nodes who has control. If they do not answer, it refuses to stage or finish, and there
+  is no way around that. `revert` never asks.
 - A6. A node reads its assignment every 2 s and checks a new version completely before it uses any
   of it. It keeps the text on its own disk and starts from there, so the database can be away.
 - A7. A node goes back to its last known good version by itself, if it stopped twice while it was
   trying a new one, or refused it. It does not try that version again until somebody assigns it
   anew. A version is good once the node has run with it for 60 s *(config)*. Only the node's own
-  running counts: whether the traffic is better is for people to judge.
-- A8. A sign that an operator has set must stay reachable until it is released, even if a new
-  version does not have it. So a node knows the routes of the version it runs and those of the
-  other site's version, whose plans it may inherit. It refuses, for as long as that is so, an
-  assignment after which a sign in use would be in neither, and alarms.
-- A9. A node in control takes a new version at once, like any other node: confirmed plans keep
-  their values (INV-18), and open proposals are made anew. With A5 that only happens on
-  `revert`, or on `finish` after an unplanned takeover.
+  running counts: whether the traffic is better is for people to judge. A stop in good order does
+  not count, nor does one before the node has read the version.
+- A8. A sign that an operator or a plan has set must stay reachable until it is released, even if
+  a new version does not have it. So a node knows the routes of the version it runs and those of
+  the other site's version, whose plans it may inherit. When a sign is in neither any more, the
+  node keeps the way to it, also over a restart, until it has evidence that nobody holds it: every
+  node runs what it was assigned, the event log is up to date and does not name the sign, and its
+  field processor has reported that nothing is set. No version waits for that. The status lists
+  these signs. A cabinet that is gone for good stays on that list, which does no harm.
+- A8a. For the same reason a device may not be on one field processor in one version and on
+  another in the next. The tool and the nodes refuse that. It has to leave the road with one
+  version and come back with a later one. The old way then counts until the sign is free, or until
+  its old field processor has been silent for 60 s.
+- A9. A version that only its own site is to run goes live by a handover, whose gate asks for
+  evidence (ADR 0011). So a node does not take it if its site is in control, for instance because
+  the other site has failed, or if it does not know who is. Everything else a node in control
+  takes at once, like any other node: confirmed plans keep their values (INV-18), and open
+  proposals are made anew.
 - A10. ADR 0011 has a mismatch in shadow block a change of the configuration, but two nodes with
   different roads must differ (006 A12). So the steps of a corridor are compared if the corridor
   is the same in both versions, whatever their numbers. For one that has changed, the gate asks
@@ -55,8 +70,8 @@ once. A node never needs the database to run.
   the status names it, so that whoever hands over knows what nobody compared.
 - A11. The field processors on the road model decide who may use a bus (spec 010, A4). A systemd
   unit writes the users again and reloads the bus whenever the node has taken a version. By A8 a
-  cabinet that a version leaves out keeps its rights until both sites run that version. To lock
-  one out at once, delete it from the file by hand.
+  cabinet that a version leaves out keeps its rights until both sites run that version and nobody
+  holds its signs. To lock one out at once, delete it from the file by hand.
 - A12. The database client is `tokio-postgres`. It and the SQL are in a crate of their own,
   `crates/db`, as etcd is. Changes of the schema are numbered files, applied by the tool and
   never by a node. A node has a user that can only read.
@@ -77,8 +92,8 @@ once. A node never needs the database to run.
   Test: `integration inv_15_18_the_road_changes_one_site_after_the_other`, `noded
   a_text_that_cannot_be_read_is_refused`.
 - [x] AC2: with a real Postgres: versions get numbers in order, also when two people add one at the
-  same time; `stage`, `finish` and `revert` follow A5 and refuse everything else; the user of a
-  node cannot write.
+  same time; `stage`, `finish` and `revert` follow A5 and refuse everything else, in any order;
+  the user of a node cannot write; a server that hangs does not hide another.
   Test: `integration versions_and_who_runs_them`, `db assignment::tests`.
 - [x] AC3 (INV-15): nodes start, run and hand over without the database. What was assigned
   meanwhile is taken when it is back.
@@ -91,7 +106,8 @@ once. A node never needs the database to run.
   incidents and outages; no plan changes, and every invariant holds. A sign in use is not lost
   (A8).
   Test: `sim tests/configuration.rs`, `sim random_runs_keep_every_invariant`, `gateway
-  inv_18_a_sign_in_use_keeps_its_route`.
+  inv_18_the_way_to_a_sign_is_kept`, `noded
+  inv_18_signs_can_be_reached_after_they_are_gone`.
 - [x] AC6 (INV-30): the gate opens after a change on one corridor, and stays shut for a mismatch on
   any corridor that is the same.
   Test: `core inv_30_a_corridor_that_has_changed_asks_for_new_evidence`, `sim
@@ -105,7 +121,7 @@ once. A node never needs the database to run.
 
 ## Plan
 
-1. `core`, `control`: compare by corridor, refuse a road that lacks a sign in use (AC5, AC6).
+1. `core`, `control`: compare by corridor, keep the way to a sign in use (AC5, AC6).
 2. `db`: connection, schema, versions and assignments (AC2).
 3. `node`: the versions on disk, trying and going back (AC1, AC3, AC4).
 4. `cli`: the program `caudalis` with `config add, list, show, stage, finish, revert, migrate`.
@@ -113,9 +129,11 @@ once. A node never needs the database to run.
 
 ## Handoff
 
-- **Done:** all of the plan.
-- **Next:** review by a fresh agent, then milestone M12, spec 012.
+- **Done:** all of the plan, and what a review by a fresh agent found.
+- **Next:** milestone M12, spec 012.
 - **Failing:** nothing known.
 - **Blocked:** nothing.
-- The first version ever has none before it, so `revert` cannot take it back. A node that cannot
-  use it goes back to the file by itself.
+- Not covered: a node that cannot read the database does not hear of a sign that is only in a
+  newer version of the other site, and could not release it after a takeover. The status of the
+  node shows the older version, and M14 should ask for it before a handover.
+- Not covered: a node with a new disk does not know the signs that the others keep the way to.

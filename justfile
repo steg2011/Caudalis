@@ -52,7 +52,7 @@ lab-play *args:
     deploy/lab/play {{args}}
 
 lab-down:
-    docker compose -f deploy/lab/compose.yaml down --volumes --timeout 0
+    docker compose -f deploy/lab/compose.yaml --profile "*" down --volumes --timeout 0
 
 # Starts a lab of its own, plays outages in it and removes it.
 lab-test: _lab-image

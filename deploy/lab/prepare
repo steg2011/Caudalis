@@ -33,6 +33,7 @@ certificates() {
   done
   identity etcd-authorities w etcd-w w 127.0.0.1
   identity authorities a db
+  identity authorities b db-b
   identity authorities a admin
   for field in fp1 fp2 fp3; do
     identity authorities a "field-$field"
@@ -44,11 +45,11 @@ certificates() {
       mv "$run/$name" "$run/$name-$field"
     done
   done
-  touch "$run/complete-11"
+  touch "$run/complete-12"
 }
 
 # They are valid for 30 days.
-if [ ! -e "$run/complete-11" ] || [ -n "$(find "$run/complete-11" -mtime +20)" ]; then
+if [ ! -e "$run/complete-12" ] || [ -n "$(find "$run/complete-12" -mtime +20)" ]; then
   certificates
 fi
 

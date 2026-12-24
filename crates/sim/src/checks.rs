@@ -294,6 +294,11 @@ fn knowledge(history: &History, found: &mut Vec<Violation>) {
             Event::Showed { device, value, .. } => {
                 showing.insert(device, value);
             }
+            Event::OutOfReach { node, device } => found.push(Violation {
+                rule: "reach",
+                at: *at,
+                detail: format!("{node} is in control and has no way to {device}, which is set"),
+            }),
             Event::Known {
                 node,
                 device,

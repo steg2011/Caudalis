@@ -20,8 +20,8 @@ use crate::journal::{corridor_of, incident_event, plan_event, sign};
 use crate::projection::{incident_entity, override_entity, plan_entity};
 use crate::shadow::Shadow;
 use crate::{
-    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, LiveState, LogStore, NotInControl,
-    Order, Projection, Replica, STALE_AFTER, ShadowCounts,
+    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, FORGET_AFTER, LiveState, LogStore,
+    NotInControl, Order, Projection, Replica, STALE_AFTER, ShadowCounts,
 };
 
 /// PROVISIONAL. The default of `plan_timeout` is an open question in `docs/architecture.md`,
@@ -136,8 +136,21 @@ pub enum PlanStatus {
 pub struct RoadSource {
     /// The assignment in the database that brought it, or 0 for the file of the installation.
     pub assignment: u64,
+    /// It has worked for long enough, so the node will not go back by itself.
+    pub settled: bool,
+    /// Signs that no road has any more, but that somebody may still hold.
+    pub kept: BTreeSet<DeviceId>,
     /// The version that the node should run instead, and why it does not.
     pub missed: Option<(u64, String)>,
+}
+
+/// Why a node leaves a version of the road that is staged at its site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Staged {
+    /// Its site is in control.
+    InControl,
+    /// It has not heard yet which site is.
+    Unknown,
 }
 
 /// Something an operator must be told.
@@ -287,6 +300,8 @@ pub struct SiteCore<S> {
     shadow: Shadow,
     proposals: BTreeMap<ProposalId, Proposal>,
     last_proposal: u64,
+    /// This proposal and those before it were made for another road.
+    outdated: u64,
     last_plan: u64,
     /// Plans sent in this tenure.
     plans: BTreeMap<PlanId, SentPlan>,
@@ -315,11 +330,12 @@ impl<S: LogStore> SiteCore<S> {
             shadow: Shadow::new(config.speed_rules.clone(), config.release.clone()),
             config,
             commander,
-            live: LiveState::default(),
+            live: LiveState::new(replica.started_at()),
             replica,
             planner,
             proposals: BTreeMap::new(),
             last_proposal: 0,
+            outdated: 0,
             last_plan: 0,
             plans: BTreeMap::new(),
             tenure: None,
@@ -546,10 +562,13 @@ impl<S: LogStore> SiteCore<S> {
         self.commander.issue(now, device, Order::algorithm(value))
     }
 
-    /// Replaces the road model. Plans already confirmed are not touched (INV-18).
+    /// Replaces the road model. Plans already confirmed are not touched (INV-18). Proposals
+    /// that are open cannot be confirmed any more.
     ///
-    /// The gateway must agree first: see [`signs_in_use`](Self::signs_in_use).
+    /// The gateway must keep the way to every sign that the last road had: see
+    /// [`let_go`](Self::let_go).
     pub fn load_road(&mut self, road: RoadModel) {
+        self.outdated = self.last_proposal;
         self.shadow.on_road(&self.planner.road, &road);
         self.plan_event(PlanEvent::Road(road));
     }
@@ -565,6 +584,8 @@ impl<S: LogStore> SiteCore<S> {
                 problem: problem.clone(),
             });
         }
+        self.replica
+            .tell_road(source.settled.then_some(source.assignment));
         self.road_source = source;
     }
 
@@ -573,22 +594,60 @@ impl<S: LogStore> SiteCore<S> {
         &self.road_source
     }
 
-    /// The signs that a plan or an operator has set, as far as this node knows. Somebody must
-    /// be able to release them, whatever the road model says (spec 011, A8).
-    pub fn signs_in_use(&self, now: Uptime) -> BTreeSet<DeviceId> {
-        let active = self.active_plans(now);
-        let mut used: BTreeSet<_> = active.into_values().flat_map(|p| p.into_keys()).collect();
-        let logged = self.projection();
-        for plan in logged.plans().into_values() {
-            used.extend(plan.signs.iter().map(|s| DeviceId::new(&s.device_id)));
+    /// Which of these signs nobody has to reach any more, although a road had them on which this
+    /// node or another may have set them (spec 011, A8). `kept` says which field processor each
+    /// one is on, and whether the present road has it on another. `assigned` is the assignment
+    /// that each site is to run.
+    ///
+    /// Not hearing of a sign says nothing about it. It is let go of only if its field processor
+    /// has said that nobody holds it, and no node can set it any more.
+    pub fn let_go<'a>(
+        &self,
+        now: Uptime,
+        kept: impl IntoIterator<Item = (&'a DeviceId, bool)>,
+        assigned: &BTreeMap<SiteId, u64>,
+    ) -> BTreeSet<DeviceId> {
+        let mut others = self.replica.roads();
+        let done = others.all(|(site, runs)| runs.is_some() && runs == assigned.get(site).copied());
+        if !done || !self.replica.ready() {
+            return BTreeSet::new();
         }
-        used.extend(logged.overrides().into_keys());
-        let set = self.live.devices().filter(|(_, report)| {
-            let slots = report.slots.as_ref();
-            slots.is_some_and(|slots| slots.operator.is_some())
-        });
-        used.extend(set.map(|(sign, _)| sign.clone()));
-        used
+        let active = self.active_plans(now);
+        let logged = self.projection();
+        let (plans, overrides) = (logged.plans(), logged.overrides());
+        let wanted = |sign: &DeviceId| {
+            let mut plans = plans.values().flat_map(|plan| &plan.signs);
+            overrides.contains_key(sign)
+                || active.values().any(|plan| plan.contains_key(sign))
+                || plans.any(|s| s.device_id == sign.as_str())
+        };
+        let free = |sign: &DeviceId, moved: bool| {
+            // Its new field processor cannot be told anything as long as the old one counts.
+            if moved && self.live.silent_for(now, sign) >= FORGET_AFTER {
+                return true;
+            }
+            let slots = self.live.device(sign).and_then(|r| r.slots.as_ref());
+            let holds = slots.is_none_or(|slots| {
+                slots.operator.is_some() || !slots.plans.is_empty() || slots.algorithm.is_some()
+            });
+            self.live.heard_since(now, sign, Uptime::default()) && !holds && !wanted(sign)
+        };
+        kept.into_iter()
+            .filter(|(sign, moved)| free(sign, *moved))
+            .map(|(sign, _)| sign.clone())
+            .collect()
+    }
+
+    /// Whether this node may take a version of the road that only its own site is to run. Such a
+    /// version goes live by a handover, whose gate asks for evidence (ADR 0011), and not because
+    /// control has come here already.
+    pub fn may_take_staged(&self) -> Result<(), Staged> {
+        let lease = self.commander.lease();
+        match lease.last_site() {
+            Some(site) if site == lease.site() => Err(Staged::InControl),
+            Some(_) => Ok(()),
+            None => Err(Staged::Unknown),
+        }
     }
 
     /// Works out a response to an incident, whether a person or a detector reported it.
@@ -667,7 +726,7 @@ impl<S: LogStore> SiteCore<S> {
         }
         let usable = |device| self.live.available(now.uptime, device);
         if proposal.active != self.active_plans(now.uptime)
-            || proposal.road_version != self.planner.road.version
+            || id.0 <= self.outdated
             || !proposal.devices.keys().all(usable)
             || proposal.skipped.iter().any(usable)
         {

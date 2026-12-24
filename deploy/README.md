@@ -89,12 +89,31 @@ database is outside the control path: without it only this section stops working
 5. Hand over with `POST /v1/handover`. The new version now drives the road.
 6. `caudalis config finish` gives it to the other site.
 
-`caudalis config revert` takes the last version away again, before or after step 6. A node that
-stops twice while it tries a version goes back by itself and raises an alarm. So does one that
-cannot read it. The very first version has none before it to go back to.
+`caudalis config revert` takes the last version away again, before or after step 6, but only one
+step. A node that stops twice while it tries a version goes back by itself and raises an alarm. So
+does one that cannot read it. If a staged version turns out to be wrong, stage a better one, or
+revert.
 
-A sign that an operator or a plan has set must be released before a version without it can be
-taken. The status says which one it is.
+A sign that an operator or a plan has set can still be released after a version without it has
+come. The status lists such signs under `kept` until nobody holds them.
+
+A device cannot move to another field processor in one step. Add a version without it, finish it,
+and then add one that has it in the new place.
+
+If control goes to the site where a version is staged before that site has taken it, because the
+other site has failed for instance, it goes on with the version it had, and the status says so.
+Hand over or revert.
+
+If the database had to be restored from a backup, the nodes may know later assignments than it
+does. They keep what they run and say so in the status. The numbers have to go on from there. The
+file `versions/state` of each node has them at `now`: take the highest, 57 for example, and run
+
+```sql
+ALTER TABLE assignment ALTER COLUMN serial RESTART WITH 58;
+```
+
+as `postgres`. Then `add` the road that is to run once more, and `stage` and `finish` that.
+If a node knows it and the database does not, it is in the folder `versions` of the node.
 
 ## Lab
 

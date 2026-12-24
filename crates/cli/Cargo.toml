@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 caudalis-api.workspace = true
 caudalis-db.workspace = true
+caudalis-gateway.workspace = true
 caudalis-host.workspace = true
 caudalis-noded.workspace = true
 caudalis-proto.workspace = true

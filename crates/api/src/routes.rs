@@ -17,8 +17,9 @@ use caudalis_core::{
     NotInControl, ProposalId, ProposeError, SiteCore, incident_event,
 };
 use caudalis_host::random;
+use caudalis_node::NodeEvent;
 use caudalis_proto::field::OutputValue;
-use caudalis_proto::{DeviceId, IncidentId, Now, PlanId, api, log};
+use caudalis_proto::{DeviceId, IncidentId, Now, PlanId, SiteId, api, log};
 use prost::{Message, Name};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -618,9 +619,10 @@ async fn hand_over<S: Site>(
     State(shared): State<Shared<S>>,
     Asked(operator, asked): Asked<api::HandOver>,
 ) -> Answer<api::Done> {
-    let to = asked.to_site.as_str().into();
+    let to = SiteId::new(asked.to_site);
     info!(operator = operator.name, %to, "handover asked for");
-    act(&shared, &operator, move |core, now| {
+    let (name, site) = (operator.name.clone(), to.clone());
+    let done = act(&shared, &operator, move |core, now| {
         let done = core.hand_over(now.uptime, &to);
         done.map(|()| ((), Vec::new()))
             .map_err(|error| match error {
@@ -628,7 +630,13 @@ async fn hand_over<S: Site>(
                 HandoverError::NotReady => Failure::conflict("no_successor", error),
             })
     })
-    .await?;
+    .await;
+    shared.app.site.tell(NodeEvent::HandoverAsked {
+        operator: name,
+        to: site,
+        refused: done.as_ref().err().map(|f| f.error.message.clone()),
+    });
+    done?;
     Ok(Json(api::Done {}))
 }
 

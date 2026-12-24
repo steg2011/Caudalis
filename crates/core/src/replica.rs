@@ -70,6 +70,8 @@ struct Peer {
     ready: bool,
     /// How far its log went when it answered this node's present question.
     answer: Option<Extent>,
+    /// The assignment that brought the road that it runs for good, as far as it has said.
+    road: Option<u64>,
 }
 
 /// One node's copy of the event log, and the picture it builds from it.
@@ -96,6 +98,9 @@ pub struct Replica<S> {
     behind: Option<(Uptime, Extent)>,
     /// Parts of one corridor that have come.
     parts: Vec<Corridor>,
+    /// See [`tell_road`](Self::tell_road).
+    road: Option<u64>,
+    started_at: Uptime,
     /// The operator knows that the disk fails.
     disk_failed: bool,
     ticked_at: Uptime,
@@ -128,6 +133,8 @@ impl<S: LogStore> Replica<S> {
             heard_at: sites.map(|site| (site.clone(), now)).collect(),
             behind: None,
             parts: Vec::new(),
+            road: None,
+            started_at: now,
             ticked_at: now,
             silence: Duration::ZERO,
             deaf: false,
@@ -243,8 +250,32 @@ impl<S: LogStore> Replica<S> {
                 self.question
             },
             answer,
+            road_assignment: self.road,
         };
         self.send(to, Body::Status(status));
+    }
+
+    /// The first operator events after those that somebody has, who knows the last of each
+    /// epoch: at most `limit`, and as many as go into one message.
+    pub fn events_after(&self, known: &BTreeMap<u64, u64>, limit: usize) -> Vec<LogRecord> {
+        self.log.missing_from(&Extent::from(known.clone()), limit)
+    }
+
+    /// When this node started.
+    pub fn started_at(&self) -> Uptime {
+        self.started_at
+    }
+
+    /// The assignment that brought the road that this node runs, for the others. `None` while
+    /// it may go back to another.
+    pub fn tell_road(&mut self, assignment: Option<u64>) {
+        self.road = assignment;
+    }
+
+    /// The other nodes, and what they last said about the road that they run for good.
+    pub fn roads(&self) -> impl Iterator<Item = (&SiteId, Option<u64>)> {
+        let peers = self.config.peers.iter();
+        peers.map(|(id, site)| (site, self.peers.get(id).and_then(|peer| peer.road)))
     }
 
     /// Takes a message from another node. `active` says whether this node holds the lease.
@@ -343,6 +374,7 @@ impl<S: LogStore> Replica<S> {
             }
             peer.extent = extent;
             peer.ready = status.ready;
+            peer.road = status.road_assignment;
         }
         if status.question != 0 {
             self.send_status(from, status.question);

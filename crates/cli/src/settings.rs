@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use caudalis_db::Database;
@@ -12,8 +12,10 @@ use crate::{Failure, Nodes};
 pub struct Settings {
     /// The nodes and how to talk to them.
     pub nodes: Nodes,
-    /// The database, if there is one.
+    /// The database with the versions of the road, if there is one.
     pub database: Option<Database>,
+    /// The history of each site.
+    pub history: BTreeMap<SiteId, Database>,
 }
 
 /// Reads the settings. The operator's token is in a file of its own.
@@ -31,10 +33,11 @@ pub fn read_settings_file(file: &Path) -> Result<Settings, Failure> {
 fn parse(text: &str) -> Result<(Settings, PathBuf), BadSettings> {
     let mut once = Once::default();
     let (mut database, mut database_tls) = (None::<Line>, None);
+    let mut histories: Vec<Line> = Vec::new();
     let mut token = PathBuf::new();
     let mut nodes = Nodes::default();
     for line in read_settings(text)? {
-        if line.key() != "node" {
+        if !matches!(line.key(), "node" | "history") {
             once.check(&line)?;
         }
         match line.key() {
@@ -49,6 +52,7 @@ fn parse(text: &str) -> Result<(Settings, PathBuf), BadSettings> {
             "token" => token = line.path()?,
             "authorities" => nodes.authorities = Some(line.path()?),
             "database" => database = Some(line.clone()),
+            "history" => histories.push(line.clone()),
             "database-tls" => database_tls = Some(Tls::from_line(&line)?),
             "no-tls" => line.exactly::<0>().map(|_| ())?,
             _ => return Err(line.wrong("there is no such setting")),
@@ -69,17 +73,37 @@ fn parse(text: &str) -> Result<(Settings, PathBuf), BadSettings> {
     if sites.len() != 2 {
         return whole("needs the nodes of two sites");
     }
-    let database = match database {
+    let any = database.is_some() || !histories.is_empty();
+    if any && !plain && database_tls.is_none() {
+        return whole("a database needs database-tls");
+    }
+    let open = |line: &Line, settings: &str| {
+        Database::new(settings, database_tls.clone()).map_err(|error| line.wrong(error))
+    };
+    let mut history = BTreeMap::new();
+    for line in &histories {
+        let [site, settings] = line.exactly()?;
+        let site = SiteId::new(site);
+        if !sites.contains(&site) {
+            return Err(line.wrong("no node is at this site"));
+        }
+        if history.insert(site, open(line, settings)?).is_some() {
+            return Err(line.wrong("this site has a history already"));
+        }
+    }
+    let database = match &database {
         None => None,
         Some(line) => {
-            if !plain && database_tls.is_none() {
-                return whole("a database needs database-tls");
-            }
             let [settings] = line.exactly()?;
-            Some(Database::new(settings, database_tls).map_err(|error| line.wrong(error))?)
+            Some(open(line, settings)?)
         }
     };
-    Ok((Settings { nodes, database }, token))
+    let settings = Settings {
+        nodes,
+        database,
+        history,
+    };
+    Ok((settings, token))
 }
 
 #[cfg(test)]
@@ -94,6 +118,7 @@ mod tests {
         assert_eq!(settings.nodes.all.len(), 4);
         assert_eq!(token, Path::new("/etc/caudalis/cli.token"));
         assert!(settings.database.is_some());
+        assert_eq!(settings.history.len(), 2);
     }
 
     #[test]
@@ -110,6 +135,12 @@ mod tests {
                 "needs database-tls",
             ),
             ("no-tls", "no-tls\ndatabase d", "database:"),
+            ("no-tls", "no-tls\nhistory c host=d", "no node is at"),
+            (
+                "no-tls",
+                "no-tls\nhistory a host=d\nhistory a host=e",
+                "has a history already",
+            ),
             ("b1 b", "b1 a", "two sites"),
             ("node b1", "node a1", "there already"),
             ("token t", "", "token is missing"),

@@ -40,6 +40,17 @@ pub struct Gateway {
     sessions: BTreeMap<FieldProcessorId, SessionId>,
 }
 
+/// The routes to signs that other routes lack or have elsewhere. A node goes on with these until
+/// it knows that nobody holds the sign, because it may have to release what an operator or a plan
+/// has set there, also after a takeover (spec 011, A8).
+pub fn to_keep(before: &Routes, after: &Routes, signs: &BTreeSet<DeviceId>) -> Routes {
+    let lost = before
+        .iter()
+        .filter(|(id, field)| signs.contains(*id) && after.get(*id) != Some(field));
+    lost.map(|(id, field)| (id.clone(), field.clone()))
+        .collect()
+}
+
 impl Gateway {
     /// Creates a gateway that serves the given devices.
     pub fn new(routes: Routes) -> Self {
@@ -49,27 +60,9 @@ impl Gateway {
         }
     }
 
-    /// Takes other routes. They must have those of the other site's road model too, because this
-    /// node has to release what the other site has set, after a takeover (spec 011, A8).
-    ///
-    /// Refuses if one of the signs in use would have no route any more, and names them all.
-    pub fn load(
-        &mut self,
-        routes: Routes,
-        in_use: &BTreeSet<DeviceId>,
-    ) -> Result<(), BTreeSet<DeviceId>> {
-        let lost = self.would_lose(&routes, in_use);
-        if !lost.is_empty() {
-            return Err(lost);
-        }
+    /// Takes other routes. They must include those that [`to_keep`] names.
+    pub fn load(&mut self, routes: Routes) {
         self.routes = routes;
-        Ok(())
-    }
-
-    /// The signs in use that would have no route any more.
-    pub fn would_lose(&self, routes: &Routes, in_use: &BTreeSet<DeviceId>) -> BTreeSet<DeviceId> {
-        let lost = |id: &&DeviceId| self.routes.contains_key(*id) && !routes.contains_key(*id);
-        in_use.iter().filter(lost).cloned().collect()
     }
 
     /// Which field processor each device is wired to.
@@ -206,23 +199,26 @@ mod tests {
     }
 
     #[test]
-    fn inv_18_a_sign_in_use_keeps_its_route() {
+    fn inv_18_the_way_to_a_sign_is_kept() {
         let mut gateway = gateway();
-        let without = Routes::from([("s1".into(), "fp1".into()), ("s4".into(), "fp4".into())]);
-        // Nobody ever had a route to s9, so none is lost.
-        let used = BTreeSet::from(["s1".into(), "s2".into(), "s9".into()]);
-        let refused = gateway.load(without.clone(), &used);
-        assert_eq!(refused, Err(BTreeSet::from(["s2".into()])));
-        let to_fp2 = Delivery::Forward("fp2".into());
-        assert_eq!(gateway.on_command(&command("s2")), to_fp2);
-        assert!(gateway.load(without.clone(), &["s1".into()].into()).is_ok());
-        assert_eq!(gateway.routes(), &without);
+        let to = |field: &str| Delivery::Forward(field.into());
+        let signs = ["s1", "s2", "s3"].map(DeviceId::new).into();
+        // s1 stays, s2 moves, s3 never was there, and what is no sign needs no keeping.
+        let mut before = gateway.routes().clone();
+        before.insert("d1".into(), "fp1".into());
+        let mut routes = Routes::from([("s1".into(), "fp1".into()), ("s2".into(), "fp1".into())]);
+        let kept = to_keep(&before, &routes, &signs);
+        assert_eq!(kept, Routes::from([("s2".into(), "fp2".into())]));
+        routes.extend(kept);
+        gateway.load(routes);
+        assert_eq!(gateway.on_command(&command("s2")), to("fp2"));
+        assert!(gateway.authorises(&"fp2".into(), "s2"));
+        assert!(!gateway.authorises(&"fp1".into(), "s2"));
+        // Without it, and the sessions go on.
+        gateway.load(Routes::from([("s1".into(), "fp1".into())]));
         let ack = refusal(gateway.on_command(&command("s2")));
         assert_eq!(ack.result(), AckResult::UnknownDevice);
-        assert!(!gateway.authorises(&"fp2".into(), "s2"));
-        // The sessions go on.
-        let to_fp1 = Delivery::Forward("fp1".into());
-        assert_eq!(gateway.on_command(&command("s1")), to_fp1);
+        assert_eq!(gateway.on_command(&command("s1")), to("fp1"));
     }
 
     #[test]

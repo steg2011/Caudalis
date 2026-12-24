@@ -4,6 +4,7 @@
 //! operator API and write to the database. What does not: anything that must go on by itself.
 
 mod config;
+mod history;
 mod nodes;
 mod settings;
 
@@ -24,12 +25,22 @@ pub const USAGE: &str = "usage: caudalis [--settings FILE] COMMAND
   config revert          take the last version away again, wherever it is
   config migrate         bring the database up to date, before the nodes of a new release
 
+  history events FROM UNTIL           what operators and nodes did, and alarms
+  history sign SIGN FROM UNTIL        what a sign showed, and why
+  history station STATION FROM UNTIL  what a detector station measured
+  history keep DAYS                   how long to keep measurements
+  history migrate                     bring the databases up to date, as above
+
+History comes from the databases of both sites. A time is one that Postgres can read, such as
+`2026-12-24 17:30` or `yesterday`. It is UTC, unless it says otherwise.
+
 The settings are in /etc/caudalis/cli.conf, or in the file that CAUDALIS_CLI names.";
 
 /// Does what the arguments say, and returns what to print.
 pub async fn run(settings: &Settings, author: &str, arguments: &[&str]) -> Result<String, Failure> {
     match arguments {
         ["config", rest @ ..] => config::run(settings, author, rest).await,
+        ["history", rest @ ..] => history::run(settings, rest).await,
         _ => Err(USAGE.into()),
     }
 }

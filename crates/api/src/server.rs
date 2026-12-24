@@ -9,13 +9,14 @@ use caudalis_core::{Dispatch, LogStore, SiteCore};
 use caudalis_host::{random, server_with};
 use caudalis_node::{Core, LogFile, NodeEvent, NodeHandle, Stopped};
 use caudalis_proto::Now;
+use caudalis_proto::api::HistoryStatus;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Builder;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
@@ -41,6 +42,8 @@ pub struct ApiConfig {
     pub tls: Option<(PathBuf, PathBuf)>,
     /// Who may use it. If there is nobody, nobody can.
     pub operators: Operators,
+    /// How it goes with the history, if the node writes one.
+    pub history: Option<watch::Receiver<HistoryStatus>>,
 }
 
 /// The node that the API serves.
@@ -56,6 +59,9 @@ pub trait Site: Send + Sync + 'static {
 
     /// Everything that happens from now on.
     fn events(&self) -> Result<broadcast::Receiver<NodeEvent>, Stopped>;
+
+    /// Lets those who listen know of something.
+    fn tell(&self, event: NodeEvent);
 }
 
 impl Site for NodeHandle {
@@ -71,6 +77,10 @@ impl Site for NodeHandle {
     fn events(&self) -> Result<broadcast::Receiver<NodeEvent>, Stopped> {
         Self::events(self)
     }
+
+    fn tell(&self, event: NodeEvent) {
+        Self::tell(self, event);
+    }
 }
 
 /// What every request needs.
@@ -79,6 +89,7 @@ pub(crate) struct App<S> {
     pub operators: Operators,
     /// Part of the IDs of proposals (spec 008, A8).
     pub start: u64,
+    history: Option<watch::Receiver<HistoryStatus>>,
     board: Mutex<Board>,
     reader: tokio::sync::Mutex<Reader>,
 }
@@ -103,7 +114,8 @@ impl<S: Site> App<S> {
             .act(move |core, now| ((look(core, now, seen), now.wall), Vec::new()));
         // From here on nothing waits, so a request that is given up loses no change.
         match tokio::time::timeout(HANGS, asked).await {
-            Ok(Ok(((look, seen), wall))) => {
+            Ok(Ok(((mut look, seen), wall))) => {
+                look.status.history = self.history.as_ref().map(|h| h.borrow().clone());
                 reader.seen = seen;
                 let mut alarms = Vec::new();
                 loop {
@@ -160,7 +172,7 @@ impl Api {
                     Err(error) => return error!(%error, "operator API not started"),
                 };
                 tokio::select! {
-                    () = run(site, config.operators, listener, config.tls) => {}
+                    () = run(site, config, listener) => {}
                     _ = stopped => {}
                 }
             });
@@ -191,19 +203,15 @@ impl Drop for Api {
     }
 }
 
-async fn run(
-    site: impl Site,
-    operators: Operators,
-    listener: TcpListener,
-    tls: Option<(PathBuf, PathBuf)>,
-) {
+async fn run(site: impl Site, config: ApiConfig, listener: TcpListener) {
     let Ok(events) = site.events() else {
         return;
     };
     let app = Arc::new(App {
         site,
-        operators,
+        operators: config.operators,
         start: random(),
+        history: config.history,
         board: Mutex::new(Board::new()),
         reader: tokio::sync::Mutex::new(Reader {
             seen: Seen::default(),
@@ -220,7 +228,7 @@ async fn run(
     };
     tokio::select! {
         () = refresh => {}
-        () = accept(app.clone(), listener, tls) => {}
+        () = accept(app.clone(), listener, config.tls) => {}
     }
 }
 

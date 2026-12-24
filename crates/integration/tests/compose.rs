@@ -122,7 +122,7 @@ impl Drop for Lab {
                 eprintln!("{said}");
             }
         }
-        let down = ["compose", "down", "--volumes", "--timeout=0"];
+        let down = ["compose", "--profile=*", "down", "--volumes", "--timeout=0"];
         if let Err(error) = self.run("docker", &down) {
             eprintln!("{error}");
         }
@@ -310,7 +310,7 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
     let [old, new] = sites(site.site_in_control());
     site.admin(&["stage", "1"]).unwrap();
     let refused = site.admin(&["finish"]);
-    assert!(refused.unwrap_err().contains("was not given a version"));
+    assert!(refused.unwrap_err().contains("was not given a new version"));
     site.hand_over(new);
     lab.wait_until("the version is finished", 30, || {
         site.admin(&["finish"]).is_ok()
@@ -326,7 +326,12 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
 
     // AC8: a new gantry, first at the site that is not in control.
     let (first, second) = (old, new);
+    // One of its nodes is away meanwhile (AC3).
+    lab.play(&["kill", nodes(first)[1]]);
     site.admin(&["stage", "2"]).unwrap();
+    site.wait_for(&nodes(first)[..1], 2);
+    lab.play(&["start", nodes(first)[1]]);
+    site.clients = NODES.map(|node| (node, lab.client(node))).to_vec();
     site.wait_for(&nodes(first), 2);
     assert_eq!(site.road(nodes(second)[0]), Some((1, String::new())));
     lab.play(&["users"]);
@@ -356,17 +361,20 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
     lab.wait_until("a sign is set", 10, || {
         site.set("speed4", Value::SpeedKmh(70))
     });
-    // The sign is on no other version, so nobody may lose it (A8).
+    // The sign is on no other version, but it can still be released (A8).
     lab.compose(&["up", "--detach", "--wait", "--no-recreate", "db"]);
     site.admin(&["revert"]).unwrap();
-    let node = nodes(first)[0];
-    lab.wait_until("the nodes wait for the sign", 20, || {
-        let road = site.road(node);
-        road.is_some_and(|(version, problem)| version == 2 && problem.contains("speed4"))
+    site.wait_for(&NODES, 1);
+    let kept = |node: &str| site.status(node).and_then(|s| s.road).map(|road| road.kept);
+    let speed4 = Some(vec!["speed4".to_owned()]);
+    lab.wait_until("the nodes keep the way to it only", 60, || {
+        NODES.iter().all(|node| kept(node) == speed4)
     });
     lab.wait_until("the sign shows it", 5, || {
         lab.sign("fp3", "speed4").0 == "speed 70"
     });
+    let refused = site.admin(&["revert"]).unwrap_err();
+    assert!(refused.contains("nothing to go back to"), "{refused}");
     let holder = lab.in_control(&site.clients).unwrap();
     let (_, client) = site
         .clients
@@ -375,7 +383,12 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
         .unwrap();
     let release = client.delete::<CommandSent>("/v1/devices/speed4/override");
     lab.runtime.block_on(release).unwrap();
-    site.wait_for(&NODES, 1);
+    lab.wait_until("the sign is released", 10, || {
+        lab.sign("fp3", "speed4").0 == "speed 100"
+    });
+    lab.wait_until("nobody needs the sign", 20, || {
+        NODES.iter().all(|node| kept(node) == Some(Vec::new()))
+    });
 
     // AC4: a version that stops the program. Here somebody else does.
     let good = |node: &str| {

@@ -9,7 +9,7 @@ mod assignment;
 mod connect;
 mod history;
 
-pub use assignment::{Assigned, NotNow, Standing, finish, revert, stage};
+pub use assignment::{Assigned, Change, NotNow, Standing, finish, revert, stage};
 pub use connect::{Database, DbError};
 pub use history::{
     Display, Entry, History, LARGEST_ANSWER, Logged, Merged, Station, extent_of, in_words, merge,
@@ -81,7 +81,7 @@ impl Session {
         Ok(added.unsigned_abs())
     }
 
-    /// Every version, newest first.
+    /// Every version, newest first. Number 0 stands for the file of the installation.
     pub async fn versions(&self) -> Result<Vec<Version>, DbError> {
         let all = "SELECT number, to_char(made_at, 'YYYY-MM-DD HH24:MI:SS TZ'), author, note
             FROM config_version ORDER BY number DESC";
@@ -97,7 +97,7 @@ impl Session {
         rows.iter().map(read).collect()
     }
 
-    /// The text of a version.
+    /// The text of a version. That of version 0 is not here.
     pub async fn road(&self, version: u64) -> Result<String, DbError> {
         let road = "SELECT road FROM config_version WHERE number = $1";
         let row = within(self.0.client.query_opt(road, &[&number(version)?])).await?;
@@ -114,7 +114,7 @@ impl Session {
     pub async fn assign(
         &mut self,
         author: &str,
-        change: impl FnOnce(&Standing) -> Result<Vec<(SiteId, u64, Option<u64>)>, NotNow>,
+        change: impl FnOnce(&Standing) -> Result<Change, NotNow>,
     ) -> Result<Standing, DbError> {
         let transaction = within(self.0.client.transaction()).await?;
         let lock = "LOCK TABLE assignment IN SHARE ROW EXCLUSIVE MODE";

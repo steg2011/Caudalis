@@ -459,6 +459,7 @@ impl Lab {
                 listen: ([127, 0, 0, 1], 0).into(),
                 operators,
                 tls: Some((tls.certificate, tls.key)),
+                history: None,
             };
             // It goes when this program goes.
             let api = Api::start(handle.clone(), api).unwrap();
@@ -473,6 +474,7 @@ impl Lab {
                         }
                         Ok(NodeEvent::Ended { epoch }) => record.add(Event::Ended { node, epoch }),
                         Ok(NodeEvent::Alarm(alarm)) => record.add(Event::Alarm { node, alarm }),
+                        Ok(_) => {}
                         Err(broadcast::error::RecvError::Lagged(n)) => panic!("lost {n} events"),
                         Err(broadcast::error::RecvError::Closed) => return,
                     }

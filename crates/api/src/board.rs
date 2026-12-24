@@ -111,17 +111,24 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
             .unwrap_or_default(),
         shadow: shadow.collect(),
         lab: core.lab(),
+        // The core knows nothing of it.
+        history: None,
         road: Some(RoadStatus {
             version: core.road().version,
             assignment: source.assignment,
             wanted: missed.map(|(version, _)| *version).unwrap_or_default(),
             problem: missed.map(|(_, why)| why.clone()).unwrap_or_default(),
+            kept: source
+                .kept
+                .iter()
+                .map(|sign| sign.as_str().to_owned())
+                .collect(),
         }),
     }
 }
 
 /// An alarm as the API shows it.
-fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
+pub fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
     let one = |device: &caudalis_proto::DeviceId| vec![device.as_str().to_owned()];
     let (kind, plan, devices, detail) = match alarm {
         CoreAlarm::NotAcknowledged { plan, devices } => (
