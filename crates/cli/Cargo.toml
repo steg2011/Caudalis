@@ -16,9 +16,13 @@ path = "src/main.rs"
 
 [dependencies]
 caudalis-api.workspace = true
+caudalis-core.workspace = true
 caudalis-db.workspace = true
 caudalis-gateway.workspace = true
 caudalis-host.workspace = true
 caudalis-noded.workspace = true
 caudalis-proto.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+[dev-dependencies]
+proptest.workspace = true

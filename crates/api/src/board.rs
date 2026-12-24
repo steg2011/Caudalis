@@ -93,6 +93,8 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
             mismatched: counts.mismatched,
             agreed: counts.agreed,
             apart: counts.apart,
+            quiet: counts.quiet,
+            no_detectors: counts.no_detectors,
             changed: counts.changed.iter().map(ToString::to_string).collect(),
         }
     });
@@ -116,6 +118,7 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
         road: Some(RoadStatus {
             version: core.road().version,
             assignment: source.assignment,
+            other_site: source.other_site,
             wanted: missed.map(|(version, _)| *version).unwrap_or_default(),
             problem: missed.map(|(_, why)| why.clone()).unwrap_or_default(),
             kept: source

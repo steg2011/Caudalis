@@ -66,6 +66,8 @@ message RoadStatus {
   // Signs that are on no site's road any more, but that somebody may still hold. They can be
   // released as before.
   repeated string kept = 5;
+  // The version that the other site is to run, as far as this node knows.
+  uint64 other_site = 6;
 }
 
 message ShadowCount {
@@ -81,6 +83,10 @@ message ShadowCount {
   bool apart = 5;
   // Corridors that are not the same in both versions of the road, so that nobody compared them.
   repeated string changed = 6;
+  // Steps for which neither node had a measurement, in the corridor that has the fewest.
+  uint64 quiet = 7;
+  // There is no detector on the road, so there is nothing to agree on.
+  bool no_detectors = 8;
 }
 
 // GET /v1/view: everything there is to see.

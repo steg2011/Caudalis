@@ -63,7 +63,8 @@ pub async fn run(settings: &Settings, author: &str, arguments: &[&str]) -> Resul
             let change = |now: &Standing| stage(now, &site, &in_control, number);
             let standing = session.assign(author, change).await?;
             let next = format!(
-                "Next: see in the status that site {site} runs it and compares well, and hand over."
+                "Next: `caudalis handover {site}`, which goes through once the nodes there have compared \
+                 long enough"
             );
             Ok(standing_text(&standing) + &next)
         }

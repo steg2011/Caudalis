@@ -85,9 +85,10 @@ database is outside the control path: without it only this section stops working
    and `pg_ident.conf`. Then `caudalis config migrate`, and again before each new release.
 2. `caudalis config add road.conf "what is new"` checks the file and gives it a number.
 3. `caudalis config stage 7` gives version 7 to the site that is not in control.
-4. See in `GET /v1/status` of its nodes that they run it (`road`), and how they compare
-   (`shadow`). `changed` names the corridors that nobody could compare.
-5. Hand over with `POST /v1/handover`. The new version now drives the road.
+4. `caudalis status` shows whether its nodes run it, and how they compare.
+5. `caudalis handover b` gives control to site b. The new version now drives the road. If the nodes
+   there have not compared long enough, it says so and changes nothing. A note names the corridors
+   that nobody could compare, because they have changed.
 6. `caudalis config finish` gives it to the other site.
 
 `caudalis config revert` takes the last version away again, before or after step 6, but only one
@@ -116,6 +117,25 @@ ALTER TABLE assignment ALTER COLUMN serial RESTART WITH 58;
 
 as `postgres`. Then `add` the road that is to run once more, and `stage` and `finish` that.
 If a node knows it and the database does not, it is in the folder `versions` of the node.
+
+## Upgrades
+
+`caudalis upgrade` says at any time what comes next, and why it has to wait. It changes nothing
+itself. The order is always the same (ADR 0011):
+
+1. Put the new release on the nodes of the site that is not in control, one after the other:
+   install the package and restart `caudalis-node`. `caudalis config migrate` and `caudalis history
+   migrate` come before, with the new `caudalis`.
+2. Those nodes now work out everything beside the one in control. After 360 steps, an hour, the
+   gate opens if there was never another result. If there was one, nothing opens it: put the old
+   release back and report it.
+3. `caudalis handover b`. It says how long that took.
+4. Leave the other site as it is for seven days. `caudalis handover a` goes back at once, without
+   asking the gate.
+5. Put the new release on the other site.
+
+`caudalis handover` is also for the change of the active site each month. Both sites run the same
+then, so the gate is not asked. Never run more than two releases at once.
 
 ## Availability
 

@@ -162,6 +162,8 @@ const CANARY: &str = "CANARY";
 pub struct RoadSource {
     /// The assignment in the database that brought it, or 0 for the file of the installation.
     pub assignment: u64,
+    /// The version that the other site is to run, as far as this node knows.
+    pub other_site: u64,
     /// It has worked for long enough, so the node will not go back by itself.
     pub settled: bool,
     /// Signs that have left the road, or their field processor, and that somebody may still hold.

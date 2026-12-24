@@ -4,10 +4,16 @@
 //! operator API and write to the database. What does not: anything that must go on by itself.
 
 mod config;
+mod gate;
+mod handover;
 mod history;
+mod look;
 mod nodes;
 mod settings;
+mod upgrade;
 
+use caudalis_host::Clock;
+use look::Look;
 pub use nodes::Nodes;
 pub use settings::{Settings, read_settings_file};
 
@@ -16,6 +22,11 @@ pub type Failure = Box<dyn std::error::Error>;
 
 /// What the program can do.
 pub const USAGE: &str = "usage: caudalis [--settings FILE] COMMAND
+
+  status                 how every node is, and what somebody should look at
+  handover SITE          move control there. To a newer release or road only if every node there has
+                         given the same results as the node in control for long enough
+  upgrade                which step of an upgrade comes next. Changes nothing
 
   config add FILE NOTE   check a road.conf and add it as a new version
   config list            every version, and which site is to run which
@@ -37,8 +48,16 @@ History comes from the databases of both sites. A time is one that Postgres can 
 The settings are in /etc/caudalis/cli.conf, or in the file that CAUDALIS_CLI names.";
 
 /// Does what the arguments say, and returns what to print.
-pub async fn run(settings: &Settings, author: &str, arguments: &[&str]) -> Result<String, Failure> {
+pub async fn run(
+    settings: &Settings,
+    clock: &dyn Clock,
+    author: &str,
+    arguments: &[&str],
+) -> Result<String, Failure> {
     match arguments {
+        ["status"] => Ok(Look::at(&settings.nodes).await.text()),
+        ["handover", site] => handover::run(settings, clock, site).await,
+        ["upgrade"] => upgrade::run(settings, clock).await,
         ["config", rest @ ..] => config::run(settings, author, rest).await,
         ["history", rest @ ..] => history::run(settings, rest).await,
         _ => Err(USAGE.into()),

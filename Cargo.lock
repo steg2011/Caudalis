@@ -251,11 +251,13 @@ name = "caudalis-cli"
 version = "0.1.0"
 dependencies = [
  "caudalis-api",
+ "caudalis-core",
  "caudalis-db",
  "caudalis-gateway",
  "caudalis-host",
  "caudalis-noded",
  "caudalis-proto",
+ "proptest",
  "tokio",
 ]
 

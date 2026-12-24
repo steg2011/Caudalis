@@ -87,6 +87,13 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
                     _ => return Err(line.wrong("an installation is lab or production")),
                 }
             }
+            "release" => {
+                let name: String = line.only()?;
+                if name.split('.').any(|part| part.parse::<u32>().is_err()) {
+                    return Err(line.wrong("use numbers and dots, such as 1.2.3"));
+                }
+                node.site.release = name;
+            }
             "site-node" => {
                 let [id, site, bus] = line.exactly()?;
                 check_server(bus).map_err(|error| line.wrong(error))?;
@@ -164,6 +171,12 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
         });
     }
     node.nodes = nodes;
+    if once.has("release") && !node.site.lab {
+        return Err(BadSettings {
+            line: 0,
+            problem: "release is for a lab only: a node has the one of its build".to_owned(),
+        });
+    }
     let whole = |problem: &str| {
         Err(BadSettings {
             line: 0,

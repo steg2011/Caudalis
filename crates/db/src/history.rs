@@ -9,6 +9,7 @@ pub use merge::{Entry, Merged, merge};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::time::Duration;
 
 use caudalis_proto::log::{AuditEntry, LogRecord};
 use caudalis_proto::{Bytes, Message, Timestamp};
@@ -211,12 +212,19 @@ impl History {
                 AND at < to_timestamp($2::bigint / 1000.0)
             ORDER BY at, node, start, index LIMIT $3";
         let rows = self.ask(ask, time, None).await?;
-        let read = |row: &Row| {
-            let entry: Vec<u8> = row.try_get(0)?;
-            // Only this module writes here.
-            AuditEntry::decode(Bytes::from(entry)).map_err(|_| DbError::Unreadable)
-        };
-        rows.iter().map(read).collect()
+        rows.iter().map(audit_entry).collect()
+    }
+
+    /// The latest starts and takeovers of the last 400 days, oldest first.
+    pub async fn takeovers(&self, now: Timestamp) -> Result<Vec<AuditEntry>, DbError> {
+        const DAY: Duration = Duration::from_secs(86_400);
+        let ask = "SELECT entry
+            FROM audit_entry WHERE at >= to_timestamp($1::bigint / 1000.0)
+                AND at < to_timestamp($2::bigint / 1000.0)
+                AND kind IN ('started', 'control_taken')
+            ORDER BY at DESC, node DESC, start DESC, index DESC LIMIT $3";
+        let rows = self.ask(ask, &(now - DAY * 400..now + DAY), None).await?;
+        rows.iter().rev().map(audit_entry).collect()
     }
 
     /// What a sign showed in this time, and first of all what it showed when that began.
@@ -271,6 +279,12 @@ impl History {
         }
         within(self.0.client.query(question, &values)).await
     }
+}
+
+fn audit_entry(row: &Row) -> Result<AuditEntry, DbError> {
+    let entry: Vec<u8> = row.try_get(0)?;
+    // Only this module writes here.
+    AuditEntry::decode(Bytes::from(entry)).map_err(|_| DbError::Unreadable)
 }
 
 /// Numbers are stored as Postgres has them, with a sign.

@@ -14,7 +14,7 @@ every time that control goes to something newer, and there is no way around it i
 
 - Installing anything on a machine. Packages, images and the operating system are put there by
   whatever the customer uses. This program says where and when.
-- Firmware of field processors in rings (ADR 0011). Their local part is M15.
+- Firmware of field processors in rings, and its two images (ADR 0011). No milestone has them.
 - An alarm when an upgrade is left half done.
 
 ## Assumptions
@@ -43,8 +43,8 @@ every time that control goes to something newer, and there is no way around it i
   mistake in the new release, which is when it is needed most.
 - A8. A step of the upgrade that is waiting is no failure. A gate that is shut is one for
   `handover`, whose exit code says so.
-- A9. The soak period starts when a node of the new release has taken control and none of the old one
-  has since. The audit log knows that (spec 012). Without a history the program says that it does
+- A9. The soak period starts when a node of the new release has taken control and none of the old
+  one has since. The audit log knows that (spec 012). Without a history the program says that it does
   not know. **7 days** by default (ADR 0011), and `soak-days` in `cli.conf` changes it. Nothing
   enforces it.
 - A10. `status` says what a person should look at: a node that does not answer or is not ready,
@@ -84,7 +84,7 @@ every time that control goes to something newer, and there is no way around it i
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** step 1.
+- **Done:** steps 1 to 3, and the lab test of step 4 is written.
+- **Next:** run the lab test, then the review queue and a review by a fresh agent.
 - **Failing:** nothing.
 - **Blocked:** nothing.
