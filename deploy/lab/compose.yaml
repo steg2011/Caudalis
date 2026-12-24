@@ -8,7 +8,7 @@
 name: caudalis-lab
 
 x-machine: &machine
-  image: nats:2.12-alpine
+  image: nats:2.12.15-alpine
   entrypoint: [sleep, infinity]
   init: true
   stop_grace_period: 0s
@@ -18,7 +18,7 @@ x-etcd: &etcd
   init: true
 
 x-nats: &nats
-  image: nats:2.12-alpine
+  image: nats:2.12.15-alpine
   init: true
   command: [--config, /etc/nats/nats.conf]
 

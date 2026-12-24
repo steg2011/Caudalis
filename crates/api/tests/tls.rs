@@ -60,6 +60,17 @@ async fn only_clients_with_the_right_authority_talk_to_it() {
     );
     let other = status(&client().trusting(dir.join("two/ca.pem"))).await;
     assert!(matches!(other, Err(ClientError::NoAnswer(_))), "{other:?}");
+    for (version, taken) in [("-tls1_3", true), ("-tls1_2", false)] {
+        let address = server.address.to_string();
+        let asked = tokio::task::spawn_blocking(move || {
+            Command::new("openssl")
+                .args(["s_client", "-brief", version, "-connect", &address])
+                .stdin(std::process::Stdio::null())
+                .output()
+        });
+        let asked = asked.await.unwrap().unwrap();
+        assert_eq!(asked.status.success(), taken, "{version}: {asked:?}");
+    }
     // Whoever forgets TLS gets no answer, and neither does the token they sent.
     let plain = status(&client()).await;
     assert!(plain.is_err(), "{plain:?}");

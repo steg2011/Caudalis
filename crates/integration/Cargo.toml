@@ -32,7 +32,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 [dev-dependencies]
 async-nats.workspace = true
 caudalis-plugin-sdk.workspace = true
-rustls.workspace = true
+rustls = { workspace = true, features = ["tls12"] }
 tokio-rustls.workspace = true
 
 [[test]]

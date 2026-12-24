@@ -10,14 +10,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_nats::connection::State;
-use async_nats::{ConnectOptions, Event};
+use async_nats::{ConnectOptions, Event, HeaderMap};
 use caudalis_etcd::{EtcdStore, Installation};
 use caudalis_fp_agent::{DriversConfig, cabinet_users};
 use caudalis_host::{Link, LinkConfig, Tls, bus_users, client_trusting, subject};
 use caudalis_integration::{Docker, Lab, NATS_IMAGE, PLUGIN, Pki, bus_config, free_dir};
 use caudalis_lease::{Scope, StoreOp, StoreRequest};
-use rustls::ClientConfig;
-use rustls::pki_types::ServerName;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::{ClientConfig, RootCertStore};
 use tokio_rustls::TlsConnector;
 
 const SHORT: Duration = Duration::from_millis(500);
@@ -131,6 +132,14 @@ const WILD: [&str; 5] = [
     "node.>",
 ];
 
+fn roots(file: &Path) -> RootCertStore {
+    let mut roots = RootCertStore::empty();
+    for certificate in CertificateDer::pem_file_iter(file).unwrap() {
+        roots.add(certificate.unwrap()).unwrap();
+    }
+    roots
+}
+
 /// AC1, and AC3 for integrations.
 #[test]
 fn inv_05_21_each_user_of_the_bus_has_its_own_rights() {
@@ -144,13 +153,31 @@ fn inv_05_21_each_user_of_the_bus_has_its_own_rights() {
         let others = Pki::new(free_dir().join("other"), &["a"]);
         let mut other = others.issue("a", "node-a1", &[]);
         other.authorities = ca.clone();
+        // Any name in the certificate will do, so this one would be known.
+        let spare = pki.issue("a", "spare", &["field-fp1"]);
+        let spare = User::known(&server, &spare).await;
+        assert_eq!(spare.may_publish(&EVERYTHING).await, these(FROM_FIELD));
+        let expired = pki.issue_expired("a", "expired", &["field-fp1"]);
+        #[allow(deprecated)] // As in `caudalis_host`.
+        let provider = rustls::crypto::ring::default_provider();
+        let old = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .unwrap();
+        let known = pki.of("field-fp1");
+        let old = old
+            .with_root_certificates(roots(&ca))
+            .with_client_auth_cert(
+                CertificateDer::pem_file_iter(&known.certificate)
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect(),
+                PrivateKeyDer::from_pem_file(&known.key).unwrap(),
+            );
         let strangers = [
+            ("TLS 1.2", old.unwrap()),
             ("no certificate", client_trusting(&ca).unwrap()),
             ("another authority", other.client().unwrap()),
-            (
-                "expired",
-                pki.issue_expired("a", "field-fp3").client().unwrap(),
-            ),
+            ("expired", expired.client().unwrap()),
             (
                 "unknown user",
                 pki.issue("a", "field-fp9", &[]).client().unwrap(),
@@ -168,6 +195,15 @@ fn inv_05_21_each_user_of_the_bus_has_its_own_rights() {
         let all: Vec<_> = EVERYTHING.into_iter().chain(WILD).collect();
         let field = User::known(&server, &pki.of("field-fp1")).await;
         assert_eq!(field.may_publish(&EVERYTHING).await, these(FROM_FIELD));
+        // A server before 2.12.6 sends a trace wherever this says.
+        let mut headers = HeaderMap::new();
+        headers.insert("Nats-Trace-Dest", "node.a1.command.a1");
+        let traced = "field.fp1.hello".to_owned();
+        let sent = field
+            .client
+            .publish_with_headers(traced, headers, "x".into());
+        sent.await.unwrap();
+        assert_eq!(field.allowed(&["node.a1.command.a1"]).await, these([]));
         assert_eq!(
             field.may_subscribe(&all).await,
             these(["field.fp1.command", "field.fp1.welcome"])
@@ -222,6 +258,56 @@ fn inv_05_a_user_who_is_taken_out_is_out() {
     });
 }
 
+/// A server without users would let everybody in. An empty file of users is what is left of one
+/// that somebody tried to replace.
+#[test]
+fn a_bus_without_users_does_not_start() {
+    let dir = free_dir();
+    let pki = Pki::new(dir.join("pki"), &["a"]);
+    let bus = pki.issue("a", "bus", &["127.0.0.1"]);
+    let tls = dir.join("tls");
+    std::fs::create_dir_all(&tls).unwrap();
+    for (from, to) in [
+        (&bus.authorities, "ca.pem"),
+        (&bus.certificate, "certificate.pem"),
+        (&bus.key, "key.pem"),
+    ] {
+        std::fs::copy(from, tls.join(to)).unwrap();
+    }
+    let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/config");
+    let accepts = |file: &str| {
+        let volumes = [
+            format!("{config}/{file}:/etc/nats/nats.conf:ro"),
+            format!("{}:/tls:ro", tls.display()),
+        ];
+        let output = Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--volume",
+                &volumes[0],
+                "--volume",
+                &volumes[1],
+            ])
+            .args([NATS_IMAGE, "-t", "--config", "/etc/nats/nats.conf"])
+            .output();
+        output.unwrap().status.success()
+    };
+    let users = cabinet_users(&DriversConfig {
+        drivers: [("one".into(), ["s1".into()].into())].into(),
+        ..DriversConfig::default()
+    });
+    for file in ["nats.conf", "cabinet-nats.conf"] {
+        std::fs::write(tls.join("users.conf"), bus_users(&users)).unwrap();
+        assert!(accepts(file), "{file}");
+        std::fs::write(tls.join("users.conf"), "").unwrap();
+        assert!(!accepts(file), "{file}");
+        std::fs::remove_file(tls.join("users.conf")).unwrap();
+        assert!(!accepts(file), "{file}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// AC2.
 #[test]
 fn a_driver_has_only_its_own_signs() {
@@ -258,7 +344,14 @@ fn a_driver_has_only_its_own_signs() {
         NATS_IMAGE,
         &["--config", "/pki/nats.conf"],
     );
-    std::thread::sleep(Duration::from_secs(1));
+    let said = || docker.all_logs("nats").contains("Server is ready");
+    for _ in 0..100 {
+        if said() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(said());
     let everything = [
         "driver.one.s1.show",
         "driver.one.s1.shown",
@@ -270,7 +363,22 @@ fn a_driver_has_only_its_own_signs() {
         "driver.two.status",
     ];
     let server = server.to_string();
+    let others = Pki::new(dir.join("other"), &["cabinet"]);
+    let mut other = others.issue("cabinet", "agent", &[]);
+    other.authorities = agent.authorities.clone();
+    let stranger = pki.issue("cabinet", "driver-three", &[]);
     runtime.block_on(async {
+        for (who, tls) in [
+            (
+                "no certificate",
+                client_trusting(&agent.authorities).unwrap(),
+            ),
+            ("another cabinet", other.client().unwrap()),
+            ("unknown driver", stranger.client().unwrap()),
+        ] {
+            let connected = User::connect(&server, tls).await;
+            assert!(connected.is_err(), "{who}");
+        }
         let driver = User::known(&server, &driver).await;
         assert_eq!(
             driver.may_publish(&everything).await,
@@ -286,6 +394,17 @@ fn a_driver_has_only_its_own_signs() {
         assert_eq!(
             agent.may_publish(&everything).await,
             these(["driver.one.s1.show", "driver.two.s2.show"])
+        );
+        let wild = ["driver.*.*.shown", "driver.*.status", ">"];
+        let all = [&everything[..], &wild].concat();
+        assert_eq!(
+            agent.may_subscribe(&all).await,
+            these([
+                "driver.one.s1.shown",
+                "driver.one.status",
+                "driver.two.s2.shown",
+                "driver.two.status",
+            ])
         );
     });
     let _ = std::fs::remove_dir_all(dir);
@@ -314,6 +433,10 @@ fn inv_01_etcd_answers_only_whom_it_trusts() {
         };
         let known = store(&members, lab.etcd_tls("a1")).await;
         assert!(known.ask(&request).await.is_some());
+        let address = members[0].trim_start_matches("https://");
+        let tls = lab.etcd_tls("a1").unwrap();
+        assert!(greets(address, &tls, "-tls1_3").await);
+        assert!(!greets(address, &tls, "-tls1_2").await);
 
         let plain: Vec<_> = members.iter().map(|m| m.replace("https", "http")).collect();
         assert!(store(&plain, None).await.ask(&request).await.is_none());
@@ -385,6 +508,23 @@ fn a_link_uses_a_certificate_that_was_replaced() {
     });
 }
 
+/// Whether a server takes a client that speaks only this version of TLS.
+async fn greets(address: &str, tls: &Tls, version: &'static str) -> bool {
+    let (address, tls) = (address.to_owned(), tls.clone());
+    // The lab's links run on this thread.
+    let asked = tokio::task::spawn_blocking(move || {
+        Command::new("openssl")
+            .args(["s_client", "-brief", version, "-connect", &address])
+            .arg("-cert")
+            .arg(&tls.certificate)
+            .arg("-key")
+            .arg(&tls.key)
+            .stdin(Stdio::null())
+            .output()
+    });
+    asked.await.unwrap().unwrap().status.success()
+}
+
 struct Server(Child);
 
 impl Drop for Server {
@@ -416,7 +556,7 @@ fn a_client_believes_only_the_right_server() {
     let client = pki.issue("a", "field-fp1", &[]);
     let right = pki.issue("a", "right", &["localhost"]);
     let elsewhere = pki.issue("a", "elsewhere", &["b1.example.net"]);
-    let expired = pki.issue_expired("a", "expired");
+    let expired = pki.issue_expired("a", "expired", &["localhost"]);
     let foreign = others.issue("a", "right", &["localhost"]);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {

@@ -28,7 +28,7 @@ pub const WITNESS: &str = "w";
 pub const ETCD: [&str; 5] = ["a1", "a2", "b1", "b2", WITNESS];
 
 const ETCD_IMAGE: &str = "gcr.io/etcd-development/etcd:v3.6.7";
-pub const NATS_IMAGE: &str = "nats:2.12-alpine";
+pub const NATS_IMAGE: &str = "nats:2.12.15-alpine";
 
 /// Where this machine reaches servers, as every test runs on one.
 const HERE: [&str; 2] = ["localhost", "127.0.0.1"];

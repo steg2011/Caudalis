@@ -1,8 +1,10 @@
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::io::ErrorKind;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_nats::connection::State;
-use async_nats::{Client, ConnectOptions, Event, ServerAddr};
+use async_nats::{Client, ConnectErrorKind, ConnectOptions, Event, ServerAddr};
 use caudalis_proto::{Bytes, Uptime};
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, watch};
@@ -195,7 +197,8 @@ pub struct LinkConfig {
 /// Somebody who may use a bus server, and for what (spec 010).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BusUser {
-    /// The first DNS name in the certificate.
+    /// A DNS name in the certificate. The server takes the first that is a user, wherever it
+    /// stands, so no certificate may have two of them.
     pub name: String,
     /// The subjects to send to.
     pub publish: Vec<String>,
@@ -203,8 +206,11 @@ pub struct BusUser {
     pub subscribe: Vec<String>,
 }
 
-/// The users in the format of the server's configuration. They can do nothing else, and nobody
-/// else can do anything.
+/// The users as the variable `bus_users` of the server's configuration. They can do nothing else,
+/// and nobody else can do anything.
+///
+/// It is a variable because a server without users lets everybody in. One that finds no such
+/// variable, because the file is empty, does not start, or goes on with what it has.
 ///
 /// Names and subjects must be made of [`token`]s.
 pub fn bus_users(users: &[BusUser]) -> String {
@@ -217,17 +223,17 @@ pub fn bus_users(users: &[BusUser]) -> String {
             format!("{{ allow: [{}] }}", quoted.join(", "))
         }
     };
-    let mut text = "authorization {\n  users: [\n".to_owned();
+    let mut text = "bus_users: [\n".to_owned();
     for user in users {
         text += &format!(
-            "    {{\n      user: \"{}\"\n      permissions: {{\n        publish: {}\n        \
-             subscribe: {}\n      }}\n    }}\n",
+            "  {{\n    user: \"{}\"\n    permissions: {{\n      publish: {}\n      \
+             subscribe: {}\n    }}\n  }}\n",
             user.name,
             list(&user.publish),
             list(&user.subscribe)
         );
     }
-    text + "  ]\n}\n"
+    text + "]\n"
 }
 
 /// A message received.
@@ -309,10 +315,12 @@ async fn run(
     mut outgoing: mpsc::Receiver<Outgoing>,
     inbox: mpsc::Sender<Incoming>,
 ) {
+    // What the log has already, so that a mistake is there once and not ten times a second.
+    let said: Said = Arc::default();
     loop {
         // While there is no connection, nothing waits for one.
         let connection = tokio::select! {
-            connection = connect(&config, &inbox) => connection,
+            connection = connect(&config, &inbox, &said) => connection,
             () = discard(&mut outgoing) => return,
         };
         match connection {
@@ -327,13 +335,45 @@ async fn run(
                     },
                 }
             },
-            Err(error) => debug!(server = config.server, %error, "cannot connect"),
+            Err(error) if is_outage(&error) => {
+                debug!(server = config.server, %error, "cannot connect");
+            }
+            Err(error) => {
+                if is_new(&said, error.to_string()) {
+                    warn!(server = config.server, name = config.name, %error, "cannot connect");
+                }
+            }
         }
         let wait = Duration::from_millis(100 + random() % 200);
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
             () = discard(&mut outgoing) => return,
         }
+    }
+}
+
+type Said = Arc<Mutex<BTreeSet<String>>>;
+
+/// True the first time, and never again once there are many.
+fn is_new(said: &Said, what: String) -> bool {
+    let mut said = said.lock().unwrap_or_else(PoisonError::into_inner);
+    said.len() < 20 && said.insert(what)
+}
+
+/// The server or the way to it is down, which others notice and report. Everything else is a
+/// mistake that somebody must put right.
+fn is_outage(error: &async_nats::Error) -> bool {
+    let Some(error) = error.downcast_ref::<async_nats::ConnectError>() else {
+        return false;
+    };
+    let source = std::error::Error::source(error);
+    match error.kind() {
+        ConnectErrorKind::TimedOut | ConnectErrorKind::Dns => true,
+        // What TLS finds wrong is invalid data.
+        ConnectErrorKind::Io => source
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .is_none_or(|error| error.kind() != ErrorKind::InvalidData),
+        _ => false,
     }
 }
 
@@ -354,12 +394,14 @@ type Connection = (Client, JoinSet<()>, watch::Receiver<()>);
 async fn connect(
     config: &LinkConfig,
     inbox: &mpsc::Sender<Incoming>,
+    said: &Said,
 ) -> Result<Connection, async_nats::Error> {
     let (loses, lost) = watch::channel(());
     let mut options = ConnectOptions::new();
     if let Some(tls) = &config.tls {
         options = options.require_tls(true).tls_client_config(tls.client()?);
     }
+    let (said, server, name) = (said.clone(), config.server.clone(), config.name.clone());
     let options = options
         .name(&config.name)
         .max_reconnects(1)
@@ -368,8 +410,13 @@ async fn connect(
         .connection_timeout(CONNECT_TIMEOUT)
         .subscription_capacity(CAPACITY)
         .event_callback(move |event| {
-            if matches!(event, Event::Disconnected | Event::Closed) {
-                loses.send_replace(());
+            match event {
+                Event::Disconnected | Event::Closed => loses.send_replace(()),
+                // Such as a subject that this user may not use.
+                Event::ServerError(error) if is_new(&said, error.to_string()) => {
+                    warn!(server, name, %error, "the bus refuses something");
+                }
+                _ => {}
             }
             std::future::ready(())
         });
@@ -411,7 +458,6 @@ async fn read(link: u64, mut messages: async_nats::Subscriber, inbox: mpsc::Send
 mod tests {
     use super::*;
     use caudalis_proto::Now;
-    use std::sync::Mutex;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 

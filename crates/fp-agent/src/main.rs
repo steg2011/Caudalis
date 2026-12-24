@@ -33,8 +33,12 @@ fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
     let config = read_config(config)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
     start_logging(clock.clone());
-    if config.field.tls.is_none() {
-        warn!("no TLS: anybody on the way can change the signs. For tests only");
+    // A mistake in the files is told now, and not only when there is a bus.
+    for tls in [&config.field.tls, &config.drivers.tls] {
+        match tls {
+            Some(tls) => _ = tls.client()?,
+            None => warn!("no TLS: anybody on the way can change the signs. For tests only"),
+        }
     }
     if !config.field.stations.is_empty() {
         warn!("no driver can read detectors yet, so nothing is reported of the stations");

@@ -41,6 +41,19 @@ for image in $(sed -n 's/^Image=//p' deploy/containers/*.container); do
   [[ $image == "$registry"/* ]] || fail "$image comes from another registry"
 done
 
+# What is tested is what runs.
+for image in nats etcd; do
+  ours=$(sed -nE "s/^Image=.*\/$image:v?//p" deploy/containers/*.container | sort -u)
+  grep -qE "$image:v?${ours//./\\.}(-alpine)?\"" crates/integration/src/lab.rs || fail "$image $ours is not the one in the tests"
+  others=$(grep -E "$image:v?[0-9]" deploy/lab/compose.yaml | grep -vE "$image:v?${ours//./\\.}(-alpine)?$" || true)
+  [ -z "$others" ] || fail "the lab has another version: $others"
+done
+
+# See deploy/README.md: without this, a broken file of the operating system cuts them off.
+for file in deploy/systemd/*.service deploy/config/driver-sample.env; do
+  grep -qE 'SSL_CERT_FILE=.*/ca\.pem$' "$file" || fail "$file does not set SSL_CERT_FILE"
+done
+
 generator=/usr/lib/systemd/system-generators/podman-system-generator
 if [ -x "$generator" ]; then
   made=$(QUADLET_UNIT_DIRS=$PWD/deploy/containers "$generator" --dryrun 2>"$root/errors") ||

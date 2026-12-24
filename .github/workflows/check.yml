@@ -48,7 +48,7 @@ jobs:
       - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: |
           docker pull --quiet gcr.io/etcd-development/etcd:v3.6.7
-          docker pull --quiet nats:2.12-alpine
+          docker pull --quiet nats:2.12.15-alpine
           docker pull --quiet debian:trixie-slim
       - run: just integration
       - run: just lab-test
