@@ -1,0 +1,132 @@
+# Spec 005: Integration tier against real etcd and NATS
+
+- Branch: `m5/integration-tier`
+- Status: In progress
+- ADRs relied on: 0001, 0002, 0003, 0004, 0005, 0008
+
+## Goal
+
+Everything so far has run in the simulator, with a model of etcd and no real network. This
+gives the same state machines a real host: real clocks, files, NATS connections and an etcd
+cluster. The outage scenarios of specs 002 and 004 then run against it, and the interruption
+is measured, not modelled.
+
+`just integration` runs it. It needs Docker, so it is not part of `just check`.
+
+## Out of scope
+
+- Programs to install, their configuration files and systemd units (M9). The hosts here are
+  libraries that a test starts.
+- TLS and authorisation on the bus (M10).
+- Postgres (M11, M12).
+- An operator interface (M8). Tests call the node's handle.
+
+## Assumptions
+
+Crates:
+
+- A1. `crates/etcd` turns the lease manager's requests into etcd calls. `crates/node` hosts
+  the core and the gateway. The host of the field processor agent is a module of
+  `crates/fp-agent`. `crates/host` has what both hosts need: clocks, files and the bus.
+  `crates/integration` has the harness and the scenarios. `lease` and `control` gain no
+  dependency.
+- A2. New dependencies: `etcd-client` in `etcd`; `async-nats` and `tokio` in `host`, `node`
+  and `fp-agent`.
+
+Clocks:
+
+- A3. The uptime clock is read from `/proc/uptime`, which counts suspended time as
+  `CLOCK_BOOTTIME` does, needs no `unsafe` and no further dependency. It has a resolution of
+  10 ms, which the 300 ms fence margin covers.
+
+Lease store:
+
+- A4. The epoch is a counter beside the lease key, incremented in the transaction that takes
+  the lease, as `crates/lease/src/store.rs` says.
+- A5. etcd counts a TTL in whole seconds, and the smallest it grants follows from its election
+  timeout. The adapter asks for the TTL rounded up and reports what etcd granted, less the
+  fraction of a second that etcd may have rounded away.
+- A6. etcd 3.5.10 or later is needed. From then on a deposed leader no longer answers a
+  keep-alive.
+
+Bus:
+
+- A7. Every node runs its own NATS server, and the servers do not know each other. A cluster
+  across sites would be shared fate (ADR 0002). A node connects to all four servers and
+  reaches another node through that node's server.
+- A8. A field processor keeps one connection to each site. It says hello twice a second, and
+  the gateway behind that server answers. Without an answer for 2 s the session is over and
+  it tries the site's other node. So a NATS server without a working gateway counts as
+  unreachable, and INV-16 is about gateways, not about TCP.
+- A9. Nothing is queued for a server that cannot be reached. What cannot be sent at once is
+  dropped, as in the simulator: reports are repeated, events are compared, and an operator
+  is told of a command that was not acknowledged.
+- A10. A node that was frozen may have commands on their way out of the process. The host
+  checks the fence again immediately before it hands a command to the NATS client. What is
+  already in the client's buffer then is stopped by the epoch and the expiry (ADR 0003).
+- A11. Identifiers become part of a subject, so an identifier may only hold letters, digits,
+  `-` and `_`. A host refuses to start with any other.
+
+Files:
+
+- A12. The event log is one file of records, each with its length and a checksum. A record
+  that was cut short by a crash is dropped at the start. If a checksum is wrong the damaged
+  file is kept beside the new one, the records before the damage are used, and the rest is
+  fetched from the other nodes.
+- A13. The disk is written from the node's only task. A disk that hangs for longer than the
+  fence therefore costs the node the lease, which is what should happen.
+
+Harness:
+
+- A14. etcd and NATS run in containers. Nodes and field processors run in the test process,
+  each node on a thread of its own, so that it can be frozen by blocking the thread and
+  killed by dropping its runtime. Every connection passes through a proxy in the harness that
+  can cut it without closing it, as a dead link does. That includes the links between etcd
+  members.
+- A15. etcd's election timeout is 500 ms, as spec 002 A7 assumes.
+
+## Invariants touched
+
+| ID | How this spec touches it |
+|---|---|
+| INV-01, INV-02, INV-04 | Shown on real etcd, with real clocks |
+| INV-05, INV-06 | Decisions of field processors that get each command over two real paths |
+| INV-15, INV-16 | Restart from a real file, and both sites cut off |
+| INV-22, INV-23, INV-24 | The log on a real disk, over real links |
+| INV-26, INV-27, INV-28 | Interruption measured |
+
+## Acceptance criteria
+
+- [ ] AC1 (INV-01, INV-04): the etcd adapter gives the same answers as `MemoryStore` to random
+  sequences of operations.
+- [ ] AC2 (INV-01, INV-02, INV-04): with four lease managers on real etcd, frozen and cut off
+  at random, there are never two holders at one moment and every tenure has a higher epoch.
+- [ ] AC3 (INV-26, INV-27): the outage scenarios of specs 002 and 004 end with the right
+  holder and an interruption below their limits.
+- [ ] AC4 (INV-28): a planned handover interrupts control for less than a second.
+- [ ] AC5 (INV-05, INV-06): in every scenario no field processor applies a command below an
+  epoch it has seen, or one command twice. Each command arrives over both sites.
+- [ ] AC6 (INV-15): a field processor that is stopped and started shows what it showed.
+- [ ] AC7 (INV-16): with both sites cut off, the claims are held and then cleared.
+- [ ] AC8 (INV-22, INV-23, INV-24): after an outage the returned nodes have the same log and
+  the same hashes as the others.
+- [ ] AC9: a log file that ends in half a record, or has a damaged one, loses nothing before
+  it.
+- [ ] AC10 (INV-02): a command that waited in a frozen node beyond the fence is not sent.
+- [ ] AC11: `just integration` runs all of this and leaves no container behind. CI runs it.
+
+## Plan
+
+1. `proto`: messages for the lease key, the session and the log file. `host`: clocks, files,
+   bus.
+2. `etcd`: the adapter and its contract test (AC1, AC2).
+3. `node`: event log file, node host (AC9, AC10).
+4. `fp-agent`: state file and host (AC6).
+5. `integration`: harness, scenarios, `just integration`, CI (AC3 to AC8, AC11).
+
+## Handoff
+
+- **Done:** this spec.
+- **Next:** plan step 1.
+- **Failing:** nothing.
+- **Blocked:** nothing.
