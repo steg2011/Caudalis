@@ -92,7 +92,7 @@ impl Gateway {
         let header = match command.header() {
             Ok(header) => header,
             Err(missing) => {
-                warn!(device = %command.device_id, %missing, "command refused at the gateway");
+                warn!(device = %command.device_id, epoch = command.epoch, sequence = command.sequence, %missing, "command refused at the gateway");
                 return Delivery::Refuse(command.ack(AckResult::Malformed, missing.to_string()));
             }
         };
@@ -100,7 +100,7 @@ impl Gateway {
             Some(field) if self.sessions.contains_key(field) => Delivery::Forward(field.clone()),
             Some(_) => Delivery::NoSession,
             None => {
-                warn!(device = %header.device, epoch = header.epoch, "no route to device");
+                warn!(device = %header.device, epoch = header.epoch, sequence = header.sequence, "no route to device");
                 Delivery::Refuse(command.ack(AckResult::UnknownDevice, "no route"))
             }
         }

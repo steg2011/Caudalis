@@ -38,7 +38,7 @@ fn report(file: Option<String>) -> Result<(), Failure> {
 fn work(settings: &str) -> Result<(), Failure> {
     let settings = read_settings_file(settings)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
-    start_logging(clock.clone());
+    start_logging(clock.clone(), format!("probe-{}", settings.site));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

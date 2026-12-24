@@ -10,9 +10,12 @@ use std::time::Duration;
 
 use caudalis_api::{Api, ApiConfig, Operators};
 use caudalis_db::Database;
-use caudalis_host::{Clock, Health, SystemClock, run_program, server_with, start_logging};
+use caudalis_host::{
+    Certificates, Clock, Health, Metrics, SystemClock, run_program, server_with, start_logging,
+};
 use caudalis_node::{NodeHandle, bus_users, check, start};
 use caudalis_noded::{AuditFile, Follower, Recorder, Versions, read_config};
+use caudalis_proto::api::HistoryStatus;
 use caudalis_proto::log::Started;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
@@ -50,7 +53,7 @@ fn run(config: &str) -> Result<(), Failure> {
         history: None,
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
-    start_logging(clock.clone());
+    start_logging(clock.clone(), format!("node-{}", config.node.id));
     match &config.node.tls {
         // A mistake in the files is told now, and not only when there is a bus.
         Some(tls) => _ = tls.client()?,
@@ -76,6 +79,10 @@ fn run(config: &str) -> Result<(), Failure> {
         audit.map(|audit| (database, audit))
     };
     let history = config.history.map(audit).transpose()?;
+    let tls = [&config.node.tls, &config.node.etcd_tls];
+    let certificates = tls.into_iter().flatten().map(|tls| tls.certificate.clone());
+    let certificates = certificates.chain(api.tls.iter().map(|(file, _)| file.clone()));
+    let certificates = Certificates::new(certificates);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -93,9 +100,11 @@ fn run(config: &str) -> Result<(), Failure> {
     let node = config.node.id.clone();
     runtime.block_on(async {
         let (handle, runner) = start(config.node, clock.clone()).await?;
+        let mut watched = None;
         if let Some((database, audit)) = history {
-            let (status, watched) = watch::channel(Recorder::not_tried());
-            api.history = Some(watched);
+            let (status, history) = watch::channel(Recorder::not_tried());
+            api.history = Some(history.clone());
+            watched = Some(history);
             let recorder = Recorder {
                 handle: handle.clone(),
                 node,
@@ -115,7 +124,7 @@ fn run(config: &str) -> Result<(), Failure> {
             site,
             other,
             trial: config.trial,
-            clock,
+            clock: clock.clone(),
             unknown: None,
         };
         let _api = Api::start(handle.clone(), api)?;
@@ -123,7 +132,7 @@ fn run(config: &str) -> Result<(), Failure> {
         health.watchdog()?;
         tokio::select! {
             () = runner.run() => {}
-            () = look(&handle, &health) => {}
+            () = look(&handle, &health, clock.as_ref(), certificates, watched) => {}
             () = follower.run() => {}
             _ = terminate.recv() => {
                 // The follower may have changed it.
@@ -137,9 +146,38 @@ fn run(config: &str) -> Result<(), Failure> {
 }
 
 /// Asks the core again and again how it is. A node that hangs does not answer.
-async fn look(handle: &NodeHandle, health: &Health) {
-    while let Ok(ready) = handle.ask(|core, now| core.serves(now.uptime)).await {
+async fn look(
+    handle: &NodeHandle,
+    health: &Health,
+    clock: &dyn Clock,
+    mut certificates: Certificates,
+    history: Option<watch::Receiver<HistoryStatus>>,
+) {
+    while let Ok((mut page, ready)) = handle.metrics().await {
         health.turned(ready);
+        certificates.look(clock.now(), &mut page);
+        if let Some(history) = &history {
+            history_page(&mut page, &history.borrow());
+        }
+        health.publish(page);
         tokio::time::sleep(LOOK_EVERY).await;
     }
+}
+
+fn history_page(page: &mut Metrics, history: &HistoryStatus) {
+    page.gauge(
+        "caudalis_history_well",
+        "Whether the database takes the history.",
+    )
+    .yes(&[], history.problem.is_empty());
+    page.gauge(
+        "caudalis_history_waiting",
+        "Entries that wait for the database.",
+    )
+    .add(&[], history.waiting);
+    page.counter(
+        "caudalis_history_lost_total",
+        "Entries that will be missing in the history.",
+    )
+    .add(&[], history.lost);
 }

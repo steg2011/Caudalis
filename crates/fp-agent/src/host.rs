@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use caudalis_host::{
-    BadServer, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, Tls, check_server,
-    random, subject, token,
+    BadServer, Clock, END_OF_TIME, Incoming, Link, LinkConfig, Metrics, NotAToken, Tls,
+    check_server, random, subject, token,
 };
 use caudalis_proto::field::{
     AckResult, Command, CommandAck, Hello, StateReport, Telemetry, Welcome,
@@ -29,6 +29,8 @@ use crate::{
 
 /// How often to do what is due.
 const TICK: Duration = Duration::from_millis(20);
+/// The release of this program.
+const RELEASE: &str = env!("CARGO_PKG_VERSION");
 /// How many messages, requests or events may wait.
 const CAPACITY: usize = 256;
 
@@ -81,8 +83,46 @@ pub struct Stopped;
 
 type Request<D> = Box<dyn FnOnce(&mut Agent<D, StateFile>, Uptime) + Send>;
 
+/// What the sessions count, for the metrics (spec 016).
+#[derive(Default)]
+struct Counts {
+    /// The answers to commands.
+    acks: BTreeMap<&'static str, u64>,
+    /// Bytes of telemetry that are kept.
+    held: usize,
+    /// For each site, whether it can be reached, and how old the oldest telemetry is that it has
+    /// not been sent.
+    sites: Vec<(SiteId, bool, Duration)>,
+}
+
+/// Every answer that an agent gives, and what the metrics call it.
+const RESULTS: [(AckResult, &str); 9] = [
+    (AckResult::Applied, "applied"),
+    (AckResult::AlreadyApplied, "already_applied"),
+    (AckResult::StaleEpoch, "stale_epoch"),
+    (AckResult::StaleSequence, "stale_sequence"),
+    (AckResult::Expired, "expired"),
+    (AckResult::ControllerRejected, "controller_rejected"),
+    (AckResult::Malformed, "malformed"),
+    (AckResult::UnknownDevice, "unknown_device"),
+    (AckResult::StorageFailed, "storage_failed"),
+];
+
+fn result_name(result: AckResult) -> &'static str {
+    let known = RESULTS.iter().find(|(known, _)| *known == result);
+    known.map_or("other", |(_, name)| name)
+}
+
+type SharedCounts = Arc<Mutex<Counts>>;
+
+fn lock(counts: &SharedCounts) -> MutexGuard<'_, Counts> {
+    counts.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Talks to a running agent. It stops when the last handle is gone.
 pub struct FieldHandle<D> {
+    id: FieldProcessorId,
+    counts: SharedCounts,
     requests: mpsc::Sender<Request<D>>,
     events: broadcast::WeakSender<FieldEvent>,
 }
@@ -102,11 +142,84 @@ impl<D> FieldHandle<D> {
         answer.await.map_err(|_| Stopped)
     }
 
+    /// The numbers that the agent tells of itself, and whether it can carry out a command: some
+    /// site can be reached, and what it does can be saved.
+    pub async fn metrics(&self) -> Result<(Metrics, bool), Stopped>
+    where
+        D: SignDriver + 'static,
+    {
+        let mut page = Metrics::default();
+        let about = [("field_processor", self.id.as_str()), ("release", RELEASE)];
+        page.gauge("caudalis_info", "Always 1. What this program is.")
+            .add(&about, 1);
+        let (agent, ready) = self.ask(agent_page).await?;
+        page.append(&agent);
+        let counts = lock(&self.counts);
+        let mut sites = page.gauge("caudalis_site_connected", "Whether a site can be reached.");
+        for (site, up, _) in &counts.sites {
+            sites.yes(&[("site", site.as_str())], *up);
+        }
+        let mut waits = page.gauge(
+            "caudalis_telemetry_waiting_seconds",
+            "How old the oldest telemetry is that a site has not been sent.",
+        );
+        for (site, _, waiting) in &counts.sites {
+            waits.time(&[("site", site.as_str())], *waiting);
+        }
+        page.gauge("caudalis_telemetry_bytes", "How much telemetry is kept.")
+            .add(&[], u64::try_from(counts.held).unwrap_or(u64::MAX));
+        let mut acks = page.counter(
+            "caudalis_command_copies_total",
+            "Copies of commands that came, by the answer. Every command comes through each site, and \
+             so do the probes to a canary.",
+        );
+        for (_, name) in RESULTS {
+            let count = counts.acks.get(name).copied();
+            acks.add(&[("result", name)], count.unwrap_or(0));
+        }
+        Ok((page, ready))
+    }
+
     /// Everything that happens from now on.
     pub fn events(&self) -> Result<broadcast::Receiver<FieldEvent>, Stopped> {
         let events = self.events.upgrade().ok_or(Stopped)?;
         Ok(events.subscribe())
     }
+}
+
+/// What only the agent itself knows.
+fn agent_page<D: SignDriver>(agent: &mut Agent<D, StateFile>, now: Uptime) -> (Metrics, bool) {
+    let mut page = Metrics::default();
+    page.gauge("caudalis_epoch", "The highest epoch that it has seen.")
+        .add(&[], agent.highest_epoch());
+    page.gauge(
+        "caudalis_cut_off_seconds",
+        "For how long no site could be reached. Claims are given up after the hold time.",
+    )
+    .time(&[], agent.cut_off(now));
+    page.gauge(
+        "caudalis_unsaved",
+        "Whether the disk is behind. It refuses commands then.",
+    )
+    .yes(&[], agent.unsaved());
+    let [mut all, mut faulty, mut maintained] = [0; 3];
+    for sign in agent.look() {
+        all += 1;
+        faulty += u64::from(sign.faulty);
+        let held = sign
+            .slots
+            .is_some_and(|slots| slots.local_maintenance.is_some());
+        maintained += u64::from(held);
+    }
+    page.gauge(
+        "caudalis_signs",
+        "Signs here, those that are dark or do not answer, and those in the hands of somebody at \
+         the cabinet.",
+    )
+    .add(&[("state", "known")], all)
+    .add(&[("state", "faulty")], faulty)
+    .add(&[("state", "maintenance")], maintained);
+    (page, agent.sites_connected() > 0 && !agent.unsaved())
 }
 
 struct Site {
@@ -128,6 +241,7 @@ pub struct FieldRunner<D> {
     clock: Arc<dyn Clock>,
     sites: Vec<Site>,
     outbox: Outbox,
+    counts: SharedCounts,
     tls: Option<Tls>,
     sessions: u64,
     inbox: mpsc::Receiver<Incoming>,
@@ -170,7 +284,18 @@ pub fn start<D: SignDriver>(
     let (request_sender, requests) = mpsc::channel(CAPACITY);
     let (inbox_sender, inbox) = mpsc::channel(CAPACITY);
     let (events, _) = broadcast::channel(CAPACITY);
+    let sites: Vec<_> = sites.collect();
+    // Known from the start, before anybody asks.
+    let unreached = sites
+        .iter()
+        .map(|site: &Site| (site.id.clone(), false, Duration::ZERO));
+    let counts = Arc::new(Mutex::new(Counts {
+        sites: unreached.collect(),
+        ..Counts::default()
+    }));
     let handle = FieldHandle {
+        id: id.clone(),
+        counts: counts.clone(),
         requests: request_sender,
         events: events.downgrade(),
     };
@@ -179,8 +304,9 @@ pub fn start<D: SignDriver>(
         id,
         agent,
         clock,
-        sites: sites.collect(),
+        sites,
         outbox: Outbox::new(config.buffer),
+        counts,
         tls: config.tls,
         // Counts up from here. No other process starts at the same number.
         sessions: random() >> 1,
@@ -218,6 +344,7 @@ impl<D: SignDriver + Send + 'static> FieldRunner<D> {
             clock: self.clock,
             sites: self.sites,
             outbox: self.outbox,
+            counts: self.counts,
             tls: self.tls,
             last_id: self.sessions,
             inbox: self.inbox_sender,
@@ -399,6 +526,7 @@ struct Sessions<D> {
     sites: Vec<Site>,
     /// Telemetry, also for the sites that cannot be reached.
     outbox: Outbox,
+    counts: SharedCounts,
     last_id: u64,
     /// For new links.
     inbox: mpsc::Sender<Incoming>,
@@ -452,6 +580,13 @@ impl<D> Sessions<D> {
             self.outbox.push(now, &telemetry);
         }
         self.send_telemetry();
+        let sites = self.sites.iter().map(|site| {
+            let waiting = self.outbox.waits(now, &site.told);
+            (site.id.clone(), site.session.up().is_some(), waiting)
+        });
+        let sites = sites.collect();
+        let mut counts = lock(&self.counts);
+        (counts.sites, counts.held) = (sites, self.outbox.bytes());
     }
 
     /// Sends each site what it has not been sent yet.
@@ -514,6 +649,10 @@ impl<D> Sessions<D> {
                 if let Some(link) = self.site(link).and_then(|site| site.link.as_ref()) {
                     link.send(subject::ack(&self.id), ack.encode_to_vec());
                 }
+                *lock(&self.counts)
+                    .acks
+                    .entry(result_name(ack.result()))
+                    .or_default() += 1;
                 let decided = FieldEvent::Decided(command, ack.result());
                 let _ = self.events.send(decided);
             }

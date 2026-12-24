@@ -12,17 +12,20 @@ use crate::Clock;
 /// Writes each event as one line to the standard output (spec 009, A11). Spans are not used.
 struct Lines {
     clock: Arc<dyn Clock>,
+    program: String,
     level: Level,
     spans: AtomicU64,
 }
 
 /// Starts to log everything of this level or more important. The level is that of the
-/// variable `CAUDALIS_LOG`, or `info`.
-pub fn start_logging(clock: Arc<dyn Clock>) {
+/// variable `CAUDALIS_LOG`, or `info`. `program` is in every line, for instance `node-a1`, so that
+/// the lines of many machines can be put together (spec 016, A6).
+pub fn start_logging(clock: Arc<dyn Clock>, program: String) {
     let wanted = std::env::var("CAUDALIS_LOG").ok();
     let level = wanted.as_ref().and_then(|level| level.parse().ok());
     let lines = Lines {
         clock,
+        program,
         level: level.unwrap_or(Level::INFO),
         spans: AtomicU64::new(1),
     };
@@ -49,7 +52,7 @@ impl Subscriber for Lines {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
-        let line = line(self.clock.now().wall.as_millis(), event);
+        let line = line(self.clock.now().wall.as_millis(), &self.program, event);
         // Nobody reads it. There is nobody to tell.
         let _ = std::io::stdout().lock().write_all(line.as_bytes());
     }
@@ -59,10 +62,10 @@ impl Subscriber for Lines {
     fn exit(&self, _: &Id) {}
 }
 
-fn line(at_ms: u64, event: &Event<'_>) -> String {
+fn line(at_ms: u64, program: &str, event: &Event<'_>) -> String {
     let metadata = event.metadata();
     let mut line = format!(
-        "at_ms={at_ms} level={} target={}",
+        "at_ms={at_ms} program={program} level={} target={}",
         metadata.level().as_str().to_ascii_lowercase(),
         metadata.target()
     );
@@ -113,7 +116,7 @@ mod tests {
         fn record(&self, _: &Id, _: &Record<'_>) {}
         fn record_follows_from(&self, _: &Id, _: &Id) {}
         fn event(&self, event: &Event<'_>) {
-            self.0.lock().unwrap().push(line(7, event));
+            self.0.lock().unwrap().push(line(7, "node-a1", event));
         }
         fn enter(&self, _: &Id) {}
         fn exit(&self, _: &Id) {}
@@ -132,13 +135,13 @@ mod tests {
         assert_eq!(
             lines[0],
             format!(
-                "at_ms=7 level=info target={target} message=\"command issued\" device=s1 epoch=5\n"
+                "at_ms=7 program=node-a1 level=info target={target} message=\"command issued\" device=s1 epoch=5\n"
             )
         );
         assert_eq!(
             lines[1],
             format!(
-                "at_ms=7 level=warn target={target} message=odd text=\"a\\nlevel=error b=\\\"c\\\"\" empty=\"\"\n"
+                "at_ms=7 program=node-a1 level=warn target={target} message=odd text=\"a\\nlevel=error b=\\\"c\\\"\" empty=\"\"\n"
             )
         );
     }

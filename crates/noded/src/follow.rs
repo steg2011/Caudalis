@@ -53,7 +53,7 @@ impl Follower {
         // What the log has already.
         let mut said = String::new();
         // An earlier start may have left a version. People should know, even without a database.
-        if self.tell(None).await.is_err() {
+        if self.tell(None, false).await.is_err() {
             return;
         }
         loop {
@@ -84,8 +84,9 @@ impl Follower {
     }
 
     /// Tells the core and the operators what this node runs and why it is not something else:
-    /// what it has refused for good, or else what it `waits` for.
-    async fn tell(&self, waits: Option<(u64, String)>) -> Result<(), Stopped> {
+    /// what it has refused for good, or else what it `waits` for. That is as it should be if a
+    /// version is only `staged`.
+    async fn tell(&self, waits: Option<(u64, String)>, staged: bool) -> Result<(), Stopped> {
         let Course { now, known } = self.versions.course();
         // Whoever's version it is.
         let refused = [known.ours, known.other].into_iter();
@@ -98,6 +99,7 @@ impl Follower {
             settled: self.versions.settled(),
             kept: self.versions.kept().keys().cloned().collect(),
             signs: Some(self.loaded.signs.clone()),
+            waits: refused.is_none() && staged,
             missed: refused.or(waits),
         };
         self.handle.ask(move |core, _| core.tell_road(source)).await
@@ -164,7 +166,7 @@ impl Follower {
             waits = Some((course.known.ours.version, problem.to_owned()));
         }
         self.let_go().await?;
-        self.tell(waits).await?;
+        self.tell(waits, held == Some(Staged::InControl)).await?;
         Ok(())
     }
 

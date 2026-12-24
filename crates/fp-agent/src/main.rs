@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use caudalis_fp_agent::cabinet::{self, Asked, Cabinet};
 use caudalis_fp_agent::host::{FieldHandle, start};
-use caudalis_fp_agent::{Agent, Detectors, Reading, RemoteSigns, cabinet_users, read_config};
-use caudalis_host::{Clock, Health, SystemClock, run_program, start_logging};
+use caudalis_fp_agent::{Detectors, Drivers, Reading, RemoteSigns, cabinet_users, read_config};
+use caudalis_host::{Certificates, Clock, Health, SystemClock, run_program, start_logging};
 use caudalis_proto::DeviceId;
 use tracing::{error, warn};
 
@@ -63,7 +63,7 @@ fn at_the_cabinet(file: &str, asked: Asked) -> Result<String, Box<dyn std::error
 fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
     let config = read_config(config)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
-    start_logging(clock.clone());
+    start_logging(clock.clone(), format!("field-{}", config.field.agent.id));
     // A mistake in the files is told now, and not only when there is a bus.
     for tls in [&config.field.tls, &config.drivers.tls] {
         match tls {
@@ -80,11 +80,15 @@ fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     let health = Health::new(clock.clone());
     health.serve(config.health)?;
+    let tls = [&config.field.tls, &config.drivers.tls];
+    let certificates = tls.into_iter().flatten().map(|tls| tls.certificate.clone());
+    let certificates = Certificates::new(certificates);
     let signs = RemoteSigns::start(config.drivers, clock.clone())?;
+    let drivers = signs.drivers();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let (handle, runner) = start(config.field, signs, Box::new(NoDetectors), clock)?;
+    let (handle, runner) = start(config.field, signs, Box::new(NoDetectors), clock.clone())?;
     health.watchdog()?;
     runtime.block_on(async {
         let at_the_cabinet = async {
@@ -100,7 +104,7 @@ fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
         };
         tokio::select! {
             () = runner.run() => {}
-            () = look(&handle, &health) => {}
+            () = look(&handle, &health, clock.as_ref(), &drivers, certificates) => {}
             () = at_the_cabinet => {}
         }
     });
@@ -108,11 +112,21 @@ fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Asks the agent again and again how it is. An agent that hangs does not answer.
-async fn look(handle: &FieldHandle<RemoteSigns>, health: &Health) {
-    // It refuses every command while it cannot save.
-    let ready = |agent: &mut Agent<_, _>, _| agent.sites_connected() > 0 && !agent.unsaved();
-    while let Ok(ready) = handle.ask(ready).await {
+async fn look(
+    handle: &FieldHandle<RemoteSigns>,
+    health: &Health,
+    clock: &dyn Clock,
+    drivers: &Drivers,
+    mut certificates: Certificates,
+) {
+    while let Ok((mut page, ready)) = handle.metrics().await {
         health.turned(ready);
+        let mut up = page.gauge("caudalis_driver_up", "Whether a driver runs.");
+        for (driver, runs) in drivers.up(clock.now().uptime) {
+            up.yes(&[("driver", &driver)], runs);
+        }
+        certificates.look(clock.now(), &mut page);
+        health.publish(page);
         tokio::time::sleep(LOOK_EVERY).await;
     }
 }

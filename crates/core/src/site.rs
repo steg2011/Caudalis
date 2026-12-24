@@ -176,6 +176,8 @@ pub struct RoadSource {
     pub signs: Option<BTreeSet<DeviceId>>,
     /// The version that the node should run instead, and why it does not.
     pub missed: Option<(u64, String)>,
+    /// That is only because its turn has not come: its site is in control.
+    pub waits: bool,
 }
 
 /// Why a node leaves a version of the road that is staged at its site.
@@ -280,6 +282,46 @@ pub enum Alarm {
         /// The site it should have gone to.
         to: SiteId,
     },
+}
+
+impl Alarm {
+    /// Every kind there is.
+    pub const KINDS: [&'static str; 14] = [
+        "not_acknowledged",
+        "rejected",
+        "sign_lost",
+        "skipped_sign_returned",
+        "event_set_aside",
+        "drift",
+        "shadow_mismatch",
+        "bus_lost",
+        "wrong_installation",
+        "road_refused",
+        "log_disk_failed",
+        "override_refused",
+        "override_differs",
+        "handover_failed",
+    ];
+
+    /// What kind it is, for programs. Operators and the metrics call it that.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NotAcknowledged { .. } => "not_acknowledged",
+            Self::Rejected { .. } => "rejected",
+            Self::SignLost { .. } => "sign_lost",
+            Self::SkippedSignReturned { .. } => "skipped_sign_returned",
+            Self::EventSetAside { .. } => "event_set_aside",
+            Self::Drift { .. } => "drift",
+            Self::ShadowMismatch { .. } => "shadow_mismatch",
+            Self::BusLost => "bus_lost",
+            Self::WrongInstallation => "wrong_installation",
+            Self::RoadRefused { .. } => "road_refused",
+            Self::LogDiskFailed => "log_disk_failed",
+            Self::OverrideRefused { .. } => "override_refused",
+            Self::OverrideDiffers { .. } => "override_differs",
+            Self::HandoverFailed { .. } => "handover_failed",
+        }
+    }
 }
 
 /// What this node last sent for one plan.
@@ -981,11 +1023,7 @@ impl<S: LogStore> SiteCore<S> {
             return;
         }
         // The plan is looked up here. An older field processor does not name it.
-        let command = CommandId {
-            device: DeviceId::new(&ack.device_id),
-            epoch: ack.epoch,
-            sequence: ack.sequence,
-        };
+        let command = CommandId::of_ack(ack);
         let mut plans = self.plans.iter();
         if let Some((plan, _)) = plans.find(|(_, plan)| plan.commands.contains(&command)) {
             let result = ack.result();

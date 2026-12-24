@@ -263,6 +263,7 @@ pub struct Link {
     queue: mpsc::Sender<Outgoing>,
     task: JoinHandle<()>,
     clock: Shared,
+    /// Counts up when a connection is made and again when it is lost, so it is odd in between.
     connections: Arc<AtomicU64>,
 }
 
@@ -295,9 +296,14 @@ impl Link {
         }
     }
 
-    /// How often it has been connected. If that has changed, messages may have been lost.
+    /// Another number whenever a connection was made or lost. Then messages may have been lost.
     pub fn connections(&self) -> u64 {
         self.connections.load(Ordering::Relaxed)
+    }
+
+    /// Whether there is a connection to the server, as far as is known.
+    pub fn connected(&self) -> bool {
+        self.connections() % 2 == 1
     }
 
     /// Sends a message soon or not at all. Never waits.
@@ -348,6 +354,7 @@ async fn run(
                         },
                     }
                 }
+                connections.fetch_add(1, Ordering::Relaxed);
             }
             Err(error) if is_outage(&error) => {
                 debug!(server = config.server, %error, "cannot connect");

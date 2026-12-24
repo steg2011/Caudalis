@@ -255,3 +255,14 @@ value it takes one from the configuration.
   8 MiB, in memory, so a restart loses it).
 - **Read first:** "At a cabinet" in `deploy/README.md`, then `crates/fp-agent/src/cabinet.rs` and
   `outbox.rs`.
+
+## M16 Metrics and logs
+
+- **Added:** a page of metrics at each node, agent and probe; the name of the program in every line
+  of a log; three lines that tell the way of a command, with who asked for it; a warning before a
+  certificate expires; a table of what is worth an alert in `deploy/README.md`.
+- **Confirm:** 016 A1 (the format is written by our own code), A2 (no metric names a sign or a plan),
+  A5 (an operator's name is in the log for each command), A7 (the warning comes **14 days** before,
+  and only for certificates of our own programs), A9 (whoever reaches the address can read the page).
+  The limits in the table are my guesses. Nobody has watched a real installation yet.
+- **Read first:** `crates/node/src/metrics.rs`, then "Metrics" in `deploy/README.md`.

@@ -26,8 +26,8 @@ Programs go to `/usr/bin`, units to `/etc/systemd/system`, Quadlet files to
 
 `scripts/test-units.sh` checks all of them, and is a part of `just check`.
 
-Not here yet: metrics (M16); the appliance image, which has no milestone; replication and
-failover of the database, which nobody has chosen (spec 011, A3).
+Not here yet: the appliance image, which has no milestone; replication and failover of the database,
+which nobody has chosen (spec 011, A3).
 
 ## Certificates
 
@@ -195,6 +195,60 @@ Operators see that it is under local maintenance, and cannot end it. The agent l
 
 `just arm` builds the programs for the machine in the cabinet, ARM64, and runs their tests in an
 emulator.
+
+## Metrics
+
+`GET /metrics` at the address of `health` is a page for Prometheus or anything that reads its
+format: port 8081 at a node, 8082 at a field processor, 8083 at a probe. By default only the machine
+itself can ask. For a collector on another one, set `health` to an address of the maintenance
+network, and keep everybody else out with a firewall. Each number has its explanation on the page.
+What is worth an alert, if it lasts for 30 seconds, because a program that has just started knows
+nothing yet:
+
+| Metric | Where | Alert |
+| --- | --- | --- |
+| `caudalis_healthy`, `caudalis_ready` | all | 0, or no page at all |
+| `sum(caudalis_in_control)` over all nodes | node | not 1 |
+| `caudalis_probes_total` with `failed` | probe | it grows by more than 5 in a minute, which is INV-26 |
+| `caudalis_alarms_total` | node | it grows. Operators see the same alarms |
+| `caudalis_commands_total` with `refused` or `unconfirmed` | node | it grows |
+| `caudalis_command_seconds` | node | the 99th percentile is over 1 s |
+| `caudalis_loop_gap_seconds` | node | its count grows faster than that of `le="0.5"`: the machine is too slow |
+| `caudalis_signs` with `silent` or `faulty` | node | over 0 |
+| `caudalis_bus_connected`, `caudalis_node_silent_seconds` | node | 0, or over 5 |
+| `caudalis_log_behind_seconds` | node | over 5 |
+| `caudalis_shadow_steps` with `mismatched` | node | over 0, and always before an upgrade |
+| `caudalis_road_refused` | node | 1. An ordinary staged change is `caudalis_road_waits` |
+| `caudalis_history_well`, `caudalis_history_lost_total` | node | 0 for an hour, or it grows |
+| `caudalis_site_connected`, `caudalis_cut_off_seconds` | field processor | 0, or over 5 |
+| `caudalis_driver_up` | field processor | 0 |
+| `caudalis_unsaved` | field processor | 1: the disk fails, and every command is refused |
+| `caudalis_signs` with `maintenance` | both | over 0 for longer than the work takes |
+| `caudalis_certificate_expires_seconds` | node, field processor | less than 14 days after `time()` |
+
+The certificates of NATS, etcd, the databases, drivers and integrations are not watched.
+
+## Logs
+
+Every program writes one line for each thing to its standard output, and systemd keeps it. A line
+starts with the time, the level and the `program` that wrote it. A command has the same three
+values, `device`, `epoch` and `sequence`, wherever it is mentioned, so this finds its whole way in
+the logs of all machines:
+
+```sh
+grep --word-regexp "device=speed1" | grep --word-regexp "epoch=12" | grep --word-regexp "sequence=34"
+```
+
+| Program | Line | Says also |
+| --- | --- | --- |
+| `node-…` | `command asked for` | `operator`. Missing if an algorithm did it, or a sign that came back got its plan again |
+| `node-…` | `command issued` | `plan`, `source` |
+| `field-…` | `command applied` | `plan` |
+| `node-…` | `command confirmed` | `ms` since it was issued, and `via`, the site through which it went |
+| `node-…` | `command refused`, `command unconfirmed` | `reason` |
+
+With `CAUDALIS_LOG=debug` the gateways tell their part too, and there is more about every probe. That
+is several lines a second.
 
 ## Lab
 

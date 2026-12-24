@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use caudalis_control::{PlanState, RoadModel};
 use caudalis_core::{
-    Alarm, Commander, DEFAULT_VALIDITY, Dispatch, LogStoreError, Replica, ReplicaConfig,
-    SiteConfig, SiteCore, Staged,
+    Alarm, CommandId, CommandStatus, Commander, DEFAULT_VALIDITY, Dispatch, LogStoreError, Replica,
+    ReplicaConfig, SiteConfig, SiteCore, Staged,
 };
 use caudalis_etcd::{EtcdError, EtcdStore, Installation};
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
 use caudalis_host::{
-    BadServer, BusUser, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, Tls,
+    BadServer, BusUser, Clock, END_OF_TIME, Incoming, Link, LinkConfig, Metrics, NotAToken, Tls,
     check_server, random, subject, token,
 };
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest};
@@ -26,6 +26,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 
 use crate::LogFile;
+use crate::metrics::{Counts, page};
 use crate::plugin_lease::{self, WriteLimit};
 
 /// The core of a node that keeps its log in a file.
@@ -279,6 +280,24 @@ impl NodeHandle {
             .await
     }
 
+    /// The numbers that the node tells of itself (spec 016), and whether it serves operators.
+    pub async fn metrics(&self) -> Result<(Metrics, bool), Stopped> {
+        self.with(|node| {
+            let now = node.clock.now();
+            let fields = (node.fields.len(), node.sessions.len());
+            let mut page = page(&node.counts, now, &node.core, fields);
+            let mut links = page.gauge(
+                "caudalis_bus_connected",
+                "Whether this node is connected to the bus server of each node.",
+            );
+            for (server, link) in &node.links {
+                links.yes(&[("node", server.as_str())], link.connected());
+            }
+            (page, node.core.serves(now.uptime))
+        })
+        .await
+    }
+
     /// Everything that happens from now on.
     pub fn events(&self) -> Result<broadcast::Receiver<NodeEvent>, Stopped> {
         let events = self.events.upgrade().ok_or(Stopped)?;
@@ -420,6 +439,7 @@ pub async fn start(
             })
             .collect(),
         plugin_answers,
+        counts: Counts::default(),
         member: Arc::default(),
         store_replies: reply_sender,
         events,
@@ -488,6 +508,7 @@ struct Node {
     /// Limits how much each integration may ask at once.
     plugins: BTreeMap<String, (Arc<Semaphore>, WriteLimit)>,
     plugin_answers: mpsc::Sender<PluginAnswer>,
+    counts: Counts,
     /// The etcd member to ask for plugins. Moves on when one does not answer.
     member: Arc<AtomicUsize>,
     store_replies: mpsc::Sender<StoreReply>,
@@ -498,6 +519,7 @@ struct Node {
 impl Node {
     fn on_tick(&mut self) {
         let now = self.clock.now();
+        self.counts.ticked(now.uptime);
         if let Some(request) = self.core.on_tick(now) {
             self.ask_store(request);
         }
@@ -601,20 +623,26 @@ impl Node {
     fn pass_on(&mut self) {
         let foreign = self.store.is_foreign();
         if foreign != std::mem::replace(&mut self.said_foreign, foreign) && foreign {
-            self.tell(NodeEvent::Alarm(Alarm::WrongInstallation));
+            self.alarm(Alarm::WrongInstallation);
         }
         for alarm in self.core.take_alarms() {
-            warn!(node = %self.id, ?alarm, "alarm");
-            self.tell(NodeEvent::Alarm(alarm));
+            self.alarm(alarm);
         }
         for (to, message) in self.core.take_messages() {
             self.send(&to, subject::node_peer(&to), &message);
         }
-        // Their commands have been reported by alarms.
+        // Their plans have been reported by alarms.
         for desk in self.core.take_ended() {
             let epoch = desk.epoch();
+            self.counts.ended += desk.end();
             self.tell(NodeEvent::Ended { epoch });
         }
+    }
+
+    fn alarm(&mut self, alarm: Alarm) {
+        warn!(node = %self.id, kind = alarm.kind(), ?alarm, "alarm");
+        *self.counts.alarms.entry(alarm.kind()).or_default() += 1;
+        self.tell(NodeEvent::Alarm(alarm));
     }
 
     fn tell(&self, event: NodeEvent) {
@@ -638,7 +666,7 @@ impl Node {
             (Some("node"), _, Some("command")) => Command::decode(payload)
                 .map(|command| self.command_from_core(parts.next().unwrap_or_default(), &command)),
             (Some("node"), _, Some("ack")) => {
-                CommandAck::decode(payload).map(|ack| self.core.on_ack(&ack))
+                CommandAck::decode(payload).map(|ack| self.ack_to_core(&ack))
             }
             (Some("node"), _, Some("report")) => StateReport::decode(payload)
                 .map(|report| self.core.on_report(self.clock.now().uptime, &report)),
@@ -678,10 +706,47 @@ impl Node {
         }
     }
 
+    fn ack_to_core(&mut self, ack: &CommandAck) {
+        let id = CommandId::of_ack(ack);
+        let desk = self.core.commander().desk();
+        let since = desk.and_then(|desk| desk.waits_since(&id));
+        let before = desk.and_then(|desk| desk.sent().get(&id)).cloned();
+        self.core.on_ack(ack);
+        let desk = self.core.commander().desk();
+        let status = desk.and_then(|desk| desk.sent().get(&id));
+        if status == before.as_ref() {
+            return;
+        }
+        let took = since.map(|since| self.clock.now().wall.since(since));
+        if let Some(took) = took {
+            self.counts.took.add(took);
+        }
+        // Why it was refused has been logged.
+        if status == Some(&CommandStatus::Applied) {
+            let CommandId {
+                device,
+                epoch,
+                sequence,
+            } = id;
+            // Not known if it had been refused or given up before.
+            let ms = took.map(|took| took.as_millis());
+            let (plan, via) = (&ack.plan_id, &ack.via_site);
+            info!(%device, epoch, plan, sequence, ms, via, "command confirmed");
+        }
+    }
+
     /// The gateway's part from here on.
     fn command_from_core(&self, from: &str, command: &Command) {
         match self.gateway.on_command(command) {
-            Delivery::Forward(field) => self.send(&self.id, subject::command(field), command),
+            Delivery::Forward(field) => {
+                let CommandId {
+                    device,
+                    epoch,
+                    sequence,
+                } = CommandId::of(command);
+                debug!(%device, epoch, sequence, field_processor = %field, "command passed on");
+                self.send(&self.id, subject::command(field), command);
+            }
             Delivery::NoSession => {}
             Delivery::Refuse(ack) => {
                 let from = NodeId::new(from);

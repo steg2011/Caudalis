@@ -9,10 +9,12 @@
 
 mod bus;
 mod calendar;
+mod certificate;
 mod clock;
 mod files;
 mod health;
 mod logging;
+mod metrics;
 mod program;
 mod random;
 mod settings;
@@ -27,7 +29,8 @@ pub use clock::{Clock, END_OF_TIME, SystemClock};
 pub use files::write_atomically;
 pub use health::{HANGS_AFTER, Health, probe};
 pub use logging::start_logging;
+pub use metrics::{Certificates, Metrics, Numbers, Times};
 pub use program::{Wanted, run_program, wanted};
 pub use random::random;
 pub use settings::{BadSettings, Line, Once, read_settings};
-pub use tls::{Pem, Tls, TlsError, client_trusting, server_with};
+pub use tls::{Pem, Tls, TlsError, client_trusting, expires_at, server_with};

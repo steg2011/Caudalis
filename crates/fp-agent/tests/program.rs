@@ -22,6 +22,23 @@ health 127.0.0.1:HEALTH
 fn an_agent_without_a_site_lives_and_is_not_ready() {
     let program = Program::start(EXE, "agent", AGENT, &[]);
     program.lives_but_is_not_ready();
+    program.tells(&[
+        "caudalis_healthy 1",
+        "caudalis_ready 0",
+        r#"caudalis_site_connected{site="a"} 0"#,
+        r#"caudalis_driver_up{driver="sample"} 0"#,
+        r#"caudalis_signs{state="known"} 1"#,
+        r#"caudalis_signs{state="maintenance"} 0"#,
+        r#"caudalis_command_copies_total{result="applied"} 0"#,
+        "caudalis_unsaved 0",
+    ]);
+    // What the signs show waits for the site, from the first moment on.
+    program.tells_until(|page| {
+        let mut lines = page.lines();
+        let waits = r#"caudalis_telemetry_waiting_seconds{site="a"} "#;
+        let waited = lines.find_map(|line| line.strip_prefix(waits)?.parse::<f64>().ok());
+        waited.is_some_and(|seconds| seconds > 0.0)
+    });
 }
 
 #[test]

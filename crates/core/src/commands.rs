@@ -59,6 +59,15 @@ pub struct CommandId {
 }
 
 impl CommandId {
+    /// The command that a reply is about.
+    pub fn of_ack(ack: &CommandAck) -> Self {
+        Self {
+            device: DeviceId::new(&ack.device_id),
+            epoch: ack.epoch,
+            sequence: ack.sequence,
+        }
+    }
+
     /// The identity of a command.
     pub fn of(command: &Command) -> Self {
         Self {
@@ -85,6 +94,29 @@ pub enum CommandStatus {
     Unconfirmed,
 }
 
+/// How many commands were sent, and what became of them. Not of probes. Each counts once, by what
+/// was known of it first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Sent.
+    pub issued: u64,
+    /// Carried out.
+    pub applied: u64,
+    /// Refused.
+    pub refused: u64,
+    /// Expired without an answer, or the tenure ended before one came.
+    pub unconfirmed: u64,
+}
+
+impl std::ops::AddAssign for Tally {
+    fn add_assign(&mut self, more: Self) {
+        self.issued += more.issued;
+        self.applied += more.applied;
+        self.refused += more.refused;
+        self.unconfirmed += more.unconfirmed;
+    }
+}
+
 /// Numbers commands, and keeps track of what became of them.
 ///
 /// Only the lease holder may use one. It is the sole sequencer (ADR 0003).
@@ -96,6 +128,7 @@ pub struct CommandDesk {
     sent: BTreeMap<CommandId, CommandStatus>,
     /// The latest probes, oldest first.
     probes: VecDeque<Probe>,
+    tally: Tally,
 }
 
 /// How many probes to remember. Each asks for its result within a second.
@@ -121,6 +154,7 @@ impl CommandDesk {
             last_sequence: BTreeMap::new(),
             sent: BTreeMap::new(),
             probes: VecDeque::new(),
+            tally: Tally::default(),
         }
     }
 
@@ -133,6 +167,7 @@ impl CommandDesk {
         info!(%device, epoch = id.epoch, plan, sequence = id.sequence, ?source, "command issued");
         let expires_at = now + self.validity;
         self.sent.insert(id, CommandStatus::Pending { expires_at });
+        self.tally.issued += 1;
         command
     }
 
@@ -148,6 +183,25 @@ impl CommandDesk {
             ways: BTreeSet::new(),
         });
         command
+    }
+
+    /// How many commands there were.
+    pub fn tally(&self) -> Tally {
+        self.tally
+    }
+
+    /// The tenure is over, and nobody will match an answer to its commands any more.
+    pub fn end(mut self) -> Tally {
+        self.expire(|_| true);
+        self.tally
+    }
+
+    /// When a command was issued that has no answer yet.
+    pub fn waits_since(&self, id: &CommandId) -> Option<Timestamp> {
+        match self.sent.get(id)? {
+            CommandStatus::Pending { expires_at } => Some(*expires_at - self.validity),
+            _ => None,
+        }
     }
 
     /// The latest probes, oldest first.
@@ -185,11 +239,7 @@ impl CommandDesk {
     ///
     /// Returns the command's new status if this changed it.
     pub fn on_ack(&mut self, ack: &CommandAck) -> Option<&CommandStatus> {
-        let id = CommandId {
-            device: DeviceId::new(&ack.device_id),
-            epoch: ack.epoch,
-            sequence: ack.sequence,
-        };
+        let id = CommandId::of_ack(ack);
         if let Some(probe) = self.probes.iter_mut().find(|probe| probe.id == id) {
             use AckResult::{AlreadyApplied, Applied, StaleSequence};
             // Another probe may have overtaken this one on the other way.
@@ -217,6 +267,12 @@ impl CommandDesk {
         if *status == CommandStatus::Applied || *status == settled {
             return None;
         }
+        if matches!(status, CommandStatus::Pending { .. }) {
+            match settled {
+                CommandStatus::Applied => self.tally.applied += 1,
+                _ => self.tally.refused += 1,
+            }
+        }
         if let CommandStatus::Refused(reason) = &settled {
             warn!(device = %id.device, epoch = id.epoch, plan = ack.plan_id, sequence = id.sequence, ?reason, "command refused");
         }
@@ -226,10 +282,15 @@ impl CommandDesk {
 
     /// Marks commands that have expired without an answer.
     pub fn on_tick(&mut self, now: Timestamp) {
+        self.expire(|expires_at| now >= expires_at);
+    }
+
+    fn expire(&mut self, due: impl Fn(Timestamp) -> bool) {
         for (id, status) in &mut self.sent {
-            if matches!(status, CommandStatus::Pending { expires_at } if now >= *expires_at) {
+            if matches!(status, CommandStatus::Pending { expires_at } if due(*expires_at)) {
                 warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, "command unconfirmed");
                 *status = CommandStatus::Unconfirmed;
+                self.tally.unconfirmed += 1;
             }
         }
     }
@@ -351,6 +412,31 @@ mod tests {
         assert_eq!(status(&desk), &CommandStatus::Unconfirmed);
         desk.on_ack(&command.ack(AckResult::Applied, ""));
         assert_eq!(status(&desk), &CommandStatus::Applied);
+        desk.on_ack(&command.ack(AckResult::AlreadyApplied, ""));
+        let refused = issue(&mut desk, "s1");
+        assert_eq!(desk.waits_since(&CommandId::of(&refused)), Some(NOW));
+        desk.on_ack(&refused.ack(AckResult::ControllerRejected, ""));
+        assert_eq!(desk.waits_since(&CommandId::of(&refused)), None);
+        desk.probe(NOW, &"canary".into(), Order::algorithm(None));
+        // The other copy of the refused one was carried out after all.
+        assert_eq!(
+            desk.on_ack(&refused.ack(AckResult::Applied, "")),
+            Some(&CommandStatus::Applied)
+        );
+        let tally = Tally {
+            issued: 2,
+            applied: 0,
+            refused: 1,
+            unconfirmed: 1,
+        };
+        assert_eq!(desk.tally(), tally);
+        issue(&mut desk, "s1");
+        let tally = Tally {
+            issued: 3,
+            unconfirmed: 2,
+            ..tally
+        };
+        assert_eq!(desk.end(), tally);
     }
 
     #[test]

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use caudalis_host::{Clock, END_OF_TIME, Health, write_atomically};
-use caudalis_proto::Timestamp;
+use caudalis_host::{Clock, END_OF_TIME, Health, Metrics, write_atomically};
+use caudalis_proto::{SiteId, Timestamp};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -67,6 +67,7 @@ pub async fn run(settings: Settings, clock: Arc<dyn Clock>) -> Result<(), String
     every.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut saving: Option<JoinHandle<bool>> = None;
     let (mut unsaved, mut can_save) = (0, true);
+    let (mut answered, mut missed) = (0, 0);
     loop {
         tokio::select! {
             _ = every.tick() => {}
@@ -77,8 +78,10 @@ pub async fn run(settings: Settings, clock: Arc<dyn Clock>) -> Result<(), String
             return Err("the clock has failed".to_owned());
         }
         let outcome = ask(&settings.nodes).await;
-        if outcome.is_none() {
-            warn!("this machine stood still, so a probe says nothing");
+        match &outcome {
+            Some(outcome) if outcome.result.is_ok() => answered += 1,
+            Some(_) => missed += 1,
+            None => warn!("this machine stood still, so a probe says nothing"),
         }
         let news = outcome.and_then(|outcome| {
             let news = lock(&report).record(sent, &outcome)?;
@@ -102,6 +105,10 @@ pub async fn run(settings: Settings, clock: Arc<dyn Clock>) -> Result<(), String
             saving = Some(save_aside(settings.state.clone(), lock(&report).clone()));
         }
         health.turned(can_save);
+        let last = lock(&report).interruptions().back().cloned();
+        let interrupted = last.filter(|last| last.end == End::Open);
+        let interrupted = interrupted.map(|open| open.lasted);
+        health.publish(page(&settings.site, answered, missed, interrupted));
     }
     if let Some(saving) = saving {
         let _ = saving.await;
@@ -110,6 +117,29 @@ pub async fn run(settings: Settings, clock: Arc<dyn Clock>) -> Result<(), String
     lock(&report).lose_sight();
     let last = save(&settings.state, &lock(&report));
     last.map_err(failed("the report was not saved"))
+}
+
+/// What it has measured since it started (spec 016). The report knows more.
+fn page(site: &SiteId, answered: u64, missed: u64, interrupted: Option<Duration>) -> Metrics {
+    let mut page = Metrics::default();
+    let about = [
+        ("site", site.as_str()),
+        ("release", env!("CARGO_PKG_VERSION")),
+    ];
+    page.gauge("caudalis_info", "Always 1. What this program is.")
+        .add(&about, 1);
+    page.counter(
+        "caudalis_probes_total",
+        "Commands to the canary, one a second, by whether it carried them out in time.",
+    )
+    .add(&[("result", "answered")], answered)
+    .add(&[("result", "failed")], missed);
+    page.gauge(
+        "caudalis_interruption_seconds",
+        "For how long no probe has succeeded, or 0.",
+    )
+    .time(&[], interrupted.unwrap_or_default());
+    page
 }
 
 fn lock(report: &Mutex<Report>) -> MutexGuard<'_, Report> {

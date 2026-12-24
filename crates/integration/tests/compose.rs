@@ -1,4 +1,4 @@
-//! Spec 009, AC6, and specs 011 to 013: the lab in Docker, with the programs, configuration files and
+//! Spec 009, AC6, and later specs: the lab in Docker, with the programs, configuration files and
 //! images as somebody installs them. `just lab-test` builds what it needs.
 #![allow(clippy::unwrap_used)]
 
@@ -143,12 +143,21 @@ fn inv_15_26_the_lab_plays_outages() {
             client.is_some_and(|(_, client)| lab.set(client, sign, value).is_ok())
         })
     };
+    let mut sent = None;
     lab.wait_until("a command is taken", 5, || {
-        set(&clients, "speed1", Value::SpeedKmh(60))
+        let node = lab.in_control(&clients);
+        let holder = clients.iter().find(|(name, _)| Some(*name) == node);
+        sent = holder.and_then(|(node, client)| {
+            let sent = lab.set(client, "speed1", Value::SpeedKmh(60));
+            sent.ok().map(|sent| (*node, sent))
+        });
+        sent.is_some()
     });
     lab.wait_until("the sign shows it", 5, || {
         lab.sign("fp1", "speed1").0 == "speed 60"
     });
+    let (node, sent) = sent.unwrap();
+    the_logs_tell_its_way(&lab, node, &sent);
 
     // INV-26, as an operator sees it. The probes start after the nodes, and see it from here on.
     let from = utc(lab.clock.now().wall.as_millis());
@@ -264,6 +273,57 @@ fn inv_15_26_the_lab_plays_outages() {
         let said = said.unwrap();
         assert!(said.contains("Server is ready"), "{said}");
         assert!(!said.contains("Violation"), "{said}");
+    }
+}
+
+/// Spec 016, AC6: whoever has the logs can follow one command by its three numbers.
+fn the_logs_tell_its_way(lab: &Lab, node: &str, sent: &CommandSent) {
+    let about = [
+        format!("device={}", sent.device_id),
+        format!("epoch={}", sent.epoch),
+        format!("sequence={}", sent.sequence),
+    ];
+    let lines = |service: &str| -> Vec<String> {
+        let said = lab.compose(&["logs", "--no-color", "--no-log-prefix", service]);
+        let lines = said.lines().filter(|line| {
+            let words: Vec<_> = line.split(' ').collect();
+            about.iter().all(|word| words.contains(&word.as_str()))
+        });
+        lines.map(str::to_owned).collect()
+    };
+    let has = |lines: &[String], words: &[&str]| {
+        lines
+            .iter()
+            .any(|line| words.iter().all(|word| line.contains(word)))
+    };
+    let node_is = format!("program=node-{node} ");
+    lab.wait_until("the node has logged it", 5, || {
+        let lines = lines(&format!("node-{node}"));
+        has(&lines, &[&node_is, "\"command asked for\"", "operator=lab"])
+            && has(&lines, &[&node_is, "\"command issued\""])
+            && has(&lines, &[&node_is, "\"command confirmed\"", " ms="])
+    });
+    let applied = ["program=field-fp1 ", "\"command applied\""];
+    assert!(has(&lines("agent-fp1"), &applied));
+
+    // And the numbers are there. The programs on a machine share its network, and it has wget.
+    let page = |machine: &str, port: &str| {
+        let from = format!("http://127.0.0.1:{port}/metrics");
+        lab.compose(&["exec", "--no-TTY", machine, "wget", "-qO-", &from])
+    };
+    lab.wait_until("the metrics have it", 5, || {
+        page(node, "8081").contains("caudalis_in_control 1\n")
+            && page(node, "8081").contains("caudalis_history_waiting ")
+            && page("fp1", "8082").contains("caudalis_driver_up{driver=\"")
+    });
+    let applied = page("fp1", "8082");
+    let applied = applied
+        .lines()
+        .find_map(|line| line.strip_prefix(r#"caudalis_command_copies_total{result="applied"} "#));
+    assert!(applied.unwrap().parse::<u64>().unwrap() > 0);
+    // Without TLS there would be none.
+    for (machine, port) in [(node, "8081"), ("fp1", "8082")] {
+        assert!(page(machine, port).contains("caudalis_certificate_expires"));
     }
 }
 

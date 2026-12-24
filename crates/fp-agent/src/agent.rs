@@ -362,7 +362,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         let header = match command.header() {
             Ok(header) => header,
             Err(missing) => {
-                warn!(device = %command.device_id, %missing, "command refused");
+                warn!(device = %command.device_id, epoch = command.epoch, sequence = command.sequence, %missing, "command refused");
                 return command.ack(AckResult::Malformed, missing.to_string());
             }
         };
@@ -370,18 +370,18 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         let plan = header.plan.as_ref().map_or("", |p| p.plan_id.as_str());
 
         let Some(kind) = self.config.devices.get(&id).map(|c| c.kind) else {
-            warn!(device = %id, epoch, plan, "command for a device this field processor does not have");
+            warn!(device = %id, epoch, plan, sequence = header.sequence, "command for a device this field processor does not have");
             return command.ack(AckResult::UnknownDevice, "");
         };
         if let Instruction::Set(value) = &header.instruction
             && !kind.suits(value)
         {
-            warn!(device = %id, epoch, plan, ?kind, "command value does not suit the device");
+            warn!(device = %id, epoch, plan, sequence = header.sequence, ?kind, "command value does not suit the device");
             return command.ack(AckResult::Malformed, format!("not a {kind:?} value"));
         }
         let before = self.devices.get(&id).cloned().unwrap_or_default();
         let Some(slots) = change(&before.slots, &header) else {
-            warn!(device = %id, epoch, source = ?header.source, "command for a slot that is not the centre's");
+            warn!(device = %id, epoch, sequence = header.sequence, source = ?header.source, "command for a slot that is not the centre's");
             return command.ack(AckResult::Malformed, "that slot is set at the cabinet");
         };
 
@@ -401,7 +401,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 if self.highest_epoch > highest_before
                     && let Err(error) = self.save(None)
                 {
-                    error!(device = %id, epoch, %error, "could not save the new epoch");
+                    error!(device = %id, epoch, sequence = header.sequence, %error, "could not save the new epoch");
                     self.highest_epoch = highest_before;
                     return command.ack(AckResult::StorageFailed, error.to_string());
                 }
@@ -452,7 +452,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         };
         self.devices.insert(id.clone(), accepted);
         if let Err(error) = self.save((!stands).then_some((&id, &slots))) {
-            error!(device = %id, epoch, plan, %error, "command not applied");
+            error!(device = %id, epoch, plan, sequence = applied.sequence, %error, "command not applied");
             self.devices.insert(id, before);
             self.highest_epoch = highest_before;
             return command.ack(AckResult::StorageFailed, error.to_string());
@@ -478,7 +478,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         if let Err(rejection) = shown
             && !outranked
         {
-            warn!(device = %id, epoch, plan, %rejection, "controller refused the command");
+            warn!(device = %id, epoch, plan, sequence = applied.sequence, %rejection, "controller refused the command");
             // The sequence stays used, and the sign keeps what it was showing.
             device.rejection = Some(rejection.to_string());
             if !stands {
@@ -668,6 +668,12 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             self.drive_all();
         }
         events
+    }
+
+    /// For how long no site has been reachable, as far as it counts for the claims (INV-10).
+    pub fn cut_off(&self, now: Uptime) -> Duration {
+        let since = self.cut_off_since.map(|since| now.since(since));
+        since.map_or(Duration::ZERO, |since| self.cut_off_before + since)
     }
 
     /// How many sites can be reached.

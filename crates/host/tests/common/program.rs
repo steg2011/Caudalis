@@ -1,7 +1,8 @@
 //! Runs one of our programs the way systemd does, with a socket that hears what it says.
 
-use std::io::{ErrorKind, Read};
-use std::net::{SocketAddr, TcpListener};
+use std::collections::BTreeSet;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -102,7 +103,63 @@ impl Program {
         status.unwrap().success()
     }
 
+    fn page(&self) -> String {
+        let mut stream = TcpStream::connect(self.health).unwrap();
+        stream.write_all(b"GET /metrics HTTP/1.1\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, page) = answer.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+        page.to_owned()
+    }
+
+    /// Has these lines on its metrics page.
+    #[allow(dead_code, reason = "not every program has it")]
+    pub fn tells(&self, wanted: &[&str]) {
+        let page = self.tells_until(|_| true);
+        for line in wanted {
+            assert!(page.lines().any(|other| other == *line), "{line}\n{page}");
+        }
+    }
+
+    /// Spec 016, AC1: the metrics page is valid. Returns it once it is as wanted.
+    pub fn tells_until(&self, so: impl Fn(&str) -> bool) -> String {
+        let mut page = String::new();
+        for _ in 0..200 {
+            page = self.page();
+            if page.contains("caudalis_info") && so(&page) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(so(&page), "{page}");
+        let (mut families, mut lines) = (BTreeSet::new(), BTreeSet::new());
+        let (mut family, mut histogram) = ("", false);
+        for line in page.lines() {
+            if let Some(kind) = line.strip_prefix("# TYPE ") {
+                let kind = kind.split_once(' ').unwrap();
+                assert_eq!(kind.0, family);
+                assert_eq!(kind.1 == "counter", family.ends_with("_total"), "{line}");
+                histogram = kind.1 == "histogram";
+            } else if let Some(help) = line.strip_prefix("# HELP ") {
+                family = help.split_once(' ').unwrap().0;
+                assert!(families.insert(family), "twice: {line}");
+            } else {
+                let (name, value) = line.rsplit_once(' ').unwrap();
+                assert!(value.parse::<f64>().is_ok(), "{line}");
+                assert!(lines.insert(name), "twice: {line}");
+                let name = name.split('{').next().unwrap();
+                let part = name.strip_prefix(family);
+                let part = part.unwrap_or_else(|| panic!("{line} under {family}"));
+                assert!(part.is_empty() || histogram, "{line}");
+            }
+        }
+        drop((families, lines));
+        page
+    }
+
     /// The watchdog is fed, and only as long as the program runs.
+    #[allow(dead_code, reason = "a probe is always ready")]
     pub fn lives_but_is_not_ready(&self) {
         for _ in 0..10 {
             assert_eq!(self.hear(), "WATCHDOG=1");

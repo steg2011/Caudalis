@@ -73,6 +73,20 @@ impl Outbox {
         }
     }
 
+    /// How many bytes wait here.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// How old the oldest message is that a site has not been sent. Zero if it has everything.
+    pub fn waits(&self, now: Uptime, reader: &Reader) -> Duration {
+        let next = reader.next.saturating_sub(self.first);
+        let next = usize::try_from(next)
+            .ok()
+            .and_then(|next| self.held.get(next));
+        next.map(|(at, _)| now.since(*at)).unwrap_or_default()
+    }
+
     /// The connection to a site is lost, and perhaps the last messages with it.
     pub fn lost(now: Uptime, reader: &mut Reader) {
         let doubt = |(at, _): &&(Uptime, u64)| now.since(*at) <= IN_DOUBT;
@@ -159,6 +173,7 @@ mod tests {
         let mut outbox = Outbox::new(HOUR);
         let (mut a, mut b) = (Reader::default(), Reader::default());
         outbox.push(at(0), &message(1, 0));
+        assert_eq!(outbox.waits(at(5), &a).as_millis(), 5);
         assert_eq!(
             outbox.take(at(0), &mut a).as_deref().map(read),
             Some(vec![1])
