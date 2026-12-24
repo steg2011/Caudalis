@@ -278,16 +278,13 @@ fn controller_rejection_keeps_the_frame_and_uses_the_sequence() {
     assert_eq!(ack.result(), AckResult::ControllerRejected);
     assert!(ack.detail.contains("no such speed"));
     assert_eq!(agent.output("s1"), Some(&Value::SpeedKmh(80).into()));
-    assert_eq!(
-        agent.on_command(at(0), &speed(1, 2, 60)).result(),
-        AckResult::AlreadyApplied
-    );
-    // The refused value is not on disk either.
+    // The slower copy must not say "already applied": the core would believe it. The
+    // refusal, and the value still on display, survive a restart.
+    assert_eq!(agent.on_command(at(0), &speed(1, 2, 13)), ack);
     drop(agent);
-    assert_eq!(
-        bench.start().output("s1"),
-        Some(&Value::SpeedKmh(80).into())
-    );
+    let mut agent = bench.start();
+    assert_eq!(agent.output("s1"), Some(&Value::SpeedKmh(80).into()));
+    assert_eq!(agent.on_command(at(0), &speed(1, 2, 13)), ack);
 }
 
 #[derive(Clone, Debug)]

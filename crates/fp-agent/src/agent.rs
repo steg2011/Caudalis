@@ -6,7 +6,7 @@ use caudalis_proto::field::{AckResult, AgentState, Command, CommandAck, DeviceSt
 use caudalis_proto::{DecodeError, DeviceId, Message, Timestamp};
 use tracing::{debug, error, info, warn};
 
-use crate::acceptance::{Applied, accept};
+use crate::acceptance::{Applied, Refusal, accept};
 use crate::ports::{SignDriver, StateStore, StoreError};
 
 /// What a device can display.
@@ -53,7 +53,10 @@ pub enum StartError {
 
 #[derive(Clone, Debug, Default)]
 struct Device {
+    /// The last command accepted, whether or not the controller then showed it.
     applied: Option<Applied>,
+    /// Why the controller refused that command, if it did.
+    rejection: Option<String>,
     output: Option<OutputValue>,
 }
 
@@ -95,7 +98,14 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 warn!(device = %id, %rejection, "saved output refused at start");
                 output = None;
             }
-            agent.devices.insert(id, Device { applied, output });
+            agent.devices.insert(
+                id,
+                Device {
+                    applied,
+                    rejection: device.controller_rejection,
+                    output,
+                },
+            );
         }
         Ok(agent)
     }
@@ -140,6 +150,9 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                     // The fence holds in memory. Only a restart before the next save loses it.
                     error!(%device, epoch, %error, "could not save the new epoch");
                 }
+                if let (Refusal::AlreadyApplied, Some(rejection)) = (refusal, before.rejection) {
+                    return command.ack(AckResult::ControllerRejected, rejection);
+                }
                 return command.ack(refusal.into(), refusal.to_string());
             }
         };
@@ -150,6 +163,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             device.clone(),
             Device {
                 applied: Some(applied),
+                rejection: None,
                 output: Some(value.clone()),
             },
         );
@@ -163,6 +177,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             // The sequence stays used. The output goes back to what is still on display.
             if let Some(entry) = self.devices.get_mut(&device) {
                 entry.output = before.output;
+                entry.rejection = Some(rejection.to_string());
             }
             if let Err(error) = self.save() {
                 error!(%device, epoch, %error, "could not save the output after a refusal");
@@ -197,6 +212,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 applied_epoch: device.applied.map(|a| a.epoch),
                 applied_sequence: device.applied.map(|a| a.sequence),
                 output: device.output.clone(),
+                controller_rejection: device.rejection.clone(),
             })
             .collect();
         let state = AgentState {

@@ -95,4 +95,7 @@ message DeviceState {
   optional uint64 applied_epoch = 2;
   optional uint64 applied_sequence = 3;
   OutputValue output = 4;
+  // Set if the controller refused that command, with its reason. A later copy of the
+  // command then gets the same answer instead of "already applied".
+  optional string controller_rejection = 5;
 }
