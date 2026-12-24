@@ -19,6 +19,14 @@ use proptest::prelude::*;
 #[derive(Clone, Default)]
 struct Signs(Rc<RefCell<BTreeMap<DeviceId, OutputValue>>>);
 
+/// What happens to saves: they work, all fail, or fail after this many more.
+#[derive(Clone, Copy, Default)]
+enum Health {
+    #[default]
+    Good,
+    FailsAfter(u32),
+}
+
 impl Signs {
     fn showing(&self, device: &str) -> Option<Value> {
         self.0.borrow().get(device).and_then(|v| v.value.clone())
@@ -36,11 +44,19 @@ impl SignDriver for Signs {
 }
 
 #[derive(Clone, Default)]
-struct Disk(Rc<RefCell<(Option<Bytes>, bool)>>);
+struct Disk(Rc<RefCell<(Option<Bytes>, Health)>>);
 
 impl Disk {
     fn set_broken(&self, broken: bool) {
-        self.0.borrow_mut().1 = broken;
+        self.0.borrow_mut().1 = if broken {
+            Health::FailsAfter(0)
+        } else {
+            Health::Good
+        };
+    }
+
+    fn fail_after(&self, saves: u32) {
+        self.0.borrow_mut().1 = Health::FailsAfter(saves);
     }
 }
 
@@ -51,8 +67,10 @@ impl StateStore for Disk {
 
     fn save(&mut self, state: Bytes) -> Result<(), StoreError> {
         let mut disk = self.0.borrow_mut();
-        if disk.1 {
-            return Err(StoreError("disk full".into()));
+        match &mut disk.1 {
+            Health::Good => {}
+            Health::FailsAfter(0) => return Err(StoreError("disk full".into())),
+            Health::FailsAfter(left) => *left -= 1,
         }
         disk.0 = Some(state);
         Ok(())
@@ -67,7 +85,11 @@ struct Bench {
 
 impl Bench {
     fn start(&self) -> Agent<Signs, Disk> {
-        let config = AgentConfig {
+        self.start_with(|_| ())
+    }
+
+    fn start_with(&self, change: impl FnOnce(&mut AgentConfig)) -> Agent<Signs, Disk> {
+        let mut config = AgentConfig {
             devices: BTreeMap::from([
                 ("s1".into(), DeviceKind::Speed),
                 ("s2".into(), DeviceKind::Speed),
@@ -76,6 +98,7 @@ impl Bench {
             ]),
             expiry_tolerance: Duration::ZERO,
         };
+        change(&mut config);
         Agent::start(config, self.signs.clone(), self.disk.clone()).unwrap()
     }
 }
@@ -285,6 +308,69 @@ fn controller_rejection_keeps_the_frame_and_uses_the_sequence() {
     let mut agent = bench.start();
     assert_eq!(agent.output("s1"), Some(&Value::SpeedKmh(80).into()));
     assert_eq!(agent.on_command(at(0), &speed(1, 2, 13)), ack);
+}
+
+/// The disk fails between saving the command and saving the refusal, and the agent then
+/// restarts. The core must still not hear "already applied".
+#[test]
+fn a_refusal_that_could_not_be_saved_is_found_again_at_restart() {
+    let bench = Bench::default();
+    let mut agent = bench.start();
+    agent.on_command(at(0), &speed(1, 1, 80));
+    bench.disk.fail_after(1);
+    let ack = agent.on_command(at(0), &speed(1, 2, 13));
+    assert_eq!(ack.result(), AckResult::ControllerRejected);
+    drop(agent);
+    // The controller lost power as well.
+    bench.signs.0.borrow_mut().clear();
+    bench.disk.set_broken(false);
+
+    let mut agent = bench.start();
+    assert_eq!(bench.signs.showing("s1"), Some(Value::SpeedKmh(80)));
+    assert_eq!(agent.on_command(at(0), &speed(1, 2, 13)), ack);
+}
+
+#[test]
+fn inv_05_an_epoch_that_could_not_be_saved_is_not_answered_as_seen() {
+    let bench = Bench::default();
+    let mut agent = bench.start();
+    bench.disk.set_broken(true);
+    let expired = |sequence| command("s1", 9, sequence, 10, Value::SpeedKmh(60));
+    let ack = agent.on_command(at(20), &expired(1));
+    assert_eq!(ack.result(), AckResult::StorageFailed);
+    // The disk recovers. The next command of that epoch saves it.
+    bench.disk.set_broken(false);
+    let ack = agent.on_command(at(20), &expired(2));
+    assert_eq!(ack.result(), AckResult::Expired);
+    drop(agent);
+    let ack = bench.start().on_command(at(20), &speed(8, 1, 80));
+    assert_eq!(ack.result(), AckResult::StaleEpoch);
+}
+
+#[test]
+fn start_leaves_alone_a_device_that_was_removed_or_replaced() {
+    let bench = Bench::default();
+    bench.start().on_command(at(0), &speed(1, 1, 80));
+    bench.signs.0.borrow_mut().clear();
+    drop(bench.start_with(|config| {
+        config.devices.remove("s1");
+    }));
+    assert_eq!(bench.signs.showing("s1"), None);
+    drop(bench.start_with(|config| {
+        config.devices.insert("s1".into(), DeviceKind::Lane);
+    }));
+    assert_eq!(bench.signs.showing("s1"), None);
+}
+
+#[test]
+fn inv_07_tolerance_moves_the_boundary() {
+    let bench = Bench::default();
+    let mut agent = bench.start_with(|c| c.expiry_tolerance = Duration::from_millis(500));
+    let expires = |sequence| command("s1", 1, sequence, 10_000, Value::SpeedKmh(80));
+    let ack = agent.on_command(at(10_499), &expires(1));
+    assert_eq!(ack.result(), AckResult::Applied);
+    let ack = agent.on_command(at(10_500), &expires(2));
+    assert_eq!(ack.result(), AckResult::Expired);
 }
 
 #[derive(Clone, Debug)]

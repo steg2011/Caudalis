@@ -57,7 +57,11 @@ struct Device {
     applied: Option<Applied>,
     /// Why the controller refused that command, if it did.
     rejection: Option<String>,
+    /// What the device is known to show.
     output: Option<OutputValue>,
+    /// The value of the last command while the controller has not yet answered. It matters
+    /// only on disk: it tells a restarted agent to finish the job.
+    pending: Option<OutputValue>,
 }
 
 /// The field processor agent: decides which commands to apply and drives the signs.
@@ -90,22 +94,37 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 (Some(epoch), Some(sequence)) => Some(Applied { epoch, sequence }),
                 _ => None,
             };
-            let mut output = device.output;
-            if let Some(value) = &output
-                && let Err(rejection) = agent.driver.show(&id, value)
-            {
-                // The controller holds its own frame, which is not this value.
-                warn!(device = %id, %rejection, "saved output refused at start");
-                output = None;
+            let mut restored = Device {
+                applied,
+                rejection: device.controller_rejection,
+                output: device.output,
+                pending: None,
+            };
+            let suits = |value: &OutputValue| {
+                let kind = agent.config.devices.get(&id);
+                kind.is_some_and(|kind| kind.suits(value))
+            };
+            // Finish a command that was saved but perhaps not shown.
+            if let Some(value) = device.pending_output.filter(suits) {
+                match agent.driver.show(&id, &value) {
+                    Ok(()) => restored.output = Some(value),
+                    Err(rejection) => {
+                        warn!(device = %id, %rejection, "controller refused the last command");
+                        restored.rejection = Some(rejection.to_string());
+                    }
+                }
             }
-            agent.devices.insert(
-                id,
-                Device {
-                    applied,
-                    rejection: device.controller_rejection,
-                    output,
-                },
-            );
+            match &restored.output {
+                Some(value) if suits(value) => {
+                    if let Err(rejection) = agent.driver.show(&id, value) {
+                        // Keep it. The controller showed it before and holds its own frame.
+                        warn!(device = %id, %rejection, "saved output refused at start");
+                    }
+                }
+                Some(_) => warn!(device = %id, "saved output is for a device no longer here"),
+                None => {}
+            }
+            agent.devices.insert(id, restored);
         }
         Ok(agent)
     }
@@ -133,8 +152,9 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             }
         };
 
-        let newer_epoch = epoch > self.highest_epoch;
-        self.highest_epoch = self.highest_epoch.max(epoch);
+        // Nothing counts as seen until it is on disk, or a restart would forget the fence.
+        let highest_before = self.highest_epoch;
+        self.highest_epoch = highest_before.max(epoch);
         let before = self.devices.get(&device).cloned().unwrap_or_default();
         let applied = match accept(
             &header,
@@ -146,9 +166,12 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             Ok(applied) => applied,
             Err(refusal) => {
                 debug!(%device, epoch, sequence = header.sequence, %refusal, "command not applied");
-                if newer_epoch && let Err(error) = self.save() {
-                    // The fence holds in memory. Only a restart before the next save loses it.
+                if self.highest_epoch > highest_before
+                    && let Err(error) = self.save()
+                {
                     error!(%device, epoch, %error, "could not save the new epoch");
+                    self.highest_epoch = highest_before;
+                    return command.ack(AckResult::StorageFailed, error.to_string());
                 }
                 if let (Refusal::AlreadyApplied, Some(rejection)) = (refusal, before.rejection) {
                     return command.ack(AckResult::ControllerRejected, rejection);
@@ -164,31 +187,40 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             Device {
                 applied: Some(applied),
                 rejection: None,
-                output: Some(value.clone()),
+                output: before.output.clone(),
+                pending: Some(value.clone()),
             },
         );
         if let Err(error) = self.save() {
             error!(%device, epoch, %error, "command not applied");
             self.devices.insert(device, before);
+            self.highest_epoch = highest_before;
             return command.ack(AckResult::StorageFailed, error.to_string());
         }
-        if let Err(rejection) = self.driver.show(&device, &value) {
+        let shown = self.driver.show(&device, &value);
+        let mut settled = Device {
+            applied: Some(applied),
+            ..before
+        };
+        if let Err(rejection) = shown {
             warn!(%device, epoch, %rejection, "controller refused the command");
-            // The sequence stays used. The output goes back to what is still on display.
-            if let Some(entry) = self.devices.get_mut(&device) {
-                entry.output = before.output;
-                entry.rejection = Some(rejection.to_string());
-            }
+            // The sequence stays used, and the sign keeps what it was showing.
+            settled.rejection = Some(rejection.to_string());
+            self.devices.insert(device.clone(), settled);
             if let Err(error) = self.save() {
-                error!(%device, epoch, %error, "could not save the output after a refusal");
+                // The disk still says "pending", so a restart asks the controller again.
+                error!(%device, epoch, %error, "could not save the refusal");
             }
             return command.ack(AckResult::ControllerRejected, rejection.to_string());
         }
+        settled.rejection = None;
+        settled.output = Some(value);
+        self.devices.insert(device.clone(), settled);
         info!(%device, epoch, sequence = applied.sequence, "command applied");
         command.ack(AckResult::Applied, "")
     }
 
-    /// What the agent is driving a device to show, if anything has been commanded.
+    /// What a device is known to show, if anything has been commanded.
     pub fn output(&self, device: &str) -> Option<&OutputValue> {
         self.devices.get(device)?.output.as_ref()
     }
@@ -213,6 +245,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 applied_sequence: device.applied.map(|a| a.sequence),
                 output: device.output.clone(),
                 controller_rejection: device.rejection.clone(),
+                pending_output: device.pending.clone(),
             })
             .collect();
         let state = AgentState {
