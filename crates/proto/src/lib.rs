@@ -13,8 +13,8 @@ mod ids;
 mod time;
 
 pub use bytes::Bytes;
-pub use check::{CommandHeader, MissingField};
-pub use ids::{DeviceId, FieldProcessorId, NodeId, SiteId};
+pub use check::{CommandHeader, Instruction, MissingField};
+pub use ids::{CorridorId, DeviceId, FieldProcessorId, IncidentId, NodeId, PlanId, SiteId};
 pub use prost::{DecodeError, Message};
 pub use time::Timestamp;
 

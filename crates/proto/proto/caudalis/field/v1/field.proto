@@ -36,6 +36,25 @@ message OutputValue {
   }
 }
 
+// What a command does to the slot of its source class.
+enum CommandAction {
+  // Sent by a release that knew only one action. Means the same as SET.
+  COMMAND_ACTION_UNSPECIFIED = 0;
+  // Occupy the slot with the value.
+  COMMAND_ACTION_SET = 1;
+  // Empty the slot. For a response plan, remove that plan's claim and no other.
+  COMMAND_ACTION_RELEASE = 2;
+}
+
+// Which plan a claim belongs to, and what decides between text claims (ADR 0006).
+message PlanClaim {
+  string plan_id = 1;
+  // Higher wins.
+  uint32 priority = 2;
+  // Distance from the sign to the incident. Nearer wins a tie on priority.
+  uint32 distance_m = 3;
+}
+
 // An instruction for one device. Epoch, sequence, expiry and source class are always
 // present (INV-03); they are `optional` so that a receiver can tell when one is missing.
 message Command {
@@ -47,7 +66,11 @@ message Command {
   // Milliseconds since the Unix epoch.
   optional uint64 expires_at_ms = 4;
   optional SourceClass source_class = 5;
+  // Absent in a release.
   OutputValue value = 6;
+  CommandAction action = 7;
+  // Present if, and only if, the source class is RESPONSE_PLAN.
+  PlanClaim plan = 8;
 }
 
 // What became of a command.
@@ -80,12 +103,52 @@ message CommandAck {
   AckResult result = 4;
   // Why, for people. Never parsed.
   string detail = 5;
+  // The plan the command belonged to. Empty if none.
+  string plan_id = 6;
+}
+
+// The slots of one device, highest priority first. An absent slot is empty.
+message Slots {
+  OutputValue local_maintenance = 1;
+  OutputValue operator = 2;
+  // One claim per active plan.
+  repeated PlanValue plans = 3;
+  OutputValue algorithm = 4;
+  OutputValue local_fallback = 5;
+}
+
+// The value one plan claims for a device.
+message PlanValue {
+  PlanClaim claim = 1;
+  OutputValue value = 2;
+}
+
+// What a field processor tells a site about its devices.
+message StateReport {
+  string field_processor_id = 1;
+  // Grows with every change. A report older than one already received is out of date.
+  uint64 revision = 2;
+  // True if every device is included.
+  bool snapshot = 3;
+  repeated DeviceReport devices = 4;
+}
+
+// The state of one device.
+message DeviceReport {
+  string device_id = 1;
+  // What it shows.
+  OutputValue output = 2;
+  Slots slots = 3;
+  // The device is dark or not answering.
+  bool faulty = 4;
 }
 
 // What a field processor saves to disk.
 message AgentState {
   uint64 highest_epoch = 1;
   repeated DeviceState devices = 2;
+  // Grows with every save. Orders the reports made from this state.
+  uint64 revision = 3;
 }
 
 // The saved state of one device.
@@ -99,7 +162,10 @@ message DeviceState {
   // Set if the controller refused that command, with its reason. A later copy of the
   // command then gets the same answer instead of "already applied".
   optional string controller_rejection = 5;
-  // Value of the last command, saved before the controller was asked to show it. Whether
-  // it was shown is not yet recorded.
-  OutputValue pending_output = 6;
+  reserved 6;
+  // The slots as they stand.
+  Slots slots = 7;
+  // The slots as they will be if the controller accepts the last command, saved before it
+  // was asked. Whether it did is not yet recorded.
+  Slots pending_slots = 8;
 }

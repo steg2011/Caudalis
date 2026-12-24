@@ -1,4 +1,6 @@
-use crate::field::{AckResult, Command, CommandAck, OutputValue, SourceClass};
+use crate::field::{
+    AckResult, Command, CommandAck, CommandAction, OutputValue, PlanClaim, SourceClass,
+};
 use crate::{DeviceId, Timestamp};
 
 /// A field that every command must carry (INV-03) was absent.
@@ -6,8 +8,17 @@ use crate::{DeviceId, Timestamp};
 #[error("command has no {0}")]
 pub struct MissingField(pub &'static str);
 
-/// The part of a command that decides whether it may be applied, known to be complete.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a command asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Instruction {
+    /// Occupy the slot with this value.
+    Set(OutputValue),
+    /// Empty the slot.
+    Release,
+}
+
+/// A command, known to be complete.
+#[derive(Clone, Debug, PartialEq)]
 pub struct CommandHeader {
     /// The device it is for.
     pub device: DeviceId,
@@ -19,6 +30,10 @@ pub struct CommandHeader {
     pub expires_at: Timestamp,
     /// Who asked for it.
     pub source: SourceClass,
+    /// The plan, for a response plan command and no other.
+    pub plan: Option<PlanClaim>,
+    /// What it asks for.
+    pub instruction: Instruction,
 }
 
 impl Command {
@@ -37,15 +52,31 @@ impl Command {
             Some(Ok(source)) if source != SourceClass::Unspecified => source,
             _ => return Err(MissingField("source class")),
         };
-        if self.value.as_ref().is_none_or(|v| v.value.is_none()) {
-            return Err(MissingField("value"));
-        }
+        let plan = match (source, &self.plan) {
+            (SourceClass::ResponsePlan, Some(plan)) if !plan.plan_id.is_empty() => {
+                Some(plan.clone())
+            }
+            (SourceClass::ResponsePlan, _) => return Err(MissingField("plan")),
+            _ => None,
+        };
+        let instruction = match (CommandAction::try_from(self.action), &self.value) {
+            (Ok(CommandAction::Release), _) => Instruction::Release,
+            (Ok(CommandAction::Unspecified | CommandAction::Set), Some(value))
+                if value.value.is_some() =>
+            {
+                Instruction::Set(value.clone())
+            }
+            (Ok(_), _) => return Err(MissingField("value")),
+            (Err(_), _) => return Err(MissingField("known action")),
+        };
         Ok(CommandHeader {
             device: DeviceId::new(&self.device_id),
             epoch,
             sequence,
             expires_at: Timestamp::from_millis(expires_at),
             source,
+            plan,
+            instruction,
         })
     }
 
@@ -57,6 +88,11 @@ impl Command {
             sequence: self.sequence.unwrap_or_default(),
             result: result.into(),
             detail: detail.into(),
+            plan_id: self
+                .plan
+                .as_ref()
+                .map(|p| p.plan_id.clone())
+                .unwrap_or_default(),
         }
     }
 }
@@ -80,7 +116,46 @@ mod tests {
             expires_at_ms: Some(0),
             source_class: Some(SourceClass::Operator.into()),
             value: Some(Value::SpeedKmh(80).into()),
+            ..Command::default()
         }
+    }
+
+    #[test]
+    fn a_release_needs_no_value_and_a_plan_command_needs_its_plan() {
+        let release = CommandAction::Release.into();
+        let command = Command {
+            action: release,
+            value: None,
+            ..complete()
+        };
+        assert_eq!(
+            command.header().map(|h| h.instruction),
+            Ok(Instruction::Release)
+        );
+
+        let source_class = Some(SourceClass::ResponsePlan.into());
+        let mut command = Command {
+            source_class,
+            ..complete()
+        };
+        assert_eq!(command.header(), Err(MissingField("plan")));
+        command.plan = Some(PlanClaim::default());
+        assert_eq!(command.header(), Err(MissingField("plan")));
+        command.plan = Some(PlanClaim {
+            plan_id: "p1".into(),
+            priority: 1,
+            distance_m: 5,
+        });
+        assert!(command.header().is_ok());
+    }
+
+    #[test]
+    fn an_action_from_a_later_release_is_refused_not_guessed() {
+        let command = Command {
+            action: 3,
+            ..complete()
+        };
+        assert_eq!(command.header(), Err(MissingField("known action")));
     }
 
     #[test]

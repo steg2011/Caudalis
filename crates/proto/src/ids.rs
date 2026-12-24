@@ -59,6 +59,18 @@ id! {
     NodeId
 }
 id! {
+    /// Names one confirmed response plan.
+    PlanId
+}
+id! {
     /// Names one site.
     SiteId
+}
+id! {
+    /// Names one incident.
+    IncidentId
+}
+id! {
+    /// Names one direction of travel on one road.
+    CorridorId
 }
