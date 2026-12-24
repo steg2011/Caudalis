@@ -195,6 +195,13 @@ pub fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
         CoreAlarm::HandoverFailed { to } => {
             ("", Vec::new(), format!("control did not pass to site {to}"))
         }
+        CoreAlarm::EpochRefused { device, epoch } => (
+            "",
+            one(device),
+            format!(
+                "it has seen a higher epoch than {epoch}, so it takes no command from this node"
+            ),
+        ),
     };
     Alarm {
         number,

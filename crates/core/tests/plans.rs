@@ -155,8 +155,8 @@ fn inv_14_a_rejection_is_reported_against_the_plan() {
     let ack = rejected
         .command
         .ack(AckResult::ControllerRejected, "blocked");
-    bench.core.on_ack(&ack);
-    bench.core.on_ack(&ack);
+    bench.core.on_ack(up(bench.now), &ack);
+    bench.core.on_ack(up(bench.now), &ack);
     let device = DeviceId::new(&rejected.command.device_id);
     let partial = PlanStatus::PartiallyApplied([device.clone()].into());
     assert_eq!(bench.core.plan_status(&plan), Some(partial.clone()));
@@ -355,7 +355,7 @@ fn inv_14_a_rejection_without_a_plan_id_still_counts() {
         .command
         .ack(AckResult::ControllerRejected, "blocked");
     ack.plan_id.clear();
-    bench.core.on_ack(&ack);
+    bench.core.on_ack(up(bench.now), &ack);
     let alarms = bench.core.take_alarms();
     assert!(matches!(&alarms[..], [Alarm::Rejected { plan: p, .. }] if *p == plan));
 }
@@ -436,7 +436,7 @@ fn inv_19_a_clear_that_nobody_acknowledges() {
     for dispatch in &sent {
         bench.road.apply(dispatch);
         let ack = dispatch.command.ack(AckResult::Applied, "");
-        bench.core.on_ack(&ack);
+        bench.core.on_ack(up(bench.now), &ack);
     }
     // The node's own plan counts at once, so a proposal takes it into account.
     let active = bench.core.active_plans(up(bench.now));
@@ -455,7 +455,7 @@ fn inv_19_a_clear_that_nobody_acknowledges() {
     for dispatch in &releases {
         assert!(!bench.core.active_plans(up(bench.now)).is_empty());
         let ack = dispatch.command.ack(AckResult::Applied, "");
-        bench.core.on_ack(&ack);
+        bench.core.on_ack(up(bench.now), &ack);
     }
     assert!(bench.core.active_plans(up(bench.now)).is_empty());
 }
@@ -495,4 +495,27 @@ fn inv_14_a_sign_that_stops_following_a_plan_of_an_earlier_tenure() {
     bench.road.claims.get_mut("s7").unwrap().clear();
     bench.wait_and_report(6);
     assert_eq!(bench.core.take_alarms(), [lost("s8"), lost("s7")]);
+}
+
+/// Spec 018, AC4: the lease store has forgotten an epoch that a cabinet has seen.
+#[test]
+fn inv_05_19_a_cabinet_that_has_seen_a_higher_epoch_is_told_of_once() {
+    let mut bench = Bench::new();
+    let (id, _) = bench.propose(incident("i1", 4_200, 3));
+    let (_, sent) = bench.confirm(id).unwrap();
+    // One of an earlier tenure says nothing about this one.
+    let mut old = sent[0].command.ack(AckResult::StaleEpoch, "");
+    old.epoch = 0;
+    bench.core.on_ack(up(bench.now), &old);
+    assert_eq!(bench.core.take_alarms(), []);
+    for dispatch in &sent {
+        let ack = dispatch.command.ack(AckResult::StaleEpoch, "");
+        bench.core.on_ack(up(bench.now), &ack);
+    }
+    let device = DeviceId::new(&sent[0].command.device_id);
+    let alarm = Alarm::EpochRefused { device, epoch: 1 };
+    assert_eq!(bench.core.take_alarms(), [alarm]);
+    // One cabinet cannot take control away.
+    bench.wait(20);
+    assert_eq!(bench.core.in_control(up(bench.now)), Some(1));
 }

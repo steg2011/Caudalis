@@ -147,3 +147,15 @@ or the other way round. It happens after the loss of a site or of the memory of 
 **By itself.** It stays where it is. If the lease was lost meanwhile, any node may have taken it.
 
 **Do.** `caudalis status`, and then [Handover](handover.md#it-is-called-off).
+
+## epoch_refused
+
+**What it means.** A cabinet refuses what this node commands, because it has seen a higher epoch. The lease
+store has lost its data, and no node knows how high the epoch was. Or this one cabinet does not tell the truth.
+
+**By itself.** The node keeps control, but its commands to such cabinets do nothing. The signs keep what they
+show until their plans are given up. It is told once in a tenure, with the first device that refused.
+
+**Do.** Compare `caudalis_epoch` at the cabinets with the epoch that `caudalis status` names. If it is higher at
+many, [set the epoch](nobody-in-control.md#check-the-epoch). If at one alone, treat that cabinet as if it had
+been broken into.

@@ -1000,6 +1000,12 @@ impl World {
             .map(|(name, _)| name.clone())
     }
 
+    /// Somebody replaces the lease store by an empty one, which takes a while.
+    pub fn lose_lease_store(&mut self, downtime: Duration) {
+        self.etcd.replace(self.etcd_uptime() + downtime);
+        self.note("etcd has lost everything");
+    }
+
     /// Switches a machine off. Its etcd member goes with it.
     pub fn crash_node(&mut self, node: &Endpoint) {
         if self.down.insert(node.clone()) {
@@ -1392,7 +1398,7 @@ impl World {
                 Ok(ack) if matches!(channel, Channel::FieldToGateway) => {
                     self.gateway_ack(&to, &from, &ack);
                 }
-                Ok(ack) => drop(self.ask(&to, |core, _| core.on_ack(&ack))),
+                Ok(ack) => drop(self.ask(&to, |core, now| core.on_ack(now.uptime, &ack))),
                 Err(error) => self.note(format!("undecodable reply: {error}")),
             },
             Channel::ReportToGateway | Channel::ReportToCore => match StateReport::decode(bytes) {

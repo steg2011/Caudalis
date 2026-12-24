@@ -8,7 +8,9 @@ use caudalis_control::{
 use caudalis_lease::{StoreReply, StoreRequest};
 use caudalis_proto::control::SpeedLimit;
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{CommandAck, OutputValue, PlanClaim, StateReport, Telemetry};
+use caudalis_proto::field::{
+    AckResult, CommandAck, OutputValue, PlanClaim, StateReport, Telemetry,
+};
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{Deletion, Event, Override, PeerMessage, Plan};
@@ -282,11 +284,20 @@ pub enum Alarm {
         /// The site it should have gone to.
         to: SiteId,
     },
+    /// This device refuses what this node commands, because it has seen a higher epoch, although
+    /// this node is in control. The lease store has forgotten that epoch (spec 018, A5), or the
+    /// field processor does not tell the truth.
+    EpochRefused {
+        /// The first device that did.
+        device: DeviceId,
+        /// The epoch it refused.
+        epoch: u64,
+    },
 }
 
 impl Alarm {
     /// Every kind there is.
-    pub const KINDS: [&'static str; 14] = [
+    pub const KINDS: [&'static str; 15] = [
         "not_acknowledged",
         "rejected",
         "sign_lost",
@@ -301,6 +312,7 @@ impl Alarm {
         "override_refused",
         "override_differs",
         "handover_failed",
+        "epoch_refused",
     ];
 
     /// What kind it is, for programs. Operators and the metrics call it that.
@@ -320,6 +332,7 @@ impl Alarm {
             Self::OverrideRefused { .. } => "override_refused",
             Self::OverrideDiffers { .. } => "override_differs",
             Self::HandoverFailed { .. } => "handover_failed",
+            Self::EpochRefused { .. } => "epoch_refused",
         }
     }
 }
@@ -363,6 +376,8 @@ struct Tenure {
     overridden: BTreeMap<DeviceId, (Uptime, Option<CommandId>)>,
     /// Where control is about to go, and since when.
     handover: Option<(SiteId, Uptime)>,
+    /// A device has refused its epoch. The operator knows.
+    refused: bool,
 }
 
 /// One node's core: what it may command, what it knows, and what it proposes.
@@ -1018,7 +1033,18 @@ impl<S: LogStore> SiteCore<S> {
     }
 
     /// Takes a reply to a command.
-    pub fn on_ack(&mut self, ack: &CommandAck) {
+    pub fn on_ack(&mut self, now: Uptime, ack: &CommandAck) {
+        // Whoever has a higher epoch has it from a later holder, and there is none.
+        if ack.result() == AckResult::StaleEpoch
+            && self.commander.authority(now) == Some(ack.epoch)
+            && let Some(tenure) = self.tenure.as_mut().filter(|tenure| !tenure.refused)
+        {
+            tenure.refused = true;
+            self.alarms.push(Alarm::EpochRefused {
+                device: DeviceId::new(&ack.device_id),
+                epoch: ack.epoch,
+            });
+        }
         if !matches!(self.commander.on_ack(ack), Some(CommandStatus::Refused(_))) {
             return;
         }
@@ -1102,6 +1128,7 @@ impl<S: LogStore> SiteCore<S> {
         let authority = self.commander.authority(now.uptime);
         self.run_shadow(now, authority.is_some());
         self.continue_handover(now.uptime);
+        self.commander.has_seen(self.replica.extent().newest());
         let request = self.commander.on_tick(now, self.replica.ready());
         let due = |plan: &SentPlan| {
             !plan.timed_out && now.uptime.since(plan.sent_at) >= self.config.plan_timeout
@@ -1453,6 +1480,7 @@ impl<S: LogStore> SiteCore<S> {
                 told: BTreeSet::new(),
                 overridden: BTreeMap::new(),
                 handover: None,
+                refused: false,
             });
         }
     }

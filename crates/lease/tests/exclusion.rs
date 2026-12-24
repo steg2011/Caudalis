@@ -443,3 +443,25 @@ fn inv_24_a_node_that_may_not_acquire_only_reads_but_keeps_what_it_has() {
     let renewal = (5_010..6_000).find_map(|now| node.poll(at(now), false));
     assert!(matches!(renewal.unwrap().op, StoreOp::Renew { .. }));
 }
+
+/// Spec 018, AC2: the store is replaced by an empty one.
+#[test]
+fn inv_04_a_node_remembers_the_epoch_for_the_store() {
+    let mut store = MemoryStore::default();
+    let mut node = manager(0, &steady());
+    for now in 0..=5 {
+        drive(&mut node, &mut store, at(now));
+    }
+    assert_eq!(node.authority(at(5)), Some(1));
+    // By the log there has been more.
+    node.has_seen(7);
+    node.has_seen(3);
+    let mut store = MemoryStore::default();
+    let mut epoch = None;
+    for now in 6..10_000 {
+        if let Some(LeaseEvent::Acquired { epoch: new }) = drive(&mut node, &mut store, at(now)) {
+            epoch = epoch.or(Some(new));
+        }
+    }
+    assert_eq!(epoch, Some(8));
+}

@@ -227,3 +227,42 @@ fn without_a_quorum_nobody_is_in_control() {
     assert!(world.holder().is_some());
     assert_eq!(check(&world.finish()), []);
 }
+
+/// Spec 018, AC2: the lease store has lost everything while a plan is in force. The signs keep it,
+/// and the next holder commands under an epoch that they take.
+#[test]
+fn inv_04_05_the_epoch_goes_on_after_the_loss_of_the_store() {
+    let mut world = World::new(WorldConfig::corridor(LinkProfile::steady(20)), 1);
+    world.run_for(seconds(3));
+    // Some epochs pass.
+    for to in ["b", "a", "b"] {
+        world.run_for(seconds(3));
+        let _ = world.hand_over(to);
+    }
+    world.run_for(seconds(3));
+    let set = |world: &mut World, speed| {
+        let sent = world.operator_command(&"s1".into(), Value::SpeedKmh(speed).into());
+        assert!(
+            sent,
+            "{speed}: {:?} {:?}",
+            world.controller(),
+            epochs(world.history())
+        );
+        world.run_for(seconds(1));
+        assert_eq!(world.showing("s1"), Some(Value::SpeedKmh(speed).into()));
+    };
+    set(&mut world, 60);
+    world.lose_lease_store(seconds(4));
+    world.run_for(seconds(3));
+    assert_eq!(world.controller(), None);
+    world.run_for(seconds(5));
+    assert_eq!(world.showing("s1"), Some(Value::SpeedKmh(60).into()));
+    set(&mut world, 50);
+    let history = world.finish();
+    let epochs = epochs(&history);
+    assert!(
+        epochs.len() >= 4 && epochs.is_sorted_by(|a, b| a < b),
+        "{epochs:?}"
+    );
+    assert_eq!(check(&history), []);
+}

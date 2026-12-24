@@ -326,7 +326,7 @@ fn a_refused_override_does_not_stay_in_the_log() {
     let mut bench = Bench::new();
     let set = command(&mut bench, Some(kmh(50)));
     let ack = set.command.ack(AckResult::ControllerRejected, "blocked");
-    bench.core.on_ack(&ack);
+    bench.core.on_ack(up(bench.now), &ack);
     bench.wait_and_report(18);
     assert_eq!(overrides(&bench), []);
 }

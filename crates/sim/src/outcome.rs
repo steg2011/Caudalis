@@ -186,7 +186,8 @@ fn named(alarm: &Alarm) -> Vec<(&PlanId, &DeviceId)> {
         | Alarm::RoadRefused { .. }
         | Alarm::OverrideDiffers { .. }
         | Alarm::OverrideRefused { .. }
-        | Alarm::HandoverFailed { .. } => Vec::new(),
+        | Alarm::HandoverFailed { .. }
+        | Alarm::EpochRefused { .. } => Vec::new(),
     }
 }
 

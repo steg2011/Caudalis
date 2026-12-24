@@ -298,6 +298,7 @@ fn random_runs_keep_every_invariant() {
                     Alarm::OverrideDiffers { .. } => "override differs",
                     Alarm::OverrideRefused { .. } => "override refused",
                     Alarm::HandoverFailed { .. } => "handover failed",
+                    Alarm::EpochRefused { .. } => "epoch refused",
                     Alarm::SkippedSignReturned { .. } => "returned",
                 })),
                 _ => {}

@@ -63,6 +63,8 @@ async fn same_answers(store: EtcdStore, seed: u64) {
                 node: node.into(),
                 site: node[..1].into(),
                 ttl,
+                // Now and then the node knows of one that the store does not.
+                above: rng.between(0, 60),
             },
             3 | 4 => StoreOp::Renew {
                 lease,
@@ -97,6 +99,7 @@ async fn a_lease_runs_out(store: &EtcdStore) {
         node: "a1".into(),
         site: "a".into(),
         ttl: seconds(2),
+        above: 0,
     };
     let renew = |id, epoch| StoreOp::Renew {
         lease: LeaseId(id),
@@ -135,6 +138,7 @@ async fn one_of_many_wins(store: &EtcdStore) {
             node: NODES[(n / 2) as usize].into(),
             site: "a".into(),
             ttl: seconds(60),
+            above: 0,
         };
         let asks = (0..8).map(|n| {
             let request = StoreRequest {
@@ -317,6 +321,7 @@ async fn takes(store: &EtcdStore, network: &str, endpoint: usize) -> bool {
         node: "x".into(),
         site: "a".into(),
         ttl: Duration::from_secs(1),
+        above: 0,
     };
     let request = StoreRequest {
         id: 1,
@@ -374,6 +379,7 @@ fn inv_04_the_epoch_goes_on_after_a_total_loss() {
                 node: "b1".into(),
                 site: "b".into(),
                 ttl: seconds(1),
+                above: 0,
             };
             let outcome = ask(&store, number % 5, &scope, acquire).await;
             let granted =

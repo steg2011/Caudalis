@@ -48,6 +48,11 @@ impl Extent {
         self.0.get(&epoch).copied().unwrap_or_default()
     }
 
+    /// The last epoch in which there was an event, or zero.
+    pub fn newest(&self) -> u64 {
+        self.0.keys().next_back().copied().unwrap_or_default()
+    }
+
     /// Does this log have every event that the other has?
     pub fn covers(&self, other: &Self) -> bool {
         let mut epochs = other.0.iter();

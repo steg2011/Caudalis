@@ -207,7 +207,7 @@ impl Bench {
         for dispatch in dispatches {
             self.road.apply(dispatch);
             let ack = dispatch.command.ack(AckResult::Applied, "");
-            self.core.on_ack(&ack);
+            self.core.on_ack(up(self.now), &ack);
         }
         self.report();
     }

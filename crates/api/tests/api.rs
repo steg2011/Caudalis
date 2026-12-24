@@ -519,7 +519,9 @@ async fn a_probe_says_which_ways_work() {
                 {
                     let mut ack = dispatch.command.ack(result, "");
                     (*site).clone_into(&mut ack.via_site);
-                    node.bench.core.on_ack(&ack);
+                    node.bench
+                        .core
+                        .on_ack(caudalis_proto::Uptime::from_millis(node.bench.now), &ack);
                 }
             });
         })
@@ -755,7 +757,9 @@ async fn inv_14_a_refused_override_is_an_alarm() {
         let ack = node.sent[0]
             .command
             .ack(AckResult::ControllerRejected, "no face for 50");
-        node.bench.core.on_ack(&ack);
+        node.bench
+            .core
+            .on_ack(caudalis_proto::Uptime::from_millis(node.bench.now), &ack);
     });
     server.settle().await;
     let view: View = kim.get("/v1/view").await.unwrap();

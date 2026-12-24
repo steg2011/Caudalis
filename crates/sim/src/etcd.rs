@@ -37,6 +37,13 @@ impl EtcdCluster {
         }
     }
 
+    /// The cluster is replaced by one that knows nothing, and that has a leader from then on.
+    pub fn replace(&mut self, from: Uptime) {
+        self.store = MemoryStore::with_late_revocation();
+        self.leader = None;
+        self.election_at = Some(from);
+    }
+
     #[cfg(test)]
     pub fn leader(&self) -> Option<&Endpoint> {
         self.leader.as_ref()
