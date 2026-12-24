@@ -131,6 +131,17 @@ pub enum PlanStatus {
     PartiallyApplied(BTreeSet<DeviceId>),
 }
 
+/// The command was not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CommandError {
+    /// This node may not command.
+    #[error(transparent)]
+    NotInControl(#[from] NotInControl),
+    /// The device is on nobody's road any more, or moves to another field processor.
+    #[error("this sign has left the road or moves to another cabinet: it can only be released")]
+    OffTheRoad,
+}
+
 /// Where a node has its road model from (spec 011).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoadSource {
@@ -138,8 +149,11 @@ pub struct RoadSource {
     pub assignment: u64,
     /// It has worked for long enough, so the node will not go back by itself.
     pub settled: bool,
-    /// Signs that no road has any more, but that somebody may still hold.
+    /// Signs that have left the road, or their field processor, and that somebody may still hold.
+    /// They can be released, but not set.
     pub kept: BTreeSet<DeviceId>,
+    /// Every sign that some node may have on its road. `None` if all of them can be set.
+    pub signs: Option<BTreeSet<DeviceId>>,
     /// The version that the node should run instead, and why it does not.
     pub missed: Option<(u64, String)>,
 }
@@ -527,14 +541,25 @@ impl<S: LogStore> SiteCore<S> {
         self.live.on_report(now, report);
     }
 
+    /// Whether an operator may set this device. One that has left the road can only be released:
+    /// nodes that know that nobody holds it have forgotten the way (spec 011, A8).
+    pub fn may_set(&self, device: &DeviceId) -> bool {
+        let source = &self.road_source;
+        let signs = source.signs.as_ref();
+        signs.is_none_or(|signs| signs.contains(device)) && !source.kept.contains(device)
+    }
+
     /// Passes on an operator's command for one device. No value empties the operator slot.
     pub fn command(
         &mut self,
         now: Now,
         device: &DeviceId,
         value: Option<OutputValue>,
-    ) -> Result<Dispatch, NotInControl> {
+    ) -> Result<Dispatch, CommandError> {
         let epoch = self.authority(now.uptime)?;
+        if value.is_some() && !self.may_set(device) {
+            return Err(CommandError::OffTheRoad);
+        }
         let order = Order::operator(value.clone());
         let dispatch = self.commander.issue(now, device, order)?;
         if let Some(tenure) = &mut self.tenure {
@@ -622,6 +647,10 @@ impl<S: LogStore> SiteCore<S> {
                 || plans.any(|s| s.device_id == sign.as_str())
         };
         let free = |sign: &DeviceId, moved: bool| {
+            // An operator who wants it back releases it, and then the event log has nothing.
+            if wanted(sign) {
+                return false;
+            }
             // Its new field processor cannot be told anything as long as the old one counts.
             if moved && self.live.silent_for(now, sign) >= FORGET_AFTER {
                 return true;
@@ -630,7 +659,7 @@ impl<S: LogStore> SiteCore<S> {
             let holds = slots.is_none_or(|slots| {
                 slots.operator.is_some() || !slots.plans.is_empty() || slots.algorithm.is_some()
             });
-            self.live.heard_since(now, sign, Uptime::default()) && !holds && !wanted(sign)
+            self.live.heard_since(now, sign, Uptime::default()) && !holds
         };
         kept.into_iter()
             .filter(|(sign, moved)| free(sign, *moved))

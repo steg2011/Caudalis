@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use caudalis_control::{Incident, PlanState, Proposal, RoadModel, SpeedRules, fixture};
 use caudalis_core::{
-    Alarm, ClearError, CommandDesk, Commander, ConfirmError, DEFAULT_VALIDITY, Dispatch,
+    Alarm, ClearError, CommandDesk, Commander, ConfirmError, Course, DEFAULT_VALIDITY, Dispatch,
     HandoverError, NotInControl, PROVISIONAL_PLAN_TIMEOUT, ProposalId, ProposeError, Replica,
-    ReplicaConfig, RoadSource, SiteConfig, SiteCore,
+    ReplicaConfig, RoadSource, Setting, SiteConfig, SiteCore, Source,
 };
 use caudalis_fp_agent::{
     Agent, AgentConfig, DeviceConfig, DeviceKind, PROVISIONAL_ALGORITHM_TIMEOUT,
@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// The site nodes, and the site each is at.
-const NODES: [(&str, &str); 4] = [("a1", "a"), ("a2", "a"), ("b1", "b"), ("b2", "b")];
+pub(crate) const NODES: [(&str, &str); 4] = [("a1", "a"), ("a2", "a"), ("b1", "b"), ("b2", "b")];
 
 /// The witness. It runs an etcd member and nothing else.
 pub const WITNESS: &str = "w";
@@ -235,15 +235,18 @@ struct FieldNode {
     sessions: Vec<Session>,
 }
 
-/// What a node has on its disk of the versions of the road (spec 011, A8). Each version comes with
-/// the serial number of the assignment that brought it.
-#[derive(Clone, Debug)]
+/// What a node has on its disk of the versions of the road (spec 011, A8).
+#[derive(Clone, Debug, Default)]
 struct Versions {
-    ours: (u64, RoadModel),
-    other: (u64, RoadModel),
-    /// The way to signs that both lack and that somebody may still hold.
+    course: Course,
+    /// The way to signs that no version has any more and that somebody may still hold.
     kept: Routes,
+    /// When it took the version that it runs.
+    since: Timestamp,
 }
+
+/// How long a version is on trial. The simulator has none that stops the program.
+const TRIAL: Duration = Duration::from_secs(5);
 
 /// A simulated installation. One thread, one queue, one random generator: a run is a plain
 /// function of its configuration, script and seed.
@@ -260,9 +263,11 @@ pub struct World {
     /// What a node starts with if it has never run another version.
     road: RoadModel,
     /// The version of the road that each site is to run.
-    assigned: BTreeMap<String, (u64, RoadModel)>,
-    /// Counts what was assigned.
-    last_assigned: u64,
+    assigned: BTreeMap<String, Source>,
+    /// What a replica of the database says that has fallen behind, and the nodes that read it.
+    replica: (BTreeMap<String, Source>, BTreeSet<Endpoint>),
+    /// The road that each assignment brought, the first one with number 0.
+    roads: Vec<RoadModel>,
     /// On each node's disk: the version it runs, and that of the other site.
     versions: BTreeMap<Endpoint, Versions>,
     mix: Option<Mix>,
@@ -350,9 +355,10 @@ impl World {
                 start,
                 entries: Vec::new(),
             },
-            road: config.road,
+            road: config.road.clone(),
             assigned: BTreeMap::new(),
-            last_assigned: 0,
+            replica: Default::default(),
+            roads: vec![config.road],
             versions: BTreeMap::new(),
             mix: config.mix,
             plan_timeout: config.plan_timeout,
@@ -490,10 +496,10 @@ impl World {
         })
     }
 
-    fn issue(
+    fn issue<E>(
         &mut self,
         node: &Endpoint,
-        order: impl FnOnce(&mut SiteCore<SimLogDisk>, Now) -> Result<Dispatch, NotInControl>,
+        order: impl FnOnce(&mut SiteCore<SimLogDisk>, Now) -> Result<Dispatch, E>,
     ) -> bool {
         let dispatch = self.ask(node, order).and_then(Result::ok);
         let issued = dispatch.is_some();
@@ -669,9 +675,26 @@ impl World {
     /// it is staged and the site is in control (spec 011, A9).
     pub fn assign_road(&mut self, site: &str, road: RoadModel) {
         self.note(format!("site {site} is to run road {}", road.version));
-        self.last_assigned += 1;
-        let assigned = (self.last_assigned, road);
-        self.assigned.insert(site.to_owned(), assigned);
+        let source = Source {
+            serial: self.roads.len() as u64,
+            version: road.version,
+        };
+        self.roads.push(road);
+        self.assigned.insert(site.to_owned(), source);
+    }
+
+    /// From now on the replica of the database is as the database is now, and stays so.
+    pub fn stop_replication(&mut self) {
+        self.replica.0 = self.assigned.clone();
+    }
+
+    /// Has a node read the replica, or the database itself.
+    pub fn read_replica(&mut self, node: &Endpoint, replica: bool) {
+        if replica {
+            self.replica.1.insert(node.clone());
+        } else {
+            self.replica.1.remove(node);
+        }
     }
 
     /// Whether a node knows the way to a device.
@@ -685,88 +708,96 @@ impl World {
         &self.road
     }
 
-    /// The routes to the devices of a node's two versions of the road, without those that it only
+    /// The routes to the devices of every version that a node knows, without those that it only
     /// keeps. A device that never was on any road keeps its own.
-    fn routes_of(&self, Versions { ours, other, .. }: &Versions) -> Routes {
+    fn routes_of(&self, course: &Course) -> Routes {
         fn has(road: &RoadModel, device: &DeviceId) -> bool {
             let mut corridors = road.corridors.values();
             road.signs().any(|sign| sign == device)
                 || corridors.any(|c| c.stations.contains_key(device))
         }
+        let sources = course.sources();
+        let roads: Vec<_> = sources.iter().map(|s| self.road_of(*s)).collect();
         let mut routes = self.routes.clone();
-        let there = |id: &DeviceId| has(&ours.1, id) || has(&other.1, id) || !has(&self.road, id);
+        let there = |id: &DeviceId| roads.iter().any(|r| has(r, id)) || !has(&self.road, id);
         routes.retain(|id, _| there(id));
         routes
     }
 
-    fn assigned_to(&self, site: &str) -> (u64, RoadModel) {
-        let assigned = self.assigned.get(site).cloned();
-        assigned.unwrap_or_else(|| (0, self.road.clone()))
+    fn road_of(&self, source: Source) -> &RoadModel {
+        &self.roads[source.serial as usize]
     }
 
-    /// The versions that a node has on its disk.
+    /// What a node has on its disk.
     fn versions_at(&self, node: &Endpoint) -> Versions {
-        let versions = self.versions.get(node).cloned();
-        versions.unwrap_or_else(|| Versions {
-            ours: (0, self.road.clone()),
-            other: (0, self.road.clone()),
-            kept: Routes::new(),
-        })
+        self.versions.get(node).cloned().unwrap_or_default()
     }
 
-    /// Has a node take the version that its site is to run, as the program of a node does
-    /// (`noded::Follower`), but without a trial.
+    /// Has a node take what the database says, as its program does (`noded::Follower`), but
+    /// nothing is ever refused.
     fn take_road(&mut self, name: &Endpoint, site: &str) {
-        let other = if site == "a" { "b" } else { "a" };
-        let (ours, others) = (self.assigned_to(site), self.assigned_to(other));
-        let now = self.versions_at(name);
-        let mut wanted = Versions {
-            ours: ours.clone(),
-            other: others.clone(),
-            kept: now.kept.clone(),
-        };
-        if ours.1 != others.1 && ours.0 > others.0 && ours.0 != now.ours.0 {
-            let may = self.ask(name, |core, _| core.may_take_staged());
-            if !matches!(may, Some(Ok(()))) {
-                wanted.ours = now.ours.clone();
-            }
-        }
-        let source = RoadSource {
-            assignment: wanted.ours.0,
-            settled: true,
-            kept: now.kept.keys().cloned().collect(),
-            missed: None,
-        };
-        self.ask(name, move |core, _| core.tell_road(source));
-        let changed = (wanted.ours.0, wanted.other.0) != (now.ours.0, now.other.0);
-        // Once a second is soon enough to forget something.
-        let look = !now.kept.is_empty() && self.now.as_millis().is_multiple_of(1_000);
-        if !changed && !look {
+        if !self.nodes.contains_key(name) {
             return;
         }
-        let mut routes = self.routes_of(&wanted);
-        let signs = self.road.signs().cloned().collect();
-        let mut before = self.routes_of(&now);
-        before.extend(now.kept.clone());
-        wanted.kept = to_keep(&before, &routes, &signs);
-        let kept: Vec<_> = wanted.kept.keys().cloned().collect();
-        let assigned = BTreeMap::from([(site.into(), ours.0), (other.into(), others.0)]);
-        let free = self.ask(name, move |core, now| {
-            let kept = kept.iter().map(|sign| (sign, false));
-            core.let_go(now.uptime, kept, &assigned)
-        });
-        let free = free.unwrap_or_default();
-        wanted.kept.retain(|sign, _| !free.contains(sign));
-        routes.extend(wanted.kept.clone());
-        if let Some(node) = self.nodes.get_mut(name) {
-            node.gateway.load(routes);
+        let other = if site == "a" { "b" } else { "a" };
+        let database = match self.replica.1.contains(name) {
+            true => &self.replica.0,
+            false => &self.assigned,
+        };
+        let at = |site: &str| database.get(site).copied().unwrap_or_default();
+        let told = Setting {
+            ours: at(site),
+            other: at(other),
+        };
+        let mut now = self.versions_at(name);
+        let before = now.course;
+        now.course.hear(told);
+        let may = self.ask(name, |core, _| core.may_take_staged());
+        // A node that is frozen does nothing.
+        let Some(may) = may else { return };
+        now.course = now.course.next(|_| false, may).0;
+        let course = now.course;
+        // Once a second is soon enough to forget something.
+        let look = !now.kept.is_empty() && self.now.as_millis().is_multiple_of(1_000);
+        if course.now != before.now {
+            now.since = self.now;
         }
-        if wanted.ours.0 != now.ours.0 {
-            let road = wanted.ours.1.clone();
+        if course != before || look {
+            let mut routes = self.routes_of(&course);
+            let signs = self.road.signs().cloned().collect();
+            let mut old = self.routes_of(&before);
+            old.extend(now.kept.clone());
+            now.kept = to_keep(&old, &routes, &signs);
+            let kept: Vec<_> = now.kept.keys().cloned().collect();
+            let known = course.known;
+            let assigned = [(site, known.ours.serial), (other, known.other.serial)];
+            let assigned = assigned.map(|(site, serial)| (site.into(), serial)).into();
+            let free = self.ask(name, move |core, now| {
+                let kept = kept.iter().map(|sign| (sign, false));
+                core.let_go(now.uptime, kept, &assigned)
+            });
+            let free = free.unwrap_or_default();
+            now.kept.retain(|sign, _| !free.contains(sign));
+            routes.extend(now.kept.clone());
+            if let Some(node) = self.nodes.get_mut(name) {
+                node.gateway.load(routes);
+            }
+        }
+        if course.now.ours.version != before.now.ours.version {
+            let road = self.road_of(course.now.ours).clone();
             self.note(format!("{name} runs road {}", road.version));
             self.ask(name, move |core, _| core.load_road(road));
         }
-        self.versions.insert(name.clone(), wanted);
+        let roads = course.sources().into_iter().map(|s| self.road_of(s));
+        let source = RoadSource {
+            assignment: course.now.ours.serial,
+            settled: self.now.since(now.since) >= TRIAL,
+            kept: now.kept.keys().cloned().collect(),
+            signs: Some(roads.flat_map(RoadModel::signs).cloned().collect()),
+            missed: None,
+        };
+        self.versions.insert(name.clone(), now);
+        self.ask(name, move |core, _| core.tell_road(source));
     }
 
     /// The signs that a plan or an operator has set and that the node in control cannot reach
@@ -958,7 +989,7 @@ impl World {
             return;
         };
         let versions = self.versions_at(node);
-        let mut routes = self.routes_of(&versions);
+        let mut routes = self.routes_of(&versions.course);
         routes.extend(versions.kept);
         let gateway = Gateway::new(routes);
         let site_node = SiteNode {
@@ -1006,7 +1037,7 @@ impl World {
             Commander::new(lease, gateways, DEFAULT_VALIDITY),
             replica,
             PlanState {
-                road: self.versions_at(node).ours.1,
+                road: self.road_of(self.versions_at(node).course.now.ours).clone(),
                 ..PlanState::default()
             },
         ))

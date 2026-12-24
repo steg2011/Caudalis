@@ -13,6 +13,10 @@ jobs:
     timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
+      # The disk of the runner is too small for these.
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -22,8 +26,8 @@ jobs:
             ~/.cargo/bin/cargo-nextest
             ~/.cargo/registry
             target
-          key: check-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'scripts/setup.sh', 'Cargo.lock') }}
-          restore-keys: check-${{ runner.os }}-
+          key: check-2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'scripts/setup.sh', 'Cargo.lock') }}
+          restore-keys: check-2-${{ runner.os }}-
       - run: scripts/setup.sh
       - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: just check
@@ -33,6 +37,10 @@ jobs:
     timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
+      # The disk of the runner is too small for these.
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -42,8 +50,8 @@ jobs:
             ~/.cargo/bin/cargo-nextest
             ~/.cargo/registry
             target
-          key: integration-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'scripts/setup.sh', 'Cargo.lock') }}
-          restore-keys: integration-${{ runner.os }}-
+          key: integration-2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'scripts/setup.sh', 'Cargo.lock') }}
+          restore-keys: integration-2-${{ runner.os }}-
       - run: scripts/setup.sh
       - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: |

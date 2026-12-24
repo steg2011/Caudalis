@@ -13,8 +13,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, MethodRouter, on};
 use caudalis_control::{Conflict, ConflictingSigns, Incident, IncidentKind, Proposal};
 use caudalis_core::{
-    ClearError, CommandId, CommandStatus, ConfirmError, Dispatch, HandoverError, LogStore,
-    NotInControl, ProposalId, ProposeError, SiteCore, incident_event,
+    ClearError, CommandError, CommandId, CommandStatus, ConfirmError, Dispatch, HandoverError,
+    LogStore, NotInControl, ProposalId, ProposeError, SiteCore, incident_event,
 };
 use caudalis_host::random;
 use caudalis_node::NodeEvent;
@@ -570,7 +570,10 @@ async fn command<S: Site>(
             return Err(Failure::invalid("this sign cannot show that"));
         }
         let sent = core.command(now, &device, value);
-        let sent = sent.map_err(|NotInControl| Failure::not_in_control(core))?;
+        let sent = sent.map_err(|error| match error {
+            CommandError::NotInControl(_) => Failure::not_in_control(core),
+            CommandError::OffTheRoad => Failure::conflict("off_the_road", error),
+        })?;
         let command = &sent.command;
         let answer = api::CommandSent {
             device_id: command.device_id.clone(),

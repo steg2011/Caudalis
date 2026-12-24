@@ -5,14 +5,14 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
-use caudalis_core::{RoadSource, Staged};
+use caudalis_core::{Course, RoadSource, Setting, Source, Staged};
 use caudalis_db::{Assigned, Database, Session, Standing};
 use caudalis_host::Clock;
 use caudalis_node::{NodeEvent, NodeHandle, Stopped};
 use caudalis_proto::{DeviceId, SiteId, Uptime};
 use tracing::{info, warn};
 
-use crate::{Loaded, Setting, Source, Versions};
+use crate::{Loaded, Versions};
 
 /// How often to ask the database.
 const EVERY: Duration = Duration::from_secs(2);
@@ -48,9 +48,7 @@ impl Follower {
         // What the log has already.
         let mut said = String::new();
         // An earlier start may have left a version. People should know, even without a database.
-        let refusal = self.versions.last_refusal();
-        let missed = refusal.map(|r| (r.version, r.problem.clone()));
-        if self.tell(missed).await.is_err() {
+        if self.tell(None).await.is_err() {
             return;
         }
         loop {
@@ -80,12 +78,20 @@ impl Follower {
         }
     }
 
-    async fn tell(&self, missed: Option<(u64, String)>) -> Result<(), Stopped> {
+    /// Tells the core and the operators what this node runs and why it is not something else:
+    /// what it has refused for good, or else what it `waits` for.
+    async fn tell(&self, waits: Option<(u64, String)>) -> Result<(), Stopped> {
+        let Course { now, known } = self.versions.course();
+        // Whoever's version it is.
+        let refused = [known.ours, known.other].into_iter();
+        let mut refused = refused.filter_map(|source| self.versions.refusal(source));
+        let refused = refused.next().map(|r| (r.version, r.problem.clone()));
         let source = RoadSource {
-            assignment: self.versions.now().ours.serial,
+            assignment: now.ours.serial,
             settled: self.versions.settled(),
             kept: self.versions.kept().keys().cloned().collect(),
-            missed,
+            signs: Some(self.loaded.signs.clone()),
+            missed: refused.or(waits),
         };
         self.handle.ask(move |core, _| core.tell_road(source)).await
     }
@@ -103,84 +109,92 @@ impl Follower {
             none => none.insert(database.connect().await?),
         };
         let standing = session.standing().await?;
-        let ours = source(&standing, Some(&self.site));
-        let other = source(&standing, self.other.as_ref());
-        self.versions.forget_all_but(&[ours, other]);
-        let mut missed = None;
-        if self.versions.is_behind(ours, other) {
+        let mut course = self.versions.course();
+        let told = Setting {
+            ours: source(&standing, Some(&self.site)),
+            other: source(&standing, self.other.as_ref()),
+        };
+        let mut waits = course.hear(told).then(|| {
             let problem = "the database knows only an older assignment than this node";
-            missed = Some((ours.version, problem.to_owned()));
-        }
-        let mut wanted = self.versions.wanted(ours, other);
-        let staged = ours.version != other.version && ours.serial > other.serial;
-        if staged && wanted.ours != self.versions.now().ours {
-            let may = self.handle.ask(|core, _| core.may_take_staged()).await?;
-            if let Err(why) = may {
-                wanted.ours = self.versions.now().ours;
-                if why == Staged::InControl {
-                    let problem = "its site is in control, so this waits until control has passed \
-                                   to the other site, or until that has the version too";
-                    missed = Some((ours.version, problem.to_owned()));
-                }
+            (told.ours.version, problem.to_owned())
+        });
+        for source in course.sources() {
+            if source.version > 0 && !self.versions.has(source) {
+                let text = session.road(source.version).await?;
+                self.versions.keep(source, &text)?;
             }
         }
-        if wanted != self.versions.now() {
-            for source in [wanted.ours, wanted.other] {
-                if source.version > 0 && !self.versions.has(source) {
-                    let text = session.road(source.version).await?;
-                    self.versions.keep(source, &text)?;
-                }
-            }
-            self.take(wanted, since).await?;
+        let may = self.handle.ask(|core, _| core.may_take_staged()).await?;
+        let (mut next, mut held) = course.next(refused_by(&self.versions), may);
+        if next != self.versions.course()
+            && let Err(why) = self.take(next, since).await?
+        {
+            // Control has come in this moment.
+            (next, held) = course.next(refused_by(&self.versions), Err(why));
+            let _ = self.take(next, since).await?;
         }
-        self.let_go(ours, other).await?;
-        // What was refused for good, whoever's version it is.
-        let refused = [ours, other]
-            .into_iter()
-            .find_map(|s| self.versions.refusal(s));
-        let refused = refused.map(|r| (r.version, r.problem.clone()));
-        self.tell(refused.or(missed)).await?;
+        if held == Some(Staged::InControl) {
+            let problem = "its site is in control, so this waits until control has passed to the \
+                           other site, or until that has the version too";
+            waits = Some((course.known.ours.version, problem.to_owned()));
+        }
+        self.let_go().await?;
+        self.tell(waits).await?;
         Ok(())
     }
 
-    /// Has the node run this.
-    async fn take(&mut self, wanted: Setting, since: &mut Uptime) -> Result<(), Trouble> {
-        let loaded = match self.versions.load(&wanted) {
+    /// Has the node run this. If it has a reason not to, nothing changes.
+    async fn take(
+        &mut self,
+        next: Course,
+        since: &mut Uptime,
+    ) -> Result<Result<(), Staged>, Trouble> {
+        let loaded = match self.versions.load(&next) {
             Ok(loaded) => loaded,
             Err(error) => {
                 warn!(%error, "a version of the road is refused");
-                return Ok(self.versions.refuse(error.source, error.to_string())?);
+                self.versions.refuse(error.source, error.to_string())?;
+                return Ok(Ok(()));
             }
         };
-        let before = self.versions.now();
+        let old = self.versions.clone();
+        let before = old.course();
         // First on disk: if the program stops from here on, it is because of this.
-        self.versions.begin(wanted, &self.loaded, &loaded)?;
-        let road = (wanted.ours != before.ours).then(|| loaded.road.clone());
+        self.versions.begin(next, &self.loaded, &loaded)?;
+        // Assigned anew, it may be the same version.
+        let another = next.now.ours.version != before.now.ours.version;
+        let road = another.then(|| loaded.road.clone());
         let routes = self.versions.routes(&loaded);
+        let staged = next.is_staged(&before);
+        if let Err(why) = self.handle.load_road(road, routes, staged).await? {
+            self.versions = old;
+            self.versions.save()?;
+            return Ok(Err(why));
+        }
         self.loaded = loaded;
-        let taken = road.as_ref().map(|road| road.version);
-        self.handle.load_road(road, routes).await?;
-        if let Some(version) = taken {
-            let assignment = wanted.ours.serial;
+        if next.now.ours != before.now.ours {
             self.handle.tell(NodeEvent::RoadTaken {
-                version,
-                assignment,
+                version: self.loaded.road.version,
+                assignment: next.now.ours.serial,
             });
         }
-        *since = self.clock.now().uptime;
-        Ok(())
+        if next.now != before.now {
+            *since = self.clock.now().uptime;
+        }
+        Ok(Ok(()))
     }
 
     /// Forgets the way to signs that nobody holds any more and that no version has.
-    async fn let_go(&mut self, ours: Source, other: Source) -> Result<(), Trouble> {
+    async fn let_go(&mut self) -> Result<(), Trouble> {
         if self.versions.kept().is_empty() {
             return Ok(());
         }
         let moved = |sign: &DeviceId| self.loaded.routes.contains_key(sign);
         let kept = self.versions.kept().keys();
         let kept: Vec<_> = kept.map(|sign| (sign.clone(), moved(sign))).collect();
-        let mut assigned = BTreeMap::from([(self.site.clone(), ours.serial)]);
-        assigned.extend(self.other.clone().map(|site| (site, other.serial)));
+        let known = self.versions.course().known;
+        let mut assigned = BTreeMap::from([(self.site.clone(), known.ours.serial)]);
+        assigned.extend(self.other.clone().map(|site| (site, known.other.serial)));
         let free = self
             .handle
             .ask(move |core, now| {
@@ -189,13 +203,17 @@ impl Follower {
             })
             .await?;
         if !free.is_empty() {
-            info!(signs = ?free, "nobody holds these signs any more, which are on no road");
+            info!(signs = ?free, "nobody holds these signs any more, so the old way is forgotten");
             self.versions.let_go(&free)?;
             let routes = self.versions.routes(&self.loaded);
-            self.handle.load_road(None, routes).await?;
+            let _ = self.handle.load_road(None, routes, false).await?;
         }
         Ok(())
     }
+}
+
+fn refused_by(versions: &Versions) -> impl Fn(Source) -> bool {
+    |source| versions.refusal(source).is_some()
 }
 
 fn source(standing: &Standing, site: Option<&SiteId>) -> Source {

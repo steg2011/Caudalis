@@ -11,7 +11,7 @@ use std::time::Duration;
 use caudalis_api::{Api, ApiConfig, Operators};
 use caudalis_db::Database;
 use caudalis_host::{Clock, Health, SystemClock, run_program, server_with, start_logging};
-use caudalis_node::{NodeHandle, bus_users, start};
+use caudalis_node::{NodeHandle, bus_users, check, start};
 use caudalis_noded::{AuditFile, Follower, Recorder, Versions, read_config};
 use caudalis_proto::api::HistoryStatus;
 use caudalis_proto::log::Started;
@@ -77,6 +77,10 @@ fn run(config: &str) -> Result<(), Failure> {
         audit.map(|audit| (database, audit))
     };
     let history = config.history.map(audit).transpose()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(check(&config.node))?;
     // Only now, so that no such mistake counts against a version of the road.
     let (dir, file) = (config.versions, config.road);
     let (versions, loaded) = Versions::start(dir.clone(), file.clone())?;
@@ -88,9 +92,6 @@ fn run(config: &str) -> Result<(), Failure> {
         road_version: loaded.road.version,
     };
     let node = config.node.id.clone();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     runtime.block_on(async {
         let (handle, runner) = start(config.node, clock.clone()).await?;
         if let Some((database, audit)) = history {

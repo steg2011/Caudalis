@@ -26,8 +26,8 @@ pub enum NotNow {
     /// ADR 0011: the site that is not in control goes first.
     #[error("site {0} is in control. Stage at the other site first")]
     InControl(SiteId),
-    /// The site has this version already.
-    #[error("site {0} has version {1} already")]
+    /// The site in control has this version already, and the other one has another.
+    #[error("site {0} has version {1} already. Revert to give it to the other one too")]
     There(SiteId, u64),
     /// The site in control runs a version that the other one does not have.
     #[error("site {0} is in control with version {1}, which is not finished. Finish it or revert")]
@@ -64,6 +64,10 @@ pub fn stage(
     let (there, control) = (at(standing, site), at(standing, in_control));
     if there.version != control.version && there.serial < control.serial {
         return Err(NotNow::Unfinished(in_control.clone(), control.version));
+    }
+    if version == there.version && version == control.version {
+        // For nodes that have refused it. It undoes nothing, so a revert goes where it did.
+        return Ok(vec![(site.clone(), version, there.previous)]);
     }
     if version == control.version {
         return Err(NotNow::There(in_control.clone(), version));
@@ -175,8 +179,8 @@ mod tests {
         assert_eq!(sites.have(), [1, 1]);
         assert_eq!(sites.finish("b", 1), Err(NotNow::Finished(1)));
 
-        assert_eq!(sites.stage("a", "b", 1), Err(NotNow::There("b".into(), 1)));
         sites.stage("a", "b", 2).unwrap();
+        assert_eq!(sites.stage("a", "b", 1), Err(NotNow::There("b".into(), 1)));
         // Site b is still in control, and has the older one.
         assert_eq!(sites.finish("b", 1), Err(NotNow::NotActivated("b".into())));
         // Now a has it, and b must get the same before there is another.
@@ -208,6 +212,23 @@ mod tests {
             sites.revert().unwrap();
             assert_eq!(sites.have(), [before, before]);
         }
+    }
+
+    /// A node that has refused a version tries it only if it is assigned anew (A7).
+    #[test]
+    fn the_same_version_can_be_assigned_anew() {
+        let mut sites = Sites::new();
+        sites.stage("b", "a", 1).unwrap();
+        sites.finish("b", 1).unwrap();
+        for (site, control, serial) in [("b", "a", 3), ("a", "b", 4)] {
+            sites.stage(site, control, 1).unwrap();
+            assert_eq!(at(&sites.0, &site.into()).serial, serial);
+            assert_eq!(sites.have(), [1, 1]);
+        }
+        sites.revert().unwrap();
+        assert_eq!(sites.have(), [0, 0]);
+        sites.stage("b", "a", 0).unwrap();
+        assert_eq!(sites.revert(), Err(NotNow::NothingBefore));
     }
 
     #[test]

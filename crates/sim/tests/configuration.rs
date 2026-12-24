@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use caudalis_control::RoadModel;
 use caudalis_control::{Incident, IncidentKind, fixture};
 use caudalis_core::ShadowCounts;
 use caudalis_fp_agent::Reading;
@@ -194,6 +195,117 @@ fn a_staged_version_waits_for_a_handover() {
     world.hand_over("b").unwrap();
     world.run_for(seconds(5));
     assert_eq!([version(&world, "a1"), version(&world, "b1")], [3, 2]);
+    assert_eq!(check(&world.finish()), []);
+}
+
+/// The first sign that version 2 lacks, and that version.
+fn sign_that_goes(world: &World) -> (DeviceId, RoadModel) {
+    let road = road_version(world.first_road(), 2);
+    let left_out = |sign: &&DeviceId| !road.signs().any(|s| s == *sign);
+    let sign = world.first_road().signs().find(left_out).unwrap().clone();
+    (sign, road)
+}
+
+/// AC5: a node that may not take a version yet inherits a sign that its neighbour has set.
+#[test]
+fn a_node_knows_the_signs_of_a_version_that_it_holds_back() {
+    let mut world = world();
+    world.run_for(seconds(2));
+    world.hand_over("b").ok();
+    world.run_for(seconds(3));
+    let (sign, road) = sign_that_goes(&world);
+    world.load_road(road);
+    world.run_for(seconds(30));
+    assert!(!world.reaches(&"a1".into(), &sign));
+    // It is away while a version with a new sign is staged and goes live.
+    world.crash_node(&"a1".into());
+    let mut with_sign = world.first_road().clone();
+    with_sign.version = 5;
+    world.assign_road("a", with_sign);
+    world.run_for(seconds(20));
+    world.hand_over("a").unwrap();
+    world.run_for(seconds(5));
+    world.start_node(&"a1".into());
+    world.run_for(seconds(20));
+    assert_eq!([version(&world, "a1"), version(&world, "a2")], [2, 5]);
+    assert!(world.operator_command(&sign, text("FOG").unwrap()));
+    world.run_for(seconds(5));
+    // Nobody else can reach the cabinets.
+    let fields = world.field_names();
+    world.set_cut(&["b1".into(), "b2".into()], &fields, true);
+    world.crash_node(&"a2".into());
+    world.run_for(seconds(20));
+    assert!(world.operator_release(&sign));
+    world.run_for(seconds(20));
+    assert_eq!(world.showing(sign.as_str()), text(""));
+    assert_eq!(check(&world.finish()), []);
+}
+
+/// AC5: a server of the database that lags behind does not make a node forget what it has heard.
+#[test]
+fn a_lagging_server_takes_no_way_away() {
+    let mut world = world();
+    world.run_for(seconds(2));
+    world.hand_over("b").ok();
+    world.run_for(seconds(3));
+    let (sign, road) = sign_that_goes(&world);
+    world.assign_road("a", road.clone());
+    world.run_for(seconds(10));
+    world.hand_over("a").unwrap();
+    world.run_for(seconds(5));
+    // Site b does not hear that it is to run the new version too.
+    world.stop_replication();
+    for node in ["b1", "b2"] {
+        world.read_replica(&node.into(), true);
+    }
+    world.assign_road("b", road);
+    world.run_for(seconds(20));
+    for node in ["a1", "a2"] {
+        world.read_replica(&node.into(), true);
+    }
+    world.run_for(seconds(20));
+    assert_eq!([version(&world, "a1"), version(&world, "b1")], [2, 1]);
+    world.hand_over("b").unwrap();
+    world.run_for(seconds(5));
+    assert!(world.operator_command(&sign, text("FOG").unwrap()));
+    world.run_for(seconds(5));
+    for node in ["b1", "b2"] {
+        world.crash_node(&node.into());
+    }
+    world.run_for(seconds(20));
+    assert!(world.operator_release(&sign));
+    world.run_for(seconds(20));
+    assert_eq!(world.showing(sign.as_str()), text(""));
+    // Everybody hears of it.
+    for node in ["a1", "a2", "b1", "b2"] {
+        world.read_replica(&node.into(), false);
+    }
+    for node in ["b1", "b2"] {
+        world.start_node(&node.into());
+    }
+    world.run_for(seconds(40));
+    for node in ["a1", "a2", "b1", "b2"] {
+        assert_eq!(version(&world, node), 2);
+        assert!(!world.reaches(&node.into(), &sign), "{node}");
+    }
+    assert_eq!(check(&world.finish()), []);
+}
+
+/// AC5: a sign that has left the road is released, and never set again.
+#[test]
+fn a_sign_off_the_road_can_only_be_released() {
+    let mut world = world();
+    world.run_for(seconds(2));
+    let (sign, road) = sign_that_goes(&world);
+    assert!(world.operator_command(&sign, text("FOG").unwrap()));
+    world.run_for(seconds(1));
+    world.load_road(road);
+    world.run_for(seconds(5));
+    assert!(!world.operator_command(&sign, text("ICE").unwrap()));
+    assert!(world.operator_release(&sign));
+    world.run_for(seconds(40));
+    assert!(!world.operator_command(&sign, text("ICE").unwrap()));
+    assert_eq!(world.showing(sign.as_str()), text(""));
     assert_eq!(check(&world.finish()), []);
 }
 

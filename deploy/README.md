@@ -92,10 +92,11 @@ database is outside the control path: without it only this section stops working
 `caudalis config revert` takes the last version away again, before or after step 6, but only one
 step. A node that stops twice while it tries a version goes back by itself and raises an alarm. So
 does one that cannot read it. If a staged version turns out to be wrong, stage a better one, or
-revert.
+revert. If it was not the version's fault, a node tries it again once it is assigned anew: `stage`
+does that with the same number, also after step 6.
 
 A sign that an operator or a plan has set can still be released after a version without it has
-come. The status lists such signs under `kept` until nobody holds them.
+come, but not set again. The status lists such signs under `kept` until nobody holds them.
 
 A device cannot move to another field processor in one step. Add a version without it, finish it,
 and then add one that has it in the new place.
@@ -106,7 +107,7 @@ Hand over or revert.
 
 If the database had to be restored from a backup, the nodes may know later assignments than it
 does. They keep what they run and say so in the status. The numbers have to go on from there. The
-file `versions/state` of each node has them at `now`: take the highest, 57 for example, and run
+file `versions/state` of each node has them at `known`: take the highest, 57 for example, and run
 
 ```sql
 ALTER TABLE assignment ALTER COLUMN serial RESTART WITH 58;

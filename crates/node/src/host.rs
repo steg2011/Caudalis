@@ -8,7 +8,7 @@ use std::time::Duration;
 use caudalis_control::{PlanState, RoadModel};
 use caudalis_core::{
     Alarm, Commander, DEFAULT_VALIDITY, Dispatch, LogStoreError, Replica, ReplicaConfig,
-    SiteConfig, SiteCore,
+    SiteConfig, SiteCore, Staged,
 };
 use caudalis_etcd::{EtcdError, EtcdStore, Installation};
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
@@ -251,9 +251,23 @@ impl NodeHandle {
 
     /// Has the node run another version of the road. The routes must include those of the version
     /// that the other site runs, and those that [`caudalis_gateway::to_keep`] names (spec 011,
-    /// A8). `road` is `None` if only the routes change.
-    pub async fn load_road(&self, road: Option<RoadModel>, routes: Routes) -> Result<(), Stopped> {
-        self.with(|node| node.load_road(road, routes)).await
+    /// A8). `road` is `None` if only the routes change. `staged` says that only this site is to
+    /// run it: then the node may have a reason not to take it, and changes nothing.
+    pub async fn load_road(
+        &self,
+        road: Option<RoadModel>,
+        routes: Routes,
+        staged: bool,
+    ) -> Result<Result<(), Staged>, Stopped> {
+        self.with(move |node| {
+            // Here, because control may have come since somebody asked.
+            if staged {
+                node.core.may_take_staged()?;
+            }
+            node.load_road(road, routes);
+            Ok(())
+        })
+        .await
     }
 
     /// Has the node call its core for something that sends no commands.
@@ -294,6 +308,17 @@ pub struct Runner {
     replies: mpsc::Receiver<StoreReply>,
     plugin_answers: mpsc::Receiver<PluginAnswer>,
     requests: mpsc::Receiver<Request>,
+}
+
+/// Finds what would keep a node from starting that has nothing to do with its road.
+pub async fn check(config: &NodeConfig) -> Result<(), StartError> {
+    LogFile::open(&config.log)?;
+    let installation = Installation {
+        lab: config.site.lab,
+        network: config.scope.0.clone(),
+    };
+    EtcdStore::new(&config.etcd, installation, config.etcd_tls.clone()).await?;
+    Ok(())
 }
 
 /// Prepares a node. It does nothing until [`Runner::run`]. Call it within a Tokio runtime.
