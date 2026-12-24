@@ -1,0 +1,18 @@
+//! A whole installation on one machine, for the slow test tier (spec 005).
+//!
+//! etcd and NATS run in Docker. The nodes and field processors run in this process, with
+//! real clocks, files and connections. Every connection passes through a proxy that can cut
+//! it without closing it.
+//!
+//! A failure to set this up is a failure of the test, so this crate panics freely.
+#![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
+
+mod docker;
+mod lab;
+mod proxy;
+mod record;
+
+pub use docker::Docker;
+pub use lab::{ETCD, Lab, NODES, NodeProcess, WITNESS, free_dir, site_of};
+pub use proxy::Links;
+pub use record::{Entry, Event, Record};

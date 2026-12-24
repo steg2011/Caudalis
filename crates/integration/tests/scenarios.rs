@@ -1,0 +1,282 @@
+//! Spec 005: outages of a whole installation, with the interruption measured. The scenarios
+//! have the names they have in the simulator.
+#![allow(clippy::unwrap_used)]
+
+use std::time::Duration;
+
+use caudalis_core::Alarm;
+use caudalis_integration::{Lab, NODES, WITNESS, site_of};
+use caudalis_proto::DeviceId;
+use caudalis_proto::field::OutputValue;
+use caudalis_proto::field::output_value::Value;
+
+/// INV-26: the longest interruption that any single failure may cause.
+const SINGLE_FAILURE: Duration = Duration::from_secs(5);
+/// INV-28: the longest interruption when control is moved on purpose.
+const PLANNED: Duration = Duration::from_secs(1);
+
+/// What must happen to the lease.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Holder {
+    Stays,
+    PeerTakesOver,
+    OtherSiteTakesOver,
+}
+
+fn other_site(node: &str) -> [&'static str; 2] {
+    site_of(if node.starts_with('a') { "b1" } else { "a1" })
+}
+
+fn peer(node: &str) -> &'static str {
+    let [first, second] = site_of(node);
+    if first == node { second } else { first }
+}
+
+fn seconds(s: u64) -> Duration {
+    Duration::from_secs(s)
+}
+
+/// An installation in good order, with the leader of etcd at the node in control: whatever
+/// takes that node takes the leader too.
+fn installation() -> (Lab, &'static str) {
+    let lab = Lab::new();
+    lab.lead_etcd_from("a1");
+    lab.start_nodes();
+    lab.start_fields();
+    lab.wait_until("a node is in control", seconds(20), || {
+        lab.holder().is_some()
+    });
+    lab.wait_until_equal();
+    let holder = lab.holder().unwrap();
+    lab.lead_etcd_from(holder);
+    (lab, holder)
+}
+
+fn hand_over(lab: &Lab, from: &str, to: &str) {
+    let to = to[..1].into();
+    let node = lab.node(from).unwrap();
+    let asked = node.ask(move |core, now| core.hand_over(now.uptime, &to));
+    lab.runtime.block_on(asked).unwrap().unwrap();
+}
+
+fn run(name: &str, fault: fn(&Lab, &'static str), holder: Holder, limit: Duration) {
+    let (lab, active) = installation();
+    let device = DeviceId::new("speed1");
+    let operators = lab.operate(device.as_str(), Duration::from_millis(50));
+    std::thread::sleep(seconds(2));
+    // Both sites deliver every command (AC5).
+    assert!(lab.record.duplicates() > 10);
+    let from = lab.record.now();
+    fault(&lab, active);
+    std::thread::sleep(seconds(12));
+    let interruption = lab.record.interruption(&device, from, lab.record.now());
+    println!("{name}: control interrupted for {interruption:?}");
+    let now = lab.holder().unwrap();
+    let ended = match now {
+        node if node == active => Holder::Stays,
+        node if node == peer(active) => Holder::PeerTakesOver,
+        _ => Holder::OtherSiteTakesOver,
+    };
+    assert_eq!(ended, holder, "{active} then {now}\n{}", lab.record.tail());
+    assert!(
+        interruption < limit,
+        "{interruption:?}\n{}",
+        lab.record.tail()
+    );
+    drop(operators);
+    // AC8.
+    lab.mend();
+    lab.wait_until_equal();
+    assert_eq!(lab.record.check(), Vec::<String>::new());
+}
+
+#[test]
+fn inv_26_active_node_loss() {
+    let fault = |lab: &Lab, active| lab.power_off(active);
+    run(
+        "active-node-loss",
+        fault,
+        Holder::PeerTakesOver,
+        SINGLE_FAILURE,
+    );
+}
+
+#[test]
+fn inv_26_active_site_loss() {
+    let fault = |lab: &Lab, active: &'static str| {
+        std::thread::scope(|scope| {
+            for node in site_of(active) {
+                scope.spawn(move || lab.power_off(node));
+            }
+        });
+    };
+    run(
+        "active-site-loss",
+        fault,
+        Holder::OtherSiteTakesOver,
+        SINGLE_FAILURE,
+    );
+}
+
+#[test]
+fn inv_26_standby_site_loss() {
+    let fault = |lab: &Lab, active: &'static str| {
+        for node in other_site(active) {
+            lab.power_off(node);
+        }
+    };
+    run("standby-site-loss", fault, Holder::Stays, SINGLE_FAILURE);
+}
+
+#[test]
+fn inv_26_active_node_freeze() {
+    let fault = |lab: &Lab, active: &'static str| lab.freeze(active, seconds(6));
+    run(
+        "active-node-freeze",
+        fault,
+        Holder::PeerTakesOver,
+        SINGLE_FAILURE,
+    );
+}
+
+#[test]
+fn inv_26_active_site_isolated() {
+    let fault = |lab: &Lab, active: &'static str| {
+        let [b1, b2] = other_site(active);
+        lab.links
+            .set_cut(&site_of(active), &[b1, b2, WITNESS], true);
+    };
+    run(
+        "active-site-isolated",
+        fault,
+        Holder::OtherSiteTakesOver,
+        SINGLE_FAILURE,
+    );
+}
+
+/// The three that change nothing, one after the other in one installation.
+#[test]
+fn inv_27_losses_that_change_nothing() {
+    let fault = |lab: &Lab, active: &'static str| {
+        lab.links
+            .set_cut(&site_of(active), &other_site(active), true);
+        std::thread::sleep(seconds(5));
+        lab.links
+            .set_cut(&site_of(active), &other_site(active), false);
+        std::thread::sleep(seconds(5));
+        lab.power_off(WITNESS);
+        std::thread::sleep(seconds(5));
+        lab.mend();
+        std::thread::sleep(seconds(5));
+        // The active site cannot reach the cabinets, so commands go through the other one.
+        let fields = lab.field_names();
+        let fields: Vec<_> = fields.iter().map(String::as_str).collect();
+        lab.links.set_cut(&site_of(active), &fields, true);
+    };
+    run(
+        "partition, witness-loss, field-loss",
+        fault,
+        Holder::Stays,
+        PLANNED,
+    );
+}
+
+#[test]
+fn inv_28_planned_handover() {
+    let fault = |lab: &Lab, active: &'static str| {
+        let other = other_site(active)[0];
+        for (from, to) in [(active, other), (other, active), (active, other)] {
+            let from = site_of(from).into_iter();
+            let from = from.map(str::to_owned).collect::<Vec<_>>();
+            lab.wait_until("it is in control", seconds(5), || {
+                lab.holder().is_some_and(|h| from.iter().any(|f| f == h))
+            });
+            std::thread::sleep(seconds(3));
+            hand_over(lab, lab.holder().unwrap(), to);
+            std::thread::sleep(seconds(1));
+        }
+    };
+    run(
+        "planned-handover",
+        fault,
+        Holder::OtherSiteTakesOver,
+        PLANNED,
+    );
+}
+
+#[test]
+fn inv_28_handover_called_off() {
+    let fault = |lab: &Lab, active: &'static str| {
+        let others = other_site(active);
+        lab.links.set_cut(&site_of(active), &others, true);
+        // An event that the other site cannot get.
+        std::thread::sleep(Duration::from_millis(200));
+        hand_over(lab, active, others[0]);
+        lab.wait_until("the operator is told", seconds(2), || {
+            let alarms = lab.record.alarms();
+            let failed = |alarm: &Alarm| matches!(alarm, Alarm::HandoverFailed { .. });
+            alarms.iter().any(|(_, alarm)| failed(alarm))
+        });
+    };
+    run("handover-called-off", fault, Holder::Stays, PLANNED);
+}
+
+/// AC6 and AC7, and nodes that start again from their files with nobody to ask.
+#[test]
+fn inv_15_16_24_what_is_on_disk_survives() {
+    let (lab, active) = installation();
+    let device = DeviceId::new("speed1");
+    let speed = |kmh| Some(OutputValue::from(Value::SpeedKmh(kmh)));
+    let default = lab.output(&device);
+    let node = lab.node(active).unwrap();
+    let to = device.clone();
+    let command = node.act(move |core, now| {
+        let dispatch = core.command(now, &to, speed(50)).unwrap();
+        ((), vec![dispatch])
+    });
+    lab.runtime.block_on(command).unwrap();
+    lab.wait_until("the sign follows", seconds(2), || {
+        lab.output(&device) == speed(50)
+    });
+    lab.wait_until_equal();
+
+    // INV-15.
+    let field = lab.field_names().into_iter().next().unwrap();
+    let field = field.as_str().into();
+    lab.stop_field(&field);
+    lab.start_field(&field);
+    assert_eq!(lab.output(&device), speed(50));
+
+    // INV-16: kept for the hold time of 8 s, then cleared.
+    let fields = lab.field_names();
+    let fields: Vec<_> = fields.iter().map(String::as_str).collect();
+    lab.links.set_cut(&NODES, &fields, true);
+    std::thread::sleep(seconds(7));
+    assert_eq!(lab.output(&device), speed(50));
+    lab.wait_until("the claim is cleared", seconds(5), || {
+        lab.output(&device) == default
+    });
+
+    // Every node program stops. The first back has nobody to ask, and waits 10 s.
+    for node in NODES {
+        lab.kill_program(node);
+    }
+    let overrides = |node| {
+        let node = lab.node(node)?;
+        let ask = node.ask(|core, _| core.projection().overrides().len());
+        lab.runtime.block_on(ask).ok()
+    };
+    lab.start_node("b2");
+    assert_eq!(lab.holder(), None);
+    lab.wait_until("b2 is in control", seconds(16), || {
+        lab.holder() == Some("b2")
+    });
+    assert_eq!(overrides("b2"), Some(1));
+    lab.mend();
+    lab.wait_until_equal();
+    // The road had dropped the override, and is right (spec 004, A8).
+    lab.wait_until("the log follows the road", seconds(25), || {
+        NODES.iter().all(|node| overrides(node) == Some(0))
+    });
+    assert_eq!(lab.record.check(), Vec::<String>::new());
+}

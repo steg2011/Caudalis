@@ -240,6 +240,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "caudalis-integration"
+version = "0.1.0"
+dependencies = [
+ "caudalis-core",
+ "caudalis-etcd",
+ "caudalis-fp-agent",
+ "caudalis-host",
+ "caudalis-lease",
+ "caudalis-node",
+ "caudalis-proto",
+ "caudalis-sim",
+ "etcd-client",
+ "tokio",
+]
+
+[[package]]
 name = "caudalis-lease"
 version = "0.1.0"
 dependencies = [

@@ -18,6 +18,7 @@ caudalis-gateway = { path = "crates/gateway" }
 caudalis-host = { path = "crates/host" }
 caudalis-lease = { path = "crates/lease" }
 caudalis-node = { path = "crates/node" }
+caudalis-sim = { path = "crates/sim" }
 caudalis-proto = { path = "crates/proto" }
 
 async-nats = { version = "0.53", default-features = false, features = ["ring"] }
