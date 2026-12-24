@@ -1,7 +1,7 @@
 # Spec 012: History and audit log
 
 - Branch: `m12/history`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0007, 0008, 0010, 0011
 
 ## Goal
