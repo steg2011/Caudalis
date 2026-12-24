@@ -9,12 +9,15 @@ CREATE TABLE config_version (
     road text NOT NULL
 );
 
--- The last row of a site counts. The others tell what was before.
+-- What nobody added: the road.conf of the installation, which each node has.
+INSERT INTO config_version (number, author, note, road) VALUES (0, '', 'the file of each node', '');
+
+-- The last row of a site counts. A site without one runs version 0. The others tell what was before.
 CREATE TABLE assignment (
     serial bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     site text NOT NULL,
     version bigint NOT NULL REFERENCES config_version,
-    -- What `caudalis config revert` brings back.
+    -- What `caudalis config revert` brings back. Null if it has done so already.
     previous bigint REFERENCES config_version,
     made_at timestamptz NOT NULL DEFAULT now(),
     author text NOT NULL

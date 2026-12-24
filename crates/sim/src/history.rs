@@ -231,6 +231,13 @@ pub enum Event {
         /// Why.
         reason: String,
     },
+    /// The node in control has no way to a sign that a plan or an operator has set.
+    OutOfReach {
+        /// The node.
+        node: Endpoint,
+        /// The sign.
+        device: DeviceId,
+    },
     /// What a node knew about a device at the end, from the reports it had.
     Known {
         /// The node.
@@ -405,6 +412,7 @@ impl fmt::Display for Event {
             Self::Dark { device, dark: true } => write!(f, "{device} goes dark"),
             Self::Dark { device, .. } => write!(f, "{device} works again"),
             Self::Refused { device, value } => write!(f, "{device} refuses {}", Shown(value)),
+            Self::OutOfReach { node, device } => write!(f, "{node} cannot reach {device}"),
             Self::Known {
                 node,
                 device,

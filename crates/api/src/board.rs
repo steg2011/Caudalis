@@ -116,6 +116,11 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
             assignment: source.assignment,
             wanted: missed.map(|(version, _)| *version).unwrap_or_default(),
             problem: missed.map(|(_, why)| why.clone()).unwrap_or_default(),
+            kept: source
+                .kept
+                .iter()
+                .map(|sign| sign.as_str().to_owned())
+                .collect(),
         }),
     }
 }

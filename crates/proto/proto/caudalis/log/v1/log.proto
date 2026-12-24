@@ -118,6 +118,10 @@ message Status {
   uint64 question = 3;
   // The question this answers. Zero if none.
   uint64 answer = 4;
+  // The assignment in the database that brought the version of the road that it runs, or zero
+  // for the file of the installation. Absent while it is still trying one, because it may go
+  // back.
+  optional uint64 road_assignment = 5;
 }
 
 // Events that the receiver lacks, in order within each epoch.

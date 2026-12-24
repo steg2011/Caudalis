@@ -85,6 +85,20 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
     Ok((road, routes))
 }
 
+/// Why two versions cannot run side by side: a device is on one field processor in the one and on
+/// another in the other. Neither site could then release what the other had set there. So a
+/// device has to leave the road with one version and come back with the next.
+pub fn moved(one: &Routes, other: &Routes) -> Option<String> {
+    let mut moved = one.iter().filter_map(|(device, field)| {
+        let there = other.get(device).filter(|there| *there != field)?;
+        Some(format!(
+            "{device} is on {field}, but on {there} in the version of the other site: first add a \
+             version without it"
+        ))
+    });
+    moved.next()
+}
+
 fn identifier<'a>(line: &Line, word: &'a str) -> Result<&'a str, BadSettings> {
     token(word).map_err(|error| line.wrong(error))
 }

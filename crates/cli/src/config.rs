@@ -2,8 +2,9 @@
 
 use std::fmt::Write;
 
-use caudalis_db::{NotNow, Session, Standing, finish, revert, stage};
-use caudalis_noded::read_road;
+use caudalis_db::{Session, Standing, finish, revert, stage};
+use caudalis_gateway::Routes;
+use caudalis_noded::{moved, read_road};
 use caudalis_proto::SiteId;
 
 use crate::{Failure, Settings, USAGE};
@@ -43,15 +44,22 @@ pub async fn run(settings: &Settings, author: &str, arguments: &[&str]) -> Resul
             }
             Ok(text)
         }
-        ["show", number] => Ok(open().await?.road(version(number)?).await?),
+        ["show", number] => match version(number)? {
+            0 => Err("version 0 is the road.conf of each node".into()),
+            number => Ok(open().await?.road(number).await?),
+        },
         ["stage", number] => {
             let number = version(number)?;
             let mut session = open().await?;
-            // This release must be able to read it too, whichever added it.
-            let text = session.road(number).await?;
-            read_road(&text).map_err(|error| format!("version {number}: {error}"))?;
+            // Checked again, because it may have been added with another release.
+            let road = routes(&session, number).await?;
             let in_control = SiteId::new(settings.nodes.in_control().await?.site_id);
             let site = settings.nodes.other_than(&in_control)?;
+            let now = session.standing().await?;
+            let now = now.get(&in_control).copied().unwrap_or_default();
+            if let Some(problem) = moved(&road, &routes(&session, now.version).await?) {
+                return Err(problem.into());
+            }
             let change = |now: &Standing| stage(now, &site, &in_control, number);
             let standing = session.assign(author, change).await?;
             let next = format!(
@@ -70,15 +78,21 @@ pub async fn run(settings: &Settings, author: &str, arguments: &[&str]) -> Resul
         }
         // It asks nobody. It is for when something is wrong.
         ["revert"] => {
-            let standing = open().await?.assign(author, back).await?;
+            let standing = open().await?.assign(author, revert).await?;
             Ok(standing_text(&standing))
         }
         _ => Err(USAGE.into()),
     }
 }
 
-fn back(now: &Standing) -> Result<Vec<(SiteId, u64, Option<u64>)>, NotNow> {
-    revert(now)
+/// Reads and checks a version. The file of the installation is not here to be read.
+async fn routes(session: &Session, version: u64) -> Result<Routes, Failure> {
+    if version == 0 {
+        return Ok(Routes::new());
+    }
+    let text = session.road(version).await?;
+    let read = read_road(&text).map_err(|error| format!("version {version}: {error}"))?;
+    Ok(read.1)
 }
 
 fn standing_text(standing: &Standing) -> String {
@@ -91,7 +105,7 @@ fn standing_text(standing: &Standing) -> String {
         text += "\n";
     }
     if standing.is_empty() {
-        text += "both sites run the file of the installation\n";
+        text += "both sites: version 0, the file of the installation\n";
     }
     text
 }

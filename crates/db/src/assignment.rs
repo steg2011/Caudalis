@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 
 use caudalis_proto::SiteId;
 
-/// What a site is to run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// What a site is to run. By default the `road.conf` of the installation, which is version 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Assigned {
-    /// Counts all assignments, so that the same version can be assigned anew.
+    /// Counts all assignments, so that the same version can be assigned anew. Zero if there has
+    /// been none.
     pub serial: u64,
     /// The version.
     pub version: u64,
@@ -13,11 +14,11 @@ pub struct Assigned {
     pub previous: Option<u64>,
 }
 
-/// What each site is to run. A site that is not in it runs what it has on its own disk.
+/// What each site is to run. One that is not in it has the default.
 pub type Standing = BTreeMap<SiteId, Assigned>;
 
 /// A site, its version, and what a revert brings back.
-type Change = Vec<(SiteId, u64, Option<u64>)>;
+pub type Change = Vec<(SiteId, u64, Option<u64>)>;
 
 /// The step is not in order (spec 011, A5).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -28,16 +29,14 @@ pub enum NotNow {
     /// The site has this version already.
     #[error("site {0} has version {1} already")]
     There(SiteId, u64),
-    /// Another version is on its way.
-    #[error("site {0} has version {1}, which is not finished. Finish it or revert first")]
+    /// The site in control runs a version that the other one does not have.
+    #[error("site {0} is in control with version {1}, which is not finished. Finish it or revert")]
     Unfinished(SiteId, u64),
     /// Nothing is staged.
     #[error("both sites have version {0} already")]
     Finished(u64),
-    /// The site in control has not been given any version.
-    #[error(
-        "site {0} is in control and was not given a version. Hand over to the other site first"
-    )]
+    /// What is staged is staged at the other site.
+    #[error("site {0} is in control and was not given a new version. Hand over first")]
     NotActivated(SiteId),
     /// The site in control is not running the version, or not since it was assigned.
     #[error("site {0} is in control and does not run version {1} yet")]
@@ -47,7 +46,12 @@ pub enum NotNow {
     NothingBefore,
 }
 
-/// Gives a version to the site that is not in control.
+fn at(standing: &Standing, site: &SiteId) -> Assigned {
+    standing.get(site).copied().unwrap_or_default()
+}
+
+/// Gives a version to the site that is not in control. If another was staged there and not
+/// finished, this one takes its place.
 pub fn stage(
     standing: &Standing,
     site: &SiteId,
@@ -57,64 +61,56 @@ pub fn stage(
     if site == in_control {
         return Err(NotNow::InControl(site.clone()));
     }
-    let there = standing.get(site).map(|a| a.version);
-    if there == Some(version) {
-        return Err(NotNow::There(site.clone(), version));
+    let (there, control) = (at(standing, site), at(standing, in_control));
+    if there.version != control.version && there.serial < control.serial {
+        return Err(NotNow::Unfinished(in_control.clone(), control.version));
     }
-    // Otherwise the version that the other site runs would be lost as the one to go back to.
-    if let Some(there) = there
-        && standing.get(in_control).map(|a| a.version) != Some(there)
-    {
-        return Err(NotNow::Unfinished(site.clone(), there));
+    if version == control.version {
+        return Err(NotNow::There(in_control.clone(), version));
     }
-    Ok(vec![(site.clone(), version, there)])
+    // What the site in control runs has worked. What was staged here may not have.
+    Ok(vec![(site.clone(), version, Some(control.version))])
 }
 
 /// Gives the other site what the one in control was given first, and runs. `runs` is the serial
-/// number of the assignment that it runs, as the file of the installation may have the same
-/// version number.
+/// number of the assignment that it runs, because the same version may have been assigned before.
 pub fn finish(
     standing: &Standing,
     in_control: &SiteId,
     runs: u64,
     other: &SiteId,
 ) -> Result<Change, NotNow> {
-    let Some(first) = standing.get(in_control) else {
-        return Err(NotNow::NotActivated(in_control.clone()));
-    };
-    let there = standing.get(other);
-    if there.map(|a| a.version) == Some(first.version) {
+    let (first, there) = (at(standing, in_control), at(standing, other));
+    if there.version == first.version {
         return Err(NotNow::Finished(first.version));
     }
-    // The last one staged is on the way out, and the one before it was finished.
-    if there.is_some_and(|there| there.serial > first.serial) {
+    if there.serial > first.serial {
         return Err(NotNow::NotActivated(in_control.clone()));
     }
     if runs != first.serial {
         return Err(NotNow::NotRunning(in_control.clone(), first.version));
     }
-    let before = there.map(|a| a.version);
-    Ok(vec![(other.clone(), first.version, before)])
+    Ok(vec![(other.clone(), first.version, Some(there.version))])
 }
 
-/// Takes the last version away from every site that has it. It can always be done.
-///
-/// A second one does not bring the version back, and does not go back further.
+/// Undoes the last `stage`, and its `finish` if there was one: both sites then have what they
+/// had before. It can be done at any time, but only once, because nobody can tell any more
+/// whether what was there still earlier would work.
 pub fn revert(standing: &Standing) -> Result<Change, NotNow> {
     let last = standing.values().max_by_key(|a| a.serial);
-    let last = last.ok_or(NotNow::NothingBefore)?.version;
-    let have = standing.iter().filter(|(_, a)| a.version == last);
-    let back = have.filter_map(|(site, a)| Some((site.clone(), a.previous?, None)));
-    let back: Change = back.collect();
-    if back.is_empty() {
-        return Err(NotNow::NothingBefore);
-    }
-    Ok(back)
+    let last = last.ok_or(NotNow::NothingBefore)?;
+    let before = last.previous.ok_or(NotNow::NothingBefore)?;
+    let have = standing.iter().filter(|(_, a)| a.version == last.version);
+    Ok(have.map(|(site, _)| (site.clone(), before, None)).collect())
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+
     use super::*;
 
     /// The two sites, and what the database would do.
@@ -159,8 +155,8 @@ mod tests {
             Ok(())
         }
 
-        fn have(&self) -> [Option<u64>; 2] {
-            ["a", "b"].map(|site| self.0.get(&SiteId::new(site)).map(|a| a.version))
+        fn have(&self) -> [u64; 2] {
+            ["a", "b"].map(|site| at(&self.0, &site.into()).version)
         }
     }
 
@@ -170,44 +166,102 @@ mod tests {
         // Site a is in control.
         assert_eq!(sites.stage("a", "a", 1), Err(NotNow::InControl("a".into())));
         assert_eq!(sites.revert(), Err(NotNow::NothingBefore));
+        assert_eq!(sites.finish("a", 0), Err(NotNow::Finished(0)));
         sites.stage("b", "a", 1).unwrap();
         assert_eq!(sites.finish("a", 0), Err(NotNow::NotActivated("a".into())));
         // It has control, and still runs something else.
         assert_eq!(sites.finish("b", 0), Err(NotNow::NotRunning("b".into(), 1)));
         sites.finish("b", 1).unwrap();
-        assert_eq!(sites.have(), [Some(1), Some(1)]);
+        assert_eq!(sites.have(), [1, 1]);
         assert_eq!(sites.finish("b", 1), Err(NotNow::Finished(1)));
 
+        assert_eq!(sites.stage("a", "b", 1), Err(NotNow::There("b".into(), 1)));
         sites.stage("a", "b", 2).unwrap();
-        assert_eq!(sites.stage("a", "b", 2), Err(NotNow::There("a".into(), 2)));
-        assert_eq!(
-            sites.stage("a", "b", 3),
-            Err(NotNow::Unfinished("a".into(), 2))
-        );
         // Site b is still in control, and has the older one.
         assert_eq!(sites.finish("b", 1), Err(NotNow::NotActivated("b".into())));
+        // Now a has it, and b must get the same before there is another.
+        let unfinished = NotNow::Unfinished("a".into(), 2);
+        assert_eq!(sites.stage("b", "a", 3), Err(unfinished));
         sites.finish("a", 3).unwrap();
-        assert_eq!(sites.have(), [Some(2), Some(2)]);
+        assert_eq!(sites.have(), [2, 2]);
+    }
+
+    /// The version that is staged does not work, and never will.
+    #[test]
+    fn what_is_staged_can_be_replaced() {
+        for first in [false, true] {
+            let mut sites = Sites::new();
+            let mut before = 0;
+            if first {
+                sites.stage("b", "a", 9).unwrap();
+                sites.finish("b", 1).unwrap();
+                before = 9;
+            }
+            sites.stage("b", "a", 10).unwrap();
+            sites.stage("b", "a", 11).unwrap();
+            assert_eq!(sites.have(), [before, 11]);
+            // The same once more, for a node that had refused it.
+            sites.stage("b", "a", 11).unwrap();
+            sites.finish("b", sites.1).unwrap();
+            assert_eq!(sites.have(), [11, 11]);
+            // Nobody goes back to what never worked.
+            sites.revert().unwrap();
+            assert_eq!(sites.have(), [before, before]);
+        }
     }
 
     #[test]
-    fn back_at_any_time() {
+    fn back_at_any_time_but_only_once() {
         let mut sites = Sites::new();
         sites.stage("b", "a", 1).unwrap();
         sites.finish("b", 1).unwrap();
+        sites.stage("b", "a", 2).unwrap();
+        sites.finish("b", 3).unwrap();
         // Before the other site has it, only one goes back.
-        sites.stage("a", "b", 2).unwrap();
+        sites.stage("a", "b", 3).unwrap();
         sites.revert().unwrap();
-        assert_eq!(sites.have(), [Some(1), Some(1)]);
+        assert_eq!(sites.have(), [2, 2]);
         assert_eq!(sites.revert(), Err(NotNow::NothingBefore));
+        assert_eq!(sites.have(), [2, 2]);
         // Once both have it, both do.
         sites.stage("a", "b", 3).unwrap();
-        assert_eq!(sites.finish("a", 3), Err(NotNow::NotRunning("a".into(), 3)));
-        sites.finish("a", 5).unwrap();
+        assert_eq!(sites.finish("a", 5), Err(NotNow::NotRunning("a".into(), 3)));
+        sites.finish("a", 7).unwrap();
         sites.revert().unwrap();
-        assert_eq!(sites.have(), [Some(1), Some(1)]);
+        assert_eq!(sites.have(), [2, 2]);
         assert_eq!(sites.revert(), Err(NotNow::NothingBefore));
-        sites.stage("b", "a", 3).unwrap();
-        assert_eq!(sites.have(), [Some(1), Some(3)]);
+    }
+
+    proptest! {
+        /// Whatever people try, and wherever control goes in between: the sites differ only by
+        /// what is staged, a revert makes them equal, and it goes back to something that both
+        /// had.
+        #[test]
+        fn no_steps_lead_into_a_dead_end(
+            steps in prop::collection::vec((0..4_u8, any::<bool>(), 0..5_u64), 0..40),
+        ) {
+            let mut sites = Sites::new();
+            let mut had = BTreeSet::from([0]);
+            for (step, a_in_control, version) in steps {
+                let (site, control) = if a_in_control { ("b", "a") } else { ("a", "b") };
+                let runs = at(&sites.0, &control.into()).serial;
+                match step {
+                    0 | 1 => drop(sites.stage(site, control, version)),
+                    2 => drop(sites.finish(control, runs)),
+                    _ => if sites.revert().is_ok() {
+                        prop_assert_eq!(sites.have()[0], sites.have()[1]);
+                        prop_assert!(had.contains(&sites.have()[0]));
+                        prop_assert!(sites.revert().is_err());
+                    },
+                }
+                let [a, b] = sites.have();
+                if a == b {
+                    had.insert(a);
+                } else {
+                    // There is always a way on: finish, or back.
+                    prop_assert!(revert(&sites.0).is_ok());
+                }
+            }
+        }
     }
 }

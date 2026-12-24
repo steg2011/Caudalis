@@ -1,6 +1,8 @@
 [Unit]
 Description=Caudalis: tell the bus which field processors may use it
 After=caudalis-node.service
+# However often the file changes, the last change must get through.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

@@ -2,16 +2,18 @@
 //! configuration file, which `deploy/config/node.conf` explains.
 
 use std::collections::BTreeSet;
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use caudalis_api::{Api, ApiConfig, Operators};
-use caudalis_host::{Clock, Health, SystemClock, run_program, start_logging};
+use caudalis_host::{Clock, Health, SystemClock, run_program, server_with, start_logging};
 use caudalis_node::{NodeHandle, bus_users, start};
 use caudalis_noded::{Follower, Versions, read_config};
-use tracing::warn;
+use tokio::signal::unix::{SignalKind, signal};
+use tracing::{info, warn};
 
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -20,8 +22,8 @@ type Failure = Box<dyn std::error::Error>;
 fn main() -> ExitCode {
     run_program(run, |config| {
         let mut config = read_config(config)?;
-        let (_, loaded) = Versions::look(config.versions, config.road)?;
-        config.node.routes = loaded.routes;
+        let (versions, loaded) = Versions::look(config.versions, config.road)?;
+        config.node.routes = versions.routes(&loaded);
         Ok(bus_users(&config.node))
     })
 }
@@ -50,8 +52,6 @@ fn run(config: &str) -> Result<(), Failure> {
         Some(tls) => _ = tls.client()?,
         None => warn!("no TLS: anybody on the way can take control. For tests only"),
     }
-    let (versions, loaded) = Versions::start(config.versions, config.road)?;
-    (config.node.road, config.node.routes) = (loaded.road, loaded.routes);
     let sites: BTreeSet<_> = config.node.nodes.values().map(|n| n.site.clone()).collect();
     let site = config
         .node
@@ -62,6 +62,16 @@ fn run(config: &str) -> Result<(), Failure> {
     let other = sites.into_iter().find(|other| *other != site);
     let health = Health::new(clock.clone());
     health.serve(config.health)?;
+    if let Some((certificate, key)) = &api.tls {
+        server_with(certificate, key)?;
+    }
+    // In use already, for instance.
+    TcpListener::bind(api.listen).map_err(|error| format!("api {}: {error}", api.listen))?;
+    // Only now, so that no such mistake counts against a version of the road.
+    let (dir, file) = (config.versions, config.road);
+    let (versions, loaded) = Versions::start(dir.clone(), file.clone())?;
+    config.node.road = loaded.road.clone();
+    config.node.routes = versions.routes(&loaded);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -70,6 +80,7 @@ fn run(config: &str) -> Result<(), Failure> {
         let follower = Follower {
             handle: handle.clone(),
             versions,
+            loaded,
             database: config.database,
             site,
             other,
@@ -77,11 +88,18 @@ fn run(config: &str) -> Result<(), Failure> {
             clock,
         };
         let _api = Api::start(handle.clone(), api)?;
+        let mut terminate = signal(SignalKind::terminate())?;
         health.watchdog()?;
         tokio::select! {
             () = runner.run() => {}
             () = look(&handle, &health) => {}
             () = follower.run() => {}
+            _ = terminate.recv() => {
+                // The follower may have changed it.
+                Versions::look(dir, file)?.0.stopped()?;
+                info!("told to stop");
+                return Ok(());
+            }
         }
         Err("the node has stopped".into())
     })

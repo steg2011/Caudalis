@@ -41,7 +41,8 @@ async fn versions_and_who_runs_them() {
     numbers.sort_unstable();
     assert_eq!(numbers, (1..=8).collect::<Vec<_>>());
     let versions = session.versions().await.unwrap();
-    assert_eq!((versions.len(), versions[0].number), (8, 8));
+    // With the one that stands for the file of the installation.
+    assert_eq!((versions.len(), versions[0].number), (9, 8));
     assert_eq!(
         (&*versions[0].author, &*versions[0].note),
         ("kim", "a note")
@@ -53,27 +54,27 @@ async fn versions_and_who_runs_them() {
     let staged = |version| session_change(move |s, a, b| stage(s, b, a, version));
     let standing = session.assign("kim", staged(1)).await.unwrap();
     assert_eq!(have(&standing), [None, Some(1)]);
-    let missing = session.assign("kim", staged(9)).await;
-    assert!(matches!(
-        missing,
-        Err(DbError::NotNow(NotNow::Unfinished(..)))
-    ));
+    let same = session.assign("kim", staged(0)).await;
+    assert!(matches!(same, Err(DbError::NotNow(NotNow::There(..)))));
     let serial = standing[&b].serial;
     let standing = session.assign("kim", |s| finish(s, &b, serial, &a)).await;
     assert_eq!(have(&standing.unwrap()), [Some(1), Some(1)]);
     // Nothing of a step that fails is kept.
     let missing = session.assign("kim", staged(9)).await;
     assert!(matches!(missing, Err(DbError::Postgres(_))), "{missing:?}");
-    // Two people stage at the same time. One finds the other's version.
-    let one = session.assign("kim", staged(2));
-    let two = other.assign("sam", staged(3));
+    // Two people go back at the same time. The second finds what the first has done.
+    session.assign("kim", staged(2)).await.unwrap();
+    session.assign("kim", staged(3)).await.unwrap();
+    let one = session.assign("kim", revert);
+    let two = other.assign("sam", revert);
     let (one, two) = tokio::join!(one, two);
     assert_ne!(one.is_ok(), two.is_ok(), "{one:?} {two:?}");
+    session.assign("kim", staged(2)).await.unwrap();
 
     // A node reads that, and can change nothing.
     let mut reader = node.connect().await.unwrap();
     let standing = reader.standing().await.unwrap();
-    assert!(matches!(have(&standing), [Some(1), Some(2 | 3)]));
+    assert!(matches!(have(&standing), [Some(1), Some(2)]));
     assert_eq!(reader.road(1).await.unwrap().len(), 6);
     let denied = [
         reader.add("x", "x", "x").await.map(|_| ()),
@@ -102,6 +103,18 @@ async fn versions_and_who_runs_them() {
         assert!(server.as_user(user, certificate).connect().await.is_err());
     }
     assert!(server.with("caudalis_node", None).connect().await.is_err());
+
+    // A server that accepts and then says nothing does not hide the other for long (A3).
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let both = server.beside("caudalis_node", "node-a1", port);
+    for attempt in 0.. {
+        // Half of all attempts begin with the silent one.
+        assert!(attempt < 12, "never the other");
+        if both.connect().await.is_ok() {
+            break;
+        }
+    }
 
     // A connection that is gone is an error, and a new one works.
     server.docker.kill("db");

@@ -5,13 +5,13 @@ use caudalis_control::{Incident, PlanState, Proposal, RoadModel, SpeedRules, fix
 use caudalis_core::{
     Alarm, ClearError, CommandDesk, Commander, ConfirmError, DEFAULT_VALIDITY, Dispatch,
     HandoverError, NotInControl, PROVISIONAL_PLAN_TIMEOUT, ProposalId, ProposeError, Replica,
-    ReplicaConfig, SiteConfig, SiteCore,
+    ReplicaConfig, RoadSource, SiteConfig, SiteCore,
 };
 use caudalis_fp_agent::{
     Agent, AgentConfig, DeviceConfig, DeviceKind, PROVISIONAL_ALGORITHM_TIMEOUT,
     PROVISIONAL_CLAIM_HOLD, Reading, Stations,
 };
-use caudalis_gateway::{Delivery, Gateway, Routes, SessionId};
+use caudalis_gateway::{Delivery, Gateway, Routes, SessionId, to_keep};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{Command, CommandAck, LaneState, OutputValue, StateReport, Telemetry};
@@ -235,6 +235,16 @@ struct FieldNode {
     sessions: Vec<Session>,
 }
 
+/// What a node has on its disk of the versions of the road (spec 011, A8). Each version comes with
+/// the serial number of the assignment that brought it.
+#[derive(Clone, Debug)]
+struct Versions {
+    ours: (u64, RoadModel),
+    other: (u64, RoadModel),
+    /// The way to signs that both lack and that somebody may still hold.
+    kept: Routes,
+}
+
 /// A simulated installation. One thread, one queue, one random generator: a run is a plain
 /// function of its configuration, script and seed.
 pub struct World {
@@ -250,9 +260,11 @@ pub struct World {
     /// What a node starts with if it has never run another version.
     road: RoadModel,
     /// The version of the road that each site is to run.
-    assigned: BTreeMap<String, RoadModel>,
+    assigned: BTreeMap<String, (u64, RoadModel)>,
+    /// Counts what was assigned.
+    last_assigned: u64,
     /// On each node's disk: the version it runs, and that of the other site.
-    versions: BTreeMap<Endpoint, (RoadModel, RoadModel)>,
+    versions: BTreeMap<Endpoint, Versions>,
     mix: Option<Mix>,
     plan_timeout: Duration,
     /// Nodes whose queue protection has other settings.
@@ -340,6 +352,7 @@ impl World {
             },
             road: config.road,
             assigned: BTreeMap::new(),
+            last_assigned: 0,
             versions: BTreeMap::new(),
             mix: config.mix,
             plan_timeout: config.plan_timeout,
@@ -652,11 +665,19 @@ impl World {
         }
     }
 
-    /// Gives one site a version of the road model. Its nodes take it with their next tick, if
-    /// nothing stands in the way (spec 011, A8).
+    /// Gives one site a version of the road model. Its nodes take it with their next tick, unless
+    /// it is staged and the site is in control (spec 011, A9).
     pub fn assign_road(&mut self, site: &str, road: RoadModel) {
         self.note(format!("site {site} is to run road {}", road.version));
-        self.assigned.insert(site.to_owned(), road);
+        self.last_assigned += 1;
+        let assigned = (self.last_assigned, road);
+        self.assigned.insert(site.to_owned(), assigned);
+    }
+
+    /// Whether a node knows the way to a device.
+    pub fn reaches(&self, node: &Endpoint, device: &DeviceId) -> bool {
+        let node = self.nodes.get(node);
+        node.is_some_and(|node| node.gateway.routes().contains_key(device))
     }
 
     /// The road that every node started with.
@@ -664,55 +685,120 @@ impl World {
         &self.road
     }
 
-    /// The routes to the devices of two versions of the road. A device that never was on any
-    /// road keeps its own.
-    fn routes_of(&self, (one, other): &(RoadModel, RoadModel)) -> Routes {
+    /// The routes to the devices of a node's two versions of the road, without those that it only
+    /// keeps. A device that never was on any road keeps its own.
+    fn routes_of(&self, Versions { ours, other, .. }: &Versions) -> Routes {
         fn has(road: &RoadModel, device: &DeviceId) -> bool {
             let mut corridors = road.corridors.values();
             road.signs().any(|sign| sign == device)
                 || corridors.any(|c| c.stations.contains_key(device))
         }
         let mut routes = self.routes.clone();
-        routes.retain(|id, _| has(one, id) || has(other, id) || !has(&self.road, id));
+        let there = |id: &DeviceId| has(&ours.1, id) || has(&other.1, id) || !has(&self.road, id);
+        routes.retain(|id, _| there(id));
         routes
     }
 
-    /// The version of the road that a node runs, and that of the other site.
-    fn versions_at(&self, node: &Endpoint) -> (RoadModel, RoadModel) {
-        let versions = self.versions.get(node).cloned();
-        versions.unwrap_or_else(|| (self.road.clone(), self.road.clone()))
+    fn assigned_to(&self, site: &str) -> (u64, RoadModel) {
+        let assigned = self.assigned.get(site).cloned();
+        assigned.unwrap_or_else(|| (0, self.road.clone()))
     }
 
-    /// Has a node take the version that its site is to run.
+    /// The versions that a node has on its disk.
+    fn versions_at(&self, node: &Endpoint) -> Versions {
+        let versions = self.versions.get(node).cloned();
+        versions.unwrap_or_else(|| Versions {
+            ours: (0, self.road.clone()),
+            other: (0, self.road.clone()),
+            kept: Routes::new(),
+        })
+    }
+
+    /// Has a node take the version that its site is to run, as the program of a node does
+    /// (`noded::Follower`), but without a trial.
     fn take_road(&mut self, name: &Endpoint, site: &str) {
-        let of = |site| self.assigned.get(site).unwrap_or(&self.road).clone();
-        let wanted = (of(site), of(if site == "a" { "b" } else { "a" }));
-        if self.versions_at(name) == wanted {
-            return;
-        }
-        let (version, now) = (wanted.0.version, self.now);
-        let Some(used) = self.ask(name, |core, now| core.signs_in_use(now.uptime)) else {
-            return;
+        let other = if site == "a" { "b" } else { "a" };
+        let (ours, others) = (self.assigned_to(site), self.assigned_to(other));
+        let now = self.versions_at(name);
+        let mut wanted = Versions {
+            ours: ours.clone(),
+            other: others.clone(),
+            kept: now.kept.clone(),
         };
-        let routes = self.routes_of(&wanted);
-        let Some(node) = self.nodes.get_mut(name) else {
-            return;
-        };
-        if let Err(signs) = node.gateway.load(routes, &used) {
-            // It tries again with every tick, so once a second is enough to read.
-            if now.as_millis().is_multiple_of(1_000) {
-                self.note(format!("{name} waits with road {version} for {signs:?}"));
+        if ours.1 != others.1 && ours.0 > others.0 && ours.0 != now.ours.0 {
+            let may = self.ask(name, |core, _| core.may_take_staged());
+            if !matches!(may, Some(Ok(()))) {
+                wanted.ours = now.ours.clone();
             }
+        }
+        let source = RoadSource {
+            assignment: wanted.ours.0,
+            settled: true,
+            kept: now.kept.keys().cloned().collect(),
+            missed: None,
+        };
+        self.ask(name, move |core, _| core.tell_road(source));
+        let changed = (wanted.ours.0, wanted.other.0) != (now.ours.0, now.other.0);
+        // Once a second is soon enough to forget something.
+        let look = !now.kept.is_empty() && self.now.as_millis().is_multiple_of(1_000);
+        if !changed && !look {
             return;
         }
-        let road = wanted.0.clone();
-        self.versions.insert(name.clone(), wanted);
-        let took = self.ask(name, move |core, _| {
-            let another = core.road().version != version;
-            another.then(|| core.load_road(road)).is_some()
+        let mut routes = self.routes_of(&wanted);
+        let signs = self.road.signs().cloned().collect();
+        let mut before = self.routes_of(&now);
+        before.extend(now.kept.clone());
+        wanted.kept = to_keep(&before, &routes, &signs);
+        let kept: Vec<_> = wanted.kept.keys().cloned().collect();
+        let assigned = BTreeMap::from([(site.into(), ours.0), (other.into(), others.0)]);
+        let free = self.ask(name, move |core, now| {
+            let kept = kept.iter().map(|sign| (sign, false));
+            core.let_go(now.uptime, kept, &assigned)
         });
-        if took == Some(true) {
-            self.note(format!("{name} runs road {version}"));
+        let free = free.unwrap_or_default();
+        wanted.kept.retain(|sign, _| !free.contains(sign));
+        routes.extend(wanted.kept.clone());
+        if let Some(node) = self.nodes.get_mut(name) {
+            node.gateway.load(routes);
+        }
+        if wanted.ours.0 != now.ours.0 {
+            let road = wanted.ours.1.clone();
+            self.note(format!("{name} runs road {}", road.version));
+            self.ask(name, move |core, _| core.load_road(road));
+        }
+        self.versions.insert(name.clone(), wanted);
+    }
+
+    /// The signs that a plan or an operator has set and that the node in control cannot reach
+    /// (spec 011, A8).
+    fn look_for_lost_signs(&mut self) {
+        let Some(node) = self.controller() else {
+            return;
+        };
+        let Some(site_node) = self.nodes.get(&node) else {
+            return;
+        };
+        let routes = site_node.gateway.routes();
+        let held = |sign: &&DeviceId| {
+            let field = self
+                .field_of(sign)
+                .and_then(|field| self.fields.get(&field));
+            let agent = field.and_then(|field| field.agent.as_ref());
+            let slots = agent.and_then(|agent| agent.slots(sign.as_str()));
+            slots.is_some_and(|slots| slots.operator.is_some() || !slots.plans.is_empty())
+        };
+        let lost: Vec<_> = self
+            .road
+            .signs()
+            .filter(|sign| !routes.contains_key(*sign))
+            .filter(held)
+            .cloned()
+            .collect();
+        for device in lost {
+            self.record(Event::OutOfReach {
+                node: node.clone(),
+                device,
+            });
         }
     }
 
@@ -871,7 +957,10 @@ impl World {
         let Some(core) = self.new_core(node, site, clock, endpoints.len()) else {
             return;
         };
-        let gateway = Gateway::new(self.routes_of(&self.versions_at(node)));
+        let versions = self.versions_at(node);
+        let mut routes = self.routes_of(&versions);
+        routes.extend(versions.kept);
+        let gateway = Gateway::new(routes);
         let site_node = SiteNode {
             clock,
             endpoints,
@@ -917,7 +1006,7 @@ impl World {
             Commander::new(lease, gateways, DEFAULT_VALIDITY),
             replica,
             PlanState {
-                road: self.versions_at(node).0,
+                road: self.versions_at(node).ours.1,
                 ..PlanState::default()
             },
         ))
@@ -1337,6 +1426,9 @@ impl World {
                 let request = Payload::StoreRequest(request);
                 self.transmit(&name, &member, Duration::ZERO, &request);
             }
+        }
+        if self.now.as_millis().is_multiple_of(1_000) {
+            self.look_for_lost_signs();
         }
     }
 

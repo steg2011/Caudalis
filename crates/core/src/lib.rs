@@ -20,12 +20,12 @@ mod site;
 pub use commander::{Commander, Dispatch, NotInControl};
 pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order};
 pub use journal::incident_event;
-pub use live::{LiveState, STALE_AFTER};
+pub use live::{FORGET_AFTER, LiveState, STALE_AFTER};
 pub use log::{Extent, LogStore, LogStoreError, StoredLog};
 pub use projection::Projection;
 pub use replica::{Replica, ReplicaConfig};
 pub use shadow::ShadowCounts;
 pub use site::{
     Alarm, ClearError, ConfirmError, HandoverError, PROVISIONAL_PLAN_TIMEOUT, PlanStatus,
-    ProposalId, ProposeError, RoadSource, SiteConfig, SiteCore,
+    ProposalId, ProposeError, RoadSource, SiteConfig, SiteCore, Staged,
 };

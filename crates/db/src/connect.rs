@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use caudalis_host::{Tls, TlsError};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio_postgres::config::SslMode;
+use tokio_postgres::config::{LoadBalanceHosts, SslMode};
 use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
 use tokio_postgres::{Config, NoTls, Socket};
 use tokio_rustls::rustls::ClientConfig;
@@ -58,10 +58,14 @@ pub struct Database {
 
 impl Database {
     /// `settings` are those of any Postgres client, such as
-    /// `host=db1,db2 user=caudalis_node dbname=caudalis`. The first server that answers is used.
+    /// `host=db1,db2 user=caudalis_node dbname=caudalis`. A server that answers is used,
+    /// and which one is left to chance.
     pub fn new(settings: &str, tls: Option<Tls>) -> Result<Self, DbError> {
         let mut config: Config = settings.parse()?;
         config.connect_timeout(CONNECT_TIMEOUT);
+        // One that accepts and then hangs uses up all our patience. Then the next attempt must
+        // not begin with it again.
+        config.load_balance_hosts(LoadBalanceHosts::Random);
         // Never the default, which goes on without TLS if the server has none.
         config.ssl_mode(match tls {
             Some(_) => SslMode::Require,

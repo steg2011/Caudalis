@@ -66,6 +66,16 @@ impl DatabaseServer {
         Database::new(&settings, tls).unwrap()
     }
 
+    /// The same with another server, on this port of this machine, that comes first.
+    pub fn beside(&self, user: &str, certificate: &str, port: u16) -> Database {
+        let address = self.docker.address("db");
+        let settings = format!(
+            "host=localhost,localhost hostaddr=127.0.0.1,{address} port={port},5432 \
+             dbname=caudalis user={user}"
+        );
+        Database::new(&settings, Some(self.pki.of(certificate))).unwrap()
+    }
+
     /// The administrator's.
     pub fn admin(&self) -> Database {
         self.as_user("caudalis_admin", "admin")

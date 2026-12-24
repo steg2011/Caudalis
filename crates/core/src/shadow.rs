@@ -280,10 +280,14 @@ impl Shadow {
             return false;
         }
         here.round = step.round;
-        here.changed = match step.corridor_digest {
+        let changed = match step.corridor_digest {
             0 => road.version != step.road_version,
             theirs => corridor.digest() != theirs,
         };
+        if changed != std::mem::replace(&mut here.changed, changed) {
+            // Steps on another corridor are no evidence for this one, nor the other way round.
+            (here.compared, here.agreed) = (0, 0);
+        }
         if here.changed {
             evidence.skipped += 1;
         }
