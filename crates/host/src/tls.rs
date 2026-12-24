@@ -153,7 +153,8 @@ mod tests {
 
     #[test]
     fn the_variables_belong_together() {
-        let read = |present: &'static [&str]| {
+        let read = |present: &[&'static str]| {
+            let present = present.to_vec();
             Tls::from_variables(move |name| present.contains(&name).then(|| name.into()))
         };
         assert_eq!(read(&[]), Ok(None));

@@ -85,7 +85,7 @@ plugin only for its own devices or its own lease.
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** plan step 1.
-- **Failing:** nothing.
+- **Done:** plan steps 1 to 4. M9 is merged into this branch.
+- **Next:** `just check`, `just integration` and `just lab-test`, then a fresh review.
+- **Failing:** nothing known.
 - **Blocked:** nothing.
