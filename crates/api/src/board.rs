@@ -119,6 +119,7 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
             version: core.road().version,
             assignment: source.assignment,
             other_site: source.other_site,
+            file: source.version == 0,
             wanted: missed.map(|(version, _)| *version).unwrap_or_default(),
             problem: missed.map(|(_, why)| why.clone()).unwrap_or_default(),
             kept: source

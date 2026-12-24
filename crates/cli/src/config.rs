@@ -1,5 +1,6 @@
 //! `caudalis config`: versions of the road, one site after the other (spec 011, A5).
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use caudalis_db::{Session, Standing, finish, revert, stage};
@@ -7,6 +8,7 @@ use caudalis_gateway::Routes;
 use caudalis_noded::{moved, read_road};
 use caudalis_proto::SiteId;
 
+use crate::look::Look;
 use crate::{Failure, Settings, USAGE};
 
 pub async fn run(settings: &Settings, author: &str, arguments: &[&str]) -> Result<String, Failure> {
@@ -55,6 +57,7 @@ pub async fn run(settings: &Settings, author: &str, arguments: &[&str]) -> Resul
             let road = routes(&session, number).await?;
             let in_control = SiteId::new(settings.nodes.in_control().await?.site_id);
             let site = settings.nodes.other_than(&in_control)?;
+            one_release(&Look::at(&settings.nodes).await)?;
             let now = session.standing().await?;
             let now = now.get(&in_control).copied().unwrap_or_default();
             if let Some(problem) = moved(&road, &routes(&session, now.version).await?) {
@@ -86,6 +89,17 @@ pub async fn run(settings: &Settings, author: &str, arguments: &[&str]) -> Resul
     }
 }
 
+/// While two releases run, a new road at the old site would shut the way back to it.
+fn one_release(look: &Look) -> Result<(), String> {
+    let releases: BTreeSet<_> = look.answers().map(|(.., said)| &said.release).collect();
+    if releases.len() > 1 {
+        return Err(format!(
+            "releases {releases:?} run now. Finish the upgrade first, or the way back would be shut"
+        ));
+    }
+    Ok(())
+}
+
 /// Reads and checks a version. The file of the installation is not here to be read.
 async fn routes(session: &Session, version: u64) -> Result<Routes, Failure> {
     if version == 0 {
@@ -109,4 +123,17 @@ fn standing_text(standing: &Standing) -> String {
         text += "both sites: version 0, the file of the installation\n";
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::look::tests::look;
+
+    #[test]
+    fn no_road_is_staged_during_an_upgrade() {
+        assert_eq!(one_release(&look("1.0")), Ok(()));
+        let upgrade = look("1.0").with(&["b1"], |said| said.release = "1.1".into());
+        assert!(one_release(&upgrade).is_err());
+    }
 }

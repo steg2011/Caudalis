@@ -66,8 +66,12 @@ message RoadStatus {
   // Signs that are on no site's road any more, but that somebody may still hold. They can be
   // released as before.
   repeated string kept = 5;
-  // The version that the other site is to run, as far as this node knows.
+  // The version that the other site is to run, as far as this node knows. Zero for the file of the
+  // installation.
   uint64 other_site = 6;
+  // It is the file of the installation. Then `version` is the number that stands in that file, and
+  // has nothing to do with the versions in the database.
+  bool file = 7;
 }
 
 message ShadowCount {
