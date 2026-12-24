@@ -111,8 +111,12 @@ impl Network {
         !self.cut.contains(&(from.clone(), to.clone()))
     }
 
-    /// When each copy of a message sent now would arrive. Empty if it is lost.
+    /// When each copy of a message sent now would arrive. Empty if it is lost. A machine
+    /// always reaches itself.
     pub fn deliveries(&self, rng: &mut Rng, from: &Endpoint, to: &Endpoint) -> Vec<Duration> {
+        if from == to {
+            return vec![Duration::ZERO];
+        }
         let link = self
             .links
             .get(&(from.clone(), to.clone()))

@@ -1,53 +1,78 @@
 //! Command line for the simulator. `just sim` and `just sim-replay` call it.
 
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use caudalis_sim::run_seed;
+use caudalis_sim::{Report, SCENARIOS, run_scenario, run_seed};
 
-const USAGE: &str = "usage: caudalis-sim run [SEEDS [FIRST]] | caudalis-sim replay SEED";
+const USAGE: &str = "usage: caudalis-sim run [SEEDS]
+       caudalis-sim replay SEED [SCENARIO]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let number = |text: &str| text.parse::<u64>().ok();
     match args.as_slice() {
-        ["run"] => run(2_000, 0),
-        ["run", seeds] if number(seeds).is_some() => run(number(seeds).unwrap_or(0), 0),
-        ["run", seeds, first] => match (number(seeds), number(first)) {
-            (Some(seeds), Some(first)) => run(seeds, first),
-            _ => usage(),
-        },
-        ["replay", seed] => number(seed).map_or_else(usage, replay),
+        ["run"] => run(5_000),
+        ["run", seeds] => number(seeds).map_or_else(usage, run),
+        ["replay", seed] => number(seed).map_or_else(usage, |seed| replay(RANDOM, seed)),
+        ["replay", seed, name] => number(seed).map_or_else(usage, |seed| replay(name, seed)),
         _ => usage(),
     }
 }
 
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
+    let names: Vec<_> = SCENARIOS.iter().map(|s| s.name).collect();
+    eprintln!("scenarios: {}", names.join(", "));
     ExitCode::from(2)
 }
 
-/// Runs many seeds, one thread per core. Each run is single-threaded, so the result does
-/// not depend on how the seeds are shared out.
-fn run(seeds: u64, first: u64) -> ExitCode {
-    let next = AtomicU64::new(0);
+/// The name of the random workload, beside the names of the scenarios.
+const RANDOM: &str = "random";
+
+fn run_one(name: &str, seed: u64) -> Option<Report> {
+    if name == RANDOM {
+        return Some(run_seed(seed));
+    }
+    let scenario = SCENARIOS.iter().find(|s| s.name == name)?;
+    Some(run_scenario(scenario, seed))
+}
+
+/// Runs the random workload over many seeds, and every scenario over a tenth as many. Uses
+/// one thread per core. Each run is single-threaded, so the result does not depend on how
+/// they are shared out.
+fn run(seeds: u64) -> ExitCode {
+    let mut jobs: Vec<(&str, u64)> = Vec::new();
+    for scenario in &SCENARIOS {
+        jobs.extend((0..seeds.div_ceil(10)).map(|seed| (scenario.name, seed)));
+    }
+    jobs.extend((0..seeds).map(|seed| (RANDOM, seed)));
+
+    let next = AtomicUsize::new(0);
     let failures = Mutex::new(Vec::new());
+    let worst = Mutex::new(BTreeMap::<&str, Duration>::new());
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= seeds {
-                        break;
+                while let Some((name, seed)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let Some(report) = run_one(name, *seed) else {
+                        continue;
+                    };
+                    if let Some(gap) = report.interruption
+                        && let Ok(mut worst) = worst.lock()
+                    {
+                        let entry = worst.entry(*name).or_default();
+                        *entry = gap.max(*entry);
                     }
-                    let report = run_seed(first.wrapping_add(index));
                     if let Some(violation) = report.violations.into_iter().next()
                         && let Ok(mut failures) = failures.lock()
                     {
-                        failures.push((report.seed, violation));
+                        failures.push((*name, *seed, violation));
                     }
                 }
             });
@@ -56,29 +81,37 @@ fn run(seeds: u64, first: u64) -> ExitCode {
     let mut failures = failures
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    failures.sort_by_key(|(seed, _)| *seed);
-    for (seed, violation) in failures.iter().take(20) {
-        println!("seed {seed}: {violation}");
+    failures.sort_by_key(|(name, seed, _)| (*name, *seed));
+    for (name, seed, violation) in failures.iter().take(20) {
+        println!("{name} seed {seed}: {violation}");
     }
-    println!("{seeds} seeds, {} failed", failures.len());
+    let worst = worst
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (name, gap) in &worst {
+        println!("{name}: control interrupted for {gap:?} at worst");
+    }
+    println!("{} runs, {} failed", jobs.len(), failures.len());
     match failures.first() {
         None => ExitCode::SUCCESS,
-        Some((seed, _)) => {
-            println!("replay the first with: just sim-replay {seed}");
+        Some((name, seed, _)) => {
+            println!("replay the first with: just sim-replay {seed} {name}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn replay(seed: u64) -> ExitCode {
-    let report = run_seed(seed);
+fn replay(name: &str, seed: u64) -> ExitCode {
+    let Some(report) = run_one(name, seed) else {
+        return usage();
+    };
     print!("{}", report.history);
     if report.violations.is_empty() {
-        println!("seed {seed}: no violations");
+        println!("{name} seed {seed}: no violations");
         return ExitCode::SUCCESS;
     }
     for violation in &report.violations {
-        println!("seed {seed}: {violation}");
+        println!("{name} seed {seed}: {violation}");
     }
     ExitCode::FAILURE
 }

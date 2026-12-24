@@ -33,6 +33,10 @@ expect_used = "warn"
 disallowed_methods = "warn"
 disallowed_types = "warn"
 
+# The fast simulation suite runs in this profile.
+[profile.test]
+opt-level = 1
+
 [profile.release]
 # Overflow in a sequence number or a deadline must stop the simulation, not wrap.
 overflow-checks = true

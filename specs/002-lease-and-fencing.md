@@ -64,23 +64,34 @@ because there are no algorithms yet. TLS and credentials.
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-01): No two nodes ever have authority at the same moment, under partitions,
+- [x] AC1 (INV-01): No two nodes ever have authority at the same moment, under partitions,
   pauses, clock offset and clock drift.
-- [ ] AC2 (INV-02): A holder cut off from the quorum issues nothing after its fence deadline,
+  Test: `lease inv_01_02_04_one_authority_at_a_time`, `sim random_runs_keep_every_invariant`.
+- [x] AC2 (INV-02): A holder cut off from the quorum issues nothing after its fence deadline,
   and the deadline comes before any other node acquires the lease.
-- [ ] AC3 (INV-02): A holder that is paused past its lease issues nothing when it resumes.
-- [ ] AC4 (INV-04): Epochs strictly increase over repeated takeovers.
-- [ ] AC5 (INV-08): With the active site cut off from a cabinet, commands still arrive
+  Test: `lease inv_02_fence_comes_before_the_lease_can_run_out`, `sim inv_02_an_isolated_holder_stops_before_the_next_starts`.
+- [x] AC3 (INV-02): A holder that is paused past its lease issues nothing when it resumes.
+  Test: `sim inv_02_a_frozen_holder_commands_nothing_when_it_wakes`.
+- [x] AC4 (INV-04): Epochs strictly increase over repeated takeovers.
+  Test: `lease inv_04_*`, `sim inv_04_epochs_increase_over_repeated_takeovers`.
+- [x] AC5 (INV-08): With the active site cut off from a cabinet, commands still arrive
   through the other site.
-- [ ] AC6 (INV-26): Loss of the active node, the active site, the witness or the inter-site
+  Test: `sim inv_08_commands_travel_through_both_sites`.
+- [x] AC6 (INV-26): Loss of the active node, the active site, the witness or the inter-site
   link interrupts control for at most 5 s, whichever member leads etcd.
-- [ ] AC7 (INV-27): Loss of the witness alone, or of the inter-site link alone, does not
+  Test: `sim inv_26_27_every_scenario_ends_as_it_should`.
+- [x] AC7 (INV-27): Loss of the witness alone, or of the inter-site link alone, does not
   change the holder.
-- [ ] AC8: After the active node is lost, its local peer takes over.
-- [ ] AC9: A site cut off from both the other site and the witness stops commanding, and
+  Test: as AC6.
+- [x] AC8: After the active node is lost, its local peer takes over.
+  Test: as AC6, and `lease a_node_at_the_last_holders_site_goes_first`.
+- [x] AC9: A site cut off from both the other site and the witness stops commanding, and
   the other site takes over.
-- [ ] AC10 (INV-05, INV-09): No history interleaves two epochs at a field processor.
-- [ ] AC11: Each new checker reports a violation when given a history that contains one.
+  Test: as AC6, and `sim inv_02_an_isolated_holder_*`.
+- [x] AC10 (INV-05, INV-09): No history interleaves two epochs at a field processor.
+  Test: `sim random_runs_keep_every_invariant`.
+- [x] AC11: Each new checker reports a violation when given a history that contains one.
+  Test: `sim tests/checkers.rs`.
 
 ## Plan
 
@@ -92,7 +103,10 @@ because there are no algorithms yet. TLS and credentials.
 
 ## Handoff
 
-- **Done:** spec; plan step 1 (`lease`).
-- **Next:** plan step 2.
+- **Done:** all plan steps. `just check` passes.
+- **Next:** review by a fresh agent, then milestone M3, spec 003.
 - **Failing:** nothing.
 - **Blocked:** nothing.
+- **Found by the property test:** a delayed acquire could start a second tenure under an old
+  lease ID, which the first holder then renewed and used under its old epoch. Renewals now
+  name the epoch as well.

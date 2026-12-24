@@ -11,9 +11,12 @@
 
 mod checks;
 mod clock;
+mod etcd;
 mod history;
 mod net;
 mod rng;
+mod scenarios;
+mod sessions;
 mod signs;
 mod workload;
 mod world;
@@ -23,6 +26,7 @@ pub use clock::NodeClock;
 pub use history::{Entry, Event, History};
 pub use net::{Endpoint, LinkProfile, Network};
 pub use rng::Rng;
+pub use scenarios::{SCENARIOS, Scenario, run_scenario};
 pub use signs::{SimDisk, SimSigns};
 pub use workload::{Report, run_seed};
-pub use world::{World, WorldConfig};
+pub use world::{WITNESS, World, WorldConfig};

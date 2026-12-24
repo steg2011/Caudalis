@@ -19,6 +19,22 @@ pub enum Event {
         /// What the device should show.
         value: OutputValue,
     },
+    /// The lease store started a new tenure.
+    Granted {
+        /// The new holder.
+        node: Endpoint,
+        /// The tenure's epoch.
+        epoch: u64,
+    },
+    /// A node learned that it holds the lease until a certain moment.
+    Authority {
+        /// The node.
+        node: Endpoint,
+        /// The epoch it may command under.
+        epoch: u64,
+        /// Its fence, converted from its own clock to true time.
+        until: Timestamp,
+    },
     /// A field processor decided on a copy of a command.
     Decided {
         /// The field processor.
@@ -127,6 +143,10 @@ impl fmt::Display for Event {
         match self {
             Self::Issued { node, id, value } => {
                 write!(f, "{node} issued {} = {}", Id(id), Shown(value))
+            }
+            Self::Granted { node, epoch } => write!(f, "etcd gave {node} the lease, epoch {epoch}"),
+            Self::Authority { node, epoch, until } => {
+                write!(f, "{node} may command until {until}, epoch {epoch}")
             }
             Self::Decided {
                 field,

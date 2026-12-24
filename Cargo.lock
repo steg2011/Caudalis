@@ -137,6 +137,7 @@ dependencies = [
  "caudalis-core",
  "caudalis-fp-agent",
  "caudalis-gateway",
+ "caudalis-lease",
  "caudalis-proto",
 ]
 

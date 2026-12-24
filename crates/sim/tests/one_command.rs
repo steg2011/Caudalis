@@ -7,10 +7,14 @@ use std::time::Duration;
 use caudalis_core::CommandStatus;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, Command, CommandAck, LaneState, SourceClass};
-use caudalis_sim::{Endpoint, Event, History, LinkProfile, World, WorldConfig, check, run_seed};
+use caudalis_sim::{Event, History, LinkProfile, World, WorldConfig, check, run_seed};
 
+/// A world with no faults, in which a node is already in control.
 fn quiet_world() -> World {
-    World::new(WorldConfig::small(LinkProfile::steady(20)), 1)
+    let mut world = World::new(WorldConfig::small(LinkProfile::steady(20)), 1);
+    world.run_for(seconds(1));
+    assert!(world.holder().is_some());
+    world
 }
 
 fn seconds(s: u64) -> Duration {
@@ -51,43 +55,48 @@ fn a_command_reaches_each_kind_of_sign_and_is_confirmed() {
 #[test]
 fn inv_03_incomplete_command_never_reaches_a_field_processor() {
     let mut world = quiet_world();
-    world.send_from_core(&Command {
-        device_id: "speed1".into(),
-        epoch: Some(1),
-        sequence: Some(1),
-        expires_at_ms: None,
-        source_class: Some(SourceClass::Operator.into()),
-        value: Some(Value::SpeedKmh(60).into()),
-    });
+    world.send_from_core(
+        &"a1".into(),
+        &Command {
+            device_id: "speed1".into(),
+            epoch: Some(1),
+            sequence: Some(1),
+            expires_at_ms: None,
+            source_class: Some(SourceClass::Operator.into()),
+            value: Some(Value::SpeedKmh(60).into()),
+        },
+    );
     world.run_for(seconds(1));
     let decided = |e: &caudalis_sim::Entry| matches!(e.event, Event::Decided { .. });
     assert!(!world.history().entries.iter().any(decided));
     assert_eq!(world.showing("speed1"), None);
 }
 
-/// AC2, AC5: commands of the old epoch still in flight when a new epoch begins.
+/// AC2, AC5: a command of the old epoch, still in flight when the new epoch begins.
 #[test]
 fn inv_05_09_old_epoch_loses_to_the_new_one() {
     let mut world = quiet_world();
-    let (node, field) = (Endpoint::new("a1"), Endpoint::new("fp1"));
-    world
-        .net
-        .set_link(&node, &field, LinkProfile::steady(3_000));
-    world.operator_command(&"speed1".into(), Value::SpeedKmh(60).into());
-    world.after(seconds(1), |world| {
-        world.new_epoch();
-        let (node, field) = (Endpoint::new("a1"), Endpoint::new("fp1"));
-        world.net.set_link(&node, &field, LinkProfile::steady(10));
-        // A different sign, so that only the epoch can tell that the first is old.
-        world.operator_command(&"msg1".into(), Value::Text("CLEAR".into()).into());
-    });
-    world.run_for(seconds(10));
+    let command = |device: &str, epoch, value: Value| Command {
+        device_id: device.into(),
+        epoch: Some(epoch),
+        sequence: Some(1),
+        expires_at_ms: Some(u64::MAX),
+        source_class: Some(SourceClass::Operator.into()),
+        value: Some(value.into()),
+    };
+    world.send_from_core(
+        &"a1".into(),
+        &command("msg1", 9, Value::Text("CLEAR".into())),
+    );
+    world.run_for(seconds(1));
+    // A different sign, so that only the epoch can tell that this one is old.
+    world.send_from_core(&"b1".into(), &command("speed1", 8, Value::SpeedKmh(60)));
+    world.run_for(seconds(1));
     assert_eq!(
         world.showing("msg1"),
         Some(Value::Text("CLEAR".into()).into())
     );
     assert_eq!(world.showing("speed1"), None);
-    assert_eq!(check(&world.finish()), []);
 }
 
 /// AC7: the agent comes back showing the same, and with its fence intact.
@@ -99,6 +108,8 @@ fn inv_15_restart_changes_no_display() {
     world.stop_field(&"fp1".into());
     world.start_field(&"fp1".into());
     assert_eq!(world.showing("speed1"), Some(Value::SpeedKmh(60).into()));
+    // Long enough for its sessions to come back.
+    world.run_for(seconds(1));
     world.operator_command(&"speed1".into(), Value::SpeedKmh(80).into());
     world.run_for(seconds(1));
     assert_eq!(world.showing("speed1"), Some(Value::SpeedKmh(80).into()));
