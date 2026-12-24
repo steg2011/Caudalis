@@ -1,0 +1,104 @@
+# Spec 011: Versioned configuration and road model
+
+- Branch: `m11/configuration`
+- Status: In progress
+- ADRs relied on: 0002, 0008, 0011
+
+## Goal
+
+The road, its devices and their wiring become numbered versions in one database. A version
+reaches the site that is not in control first and the other site last, and either can go back at
+once. A node never needs the database to run.
+
+## Out of scope
+
+- Who hands over, and the one command that does all steps (M14). The steps are here.
+- Failover of the database. See A3.
+- Editing through the operator API.
+
+## Assumptions
+
+- A1. A version is the text of a `road.conf` (spec 009, A3) as somebody wrote it, with a number,
+  a time, an author and a note. It is never changed or deleted. People can compare two versions
+  as text, and every release reads it with its own parser.
+- A2. ADR 0008 counts users and plan rules as configuration too. Users stay in a file on each
+  node, because how operators prove who they are is an open question. The plan rules are a part
+  of the release.
+- A3. ADR 0008 asks for one writable primary with one-way replication and automated failover. A
+  node is given several servers and reads from the first that answers, so a replica will do. The
+  tool that writes needs the primary. Replication and failover are those of Postgres and of
+  whatever supervises it, which no document chooses, so this milestone does not set them up.
+- A4. `assignment` in the database says for each site which version it is to run, and which one it
+  ran before. That is all that staging, activating and reverting change.
+- A5. The order of ADR 0011 is kept by the tool: `stage` gives a version to the site that is not
+  in control. `finish` gives it to the other site, once the first one has control and runs it.
+  `revert` gives each site back what it had, at any time and in any order. The tool asks the
+  nodes who has control. If they do not answer, it refuses to stage or finish, and there is no
+  way around that. `revert` never asks.
+- A6. A node reads its assignment every 2 s and checks a new version completely before it uses any
+  of it. It keeps the text on its own disk and starts from there, so the database can be away.
+- A7. A node goes back to its last known good version by itself, if it stopped twice while it was
+  trying a new one, or refused it. It does not try that version again until somebody assigns it
+  anew. A version is good once the node has run with it for 60 s *(config)*. Only the node's own
+  running counts: whether the traffic is better is for people to judge.
+- A8. A node refuses a version, for as long as that is so, in which a sign is missing that a plan in
+  force or an override uses. It alarms, and takes the version once the sign is free. Nothing
+  would command or release that sign otherwise.
+- A9. A node in control takes a new version at once, like any other node: confirmed plans keep
+  their values (INV-18), and open proposals are made anew. With A5 that only happens on
+  `revert`, or on `finish` after an unplanned takeover.
+- A10. ADR 0011 has a mismatch in shadow block a change of the configuration, but two nodes with
+  different roads must differ (006 A12). So the steps of a corridor are compared if the corridor
+  is the same in both versions, whatever their numbers. For one that has changed, the gate asks
+  instead that the node has run the algorithm on it beside the active node for as many steps, and
+  the status names it, so that whoever hands over knows what nobody compared.
+- A11. The field processors on the road model decide who may use a bus (spec 010, A4). A systemd
+  unit writes the users again and reloads the bus whenever the node has taken a version.
+- A12. The database client is `tokio-postgres`. It and the SQL are in a crate of their own,
+  `crates/db`, as etcd is. Changes of the schema are numbered files, applied by the tool and
+  never by a node. A node has a user that can only read.
+
+## Invariants touched
+
+| ID | How this spec touches it |
+|---|---|
+| INV-15 | Losing the database costs only the editing of the configuration |
+| INV-17 | A plan is computed from one version of the road, which it names |
+| INV-18 | A new version does not change a confirmed plan |
+| INV-30 | The comparison in shadow goes on across versions |
+
+## Acceptance criteria
+
+- [ ] AC1: a version that cannot be read, or describes a road that cannot be, is refused by the
+  tool and by a node, and the node goes on with what it has. Tests: tool and node.
+- [ ] AC2: with a real Postgres: versions get numbers in order, also when two people add one at the
+  same time; `stage`, `finish` and `revert` follow A5 and refuse everything else; the user of a
+  node cannot write.
+- [ ] AC3 (INV-15): nodes start, run and hand over without the database. What was assigned
+  meanwhile is taken when it is back.
+- [ ] AC4: a node that dies while it tries a version goes back to the last good one as A7 says,
+  and tells operators.
+- [ ] AC5 (INV-17, INV-18): in simulation: versions staged, activated and reverted between
+  incidents and outages; no plan changes, and every invariant holds. A sign in use is not lost
+  (A8).
+- [ ] AC6 (INV-30): the gate opens after a change on one corridor, and stays shut for a mismatch on
+  any corridor that is the same.
+- [ ] AC7: the status of a node names the version it runs, the one it should run, and why it does
+  not.
+- [ ] AC8: in the lab: a new gantry is staged, activated by a handover and finished; its field
+  processor connects without a restart of anything.
+
+## Plan
+
+1. `core`, `control`: compare by corridor, refuse a road that lacks a sign in use (AC5, AC6).
+2. `db`: connection, schema, versions and assignments (AC2).
+3. `node`: the versions on disk, trying and going back (AC1, AC3, AC4).
+4. `cli`: the program `caudalis` with `config add, list, show, stage, finish, revert, migrate`.
+5. API status, lab and units (AC7, AC8).
+
+## Handoff
+
+- **Done:** this spec.
+- **Next:** plan step 1.
+- **Failing:** nothing.
+- **Blocked:** nothing.
