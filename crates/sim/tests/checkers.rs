@@ -12,7 +12,7 @@ use caudalis_proto::field::{
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::{Deletion, Event as LogEvent, LogRecord, Override};
 use caudalis_proto::{DeviceId, EventId, Message, Timestamp};
-use caudalis_sim::{Event, History, check};
+use caudalis_sim::{Event, History, Release, check};
 
 fn speed(kmh: u32) -> OutputValue {
     Value::SpeedKmh(kmh).into()
@@ -873,4 +873,57 @@ fn catches_a_log_that_does_not_say_what_the_road_does() {
     assert_eq!(run(Some(held(60))), Vec::<&str>::new());
     assert_eq!(run(Some(held(80))), ["log-and-road"]);
     assert_eq!(run(None), ["log-and-road"]);
+}
+
+#[test]
+fn an_epoch_counts_as_seen_once_a_command_in_doubt_is_saved() {
+    let doubtful = Event::Decided {
+        field: "fp1".into(),
+        clock: Timestamp::from_millis(0),
+        command: command(2, 1, speed(60)),
+        result: AckResult::StorageFailed,
+        in_doubt: true,
+    };
+    let old = |result| decided(1, 1, 0, 80, result);
+    let stale = [doubtful.clone(), old(AckResult::StaleEpoch)];
+    assert_eq!(rules(stale), Vec::<&str>::new());
+    let applied = [doubtful, old(AckResult::Applied), showed(80)];
+    assert!(rules(applied).contains(&"INV-05"));
+}
+
+/// Spec 004, A16: the release before cannot report a refusal that comes later.
+#[test]
+fn a_late_refusal_at_the_previous_release_is_excused() {
+    let run = |release: Option<Release>| {
+        let runs = release.map(|release| Event::Runs {
+            machine: "fp1".into(),
+            release,
+        });
+        let mut history = History::default();
+        let mut record = |at, event| history.record(Timestamp::from_millis(at), event);
+        if let Some(runs) = runs {
+            record(0, runs);
+        }
+        record(0, configured());
+        record(0, showed(100));
+        record(0, ready("a1", true));
+        record(0, session(true));
+        record(0, granted("a1", 1));
+        record(0, authority("a1", 1, 60_000));
+        record(5, confirmed("p1"));
+        let command = plan_command(1, "p1", 60, 0);
+        let issued = Event::Issued {
+            node: "a1".into(),
+            command: command.clone(),
+        };
+        record(5, issued);
+        record(6, obeyed(command));
+        for n in 0..21 {
+            record(6 + n * 1_000, refused(60));
+        }
+        let found = check(&history);
+        found.into_iter().map(|v| v.rule).collect::<Vec<_>>()
+    };
+    assert_eq!(run(None), ["INV-14"]);
+    assert_eq!(run(Some(Release::Previous)), Vec::<&str>::new());
 }

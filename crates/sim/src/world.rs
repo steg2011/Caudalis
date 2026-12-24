@@ -22,8 +22,10 @@ use caudalis_proto::{
 use crate::etcd::EtcdCluster;
 use crate::sessions::{Session, SessionChange};
 use crate::signs::SignChange;
+use crate::versions::translate;
 use crate::{
-    Endpoint, Event, History, LinkProfile, Network, NodeClock, Rng, SimDisk, SimLogDisk, SimSigns,
+    Endpoint, Event, History, LinkProfile, Mix, Network, NodeClock, Release, Rng, SimDisk,
+    SimLogDisk, SimSigns,
 };
 
 /// The site nodes, and the site each is at.
@@ -53,6 +55,8 @@ pub struct WorldConfig {
     pub fields: BTreeMap<FieldProcessorId, BTreeMap<DeviceId, DeviceConfig>>,
     /// The road every node starts with.
     pub road: RoadModel,
+    /// The machines that run another release, if any do.
+    pub mix: Option<Mix>,
     /// How long a field processor alone keeps its algorithm slots.
     pub algorithm_timeout: Duration,
     /// How long a field processor alone keeps operator and plan claims.
@@ -125,6 +129,7 @@ impl WorldConfig {
             etcd_leader: "a1".into(),
             fields,
             road,
+            mix: None,
             algorithm_timeout: Duration::from_secs(20),
             claim_hold: Duration::from_secs(60),
             plan_timeout: Duration::from_secs(3),
@@ -142,6 +147,18 @@ enum Channel {
     ReportToGateway,
     ReportToCore,
     Peer,
+}
+
+impl Channel {
+    /// The message that travels on it.
+    fn message(self) -> &'static str {
+        match self {
+            Self::CoreToGateway | Self::GatewayToField => ".caudalis.field.v1.Command",
+            Self::FieldToGateway | Self::GatewayToCore => ".caudalis.field.v1.CommandAck",
+            Self::ReportToGateway | Self::ReportToCore => ".caudalis.field.v1.StateReport",
+            Self::Peer => ".caudalis.log.v1.PeerMessage",
+        }
+    }
 }
 
 /// What travels on the network. Our own messages are bytes, as on the real bus. The lease
@@ -210,6 +227,7 @@ pub struct World {
     history: History,
     /// What a node starts with.
     road: RoadModel,
+    mix: Option<Mix>,
     plan_timeout: Duration,
     etcd: EtcdCluster,
     last_grant: Option<Event>,
@@ -287,6 +305,7 @@ impl World {
                 entries: Vec::new(),
             },
             road: config.road,
+            mix: config.mix,
             plan_timeout: config.plan_timeout,
             etcd: EtcdCluster::new(
                 machines().map(|(name, _)| name.into()).collect(),
@@ -304,6 +323,13 @@ impl World {
             fields,
         };
         world.record(Event::Road(world.road.clone()));
+        let machines = NODES.map(|(node, _)| Endpoint::new(node)).into_iter();
+        for machine in machines.chain(world.field_names()) {
+            let release = world.release_of(&machine);
+            if release != Release::Current {
+                world.record(Event::Runs { machine, release });
+            }
+        }
         for (node, _) in NODES {
             world.start_node(&node.into());
         }
@@ -983,8 +1009,19 @@ impl World {
         self.next_task += 1;
     }
 
+    fn release_of(&self, machine: &Endpoint) -> Release {
+        self.mix
+            .map(|mix| mix.release_of(machine))
+            .unwrap_or_default()
+    }
+
     fn send(&mut self, from: &Endpoint, to: &Endpoint, channel: Channel, message: &impl Message) {
-        let bytes = Bytes::from(message.encode_to_vec());
+        let (sender, receiver) = (self.release_of(from), self.release_of(to));
+        let mut bytes = message.encode_to_vec();
+        if from != to && (sender, receiver) != (Release::Current, Release::Current) {
+            bytes = translate(channel.message(), &bytes, sender, receiver);
+        }
+        let bytes = Bytes::from(bytes);
         self.transmit(from, to, Duration::ZERO, &Payload::Bus(channel, bytes));
     }
 

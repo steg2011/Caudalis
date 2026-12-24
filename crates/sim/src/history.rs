@@ -10,7 +10,7 @@ use caudalis_proto::log::LogRecord;
 use caudalis_proto::log::event::Change;
 use caudalis_proto::{DeviceId, EventId, PlanId, SiteId, Timestamp};
 
-use crate::Endpoint;
+use crate::{Endpoint, Release};
 
 /// Something that happened in a run.
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +167,13 @@ pub enum Event {
         node: Endpoint,
         /// One per corridor.
         hashes: BTreeMap<String, u64>,
+    },
+    /// A machine runs another release than the rest.
+    Runs {
+        /// The machine.
+        machine: Endpoint,
+        /// The release.
+        release: Release,
     },
     /// The road that every node knows from now on.
     Road(RoadModel),
@@ -379,6 +386,7 @@ impl fmt::Display for Event {
             Self::Entities { node, live } => write!(f, "{node} sees {live:?}"),
             Self::Damaged { node, entity } => write!(f, "{node} loses {entity}"),
             Self::Projected { node, hashes } => write!(f, "{node} has hashes {hashes:x?}"),
+            Self::Runs { machine, release } => write!(f, "{machine} runs release {release:?}"),
             Self::Road(road) => write!(f, "road model {}", road.version),
             Self::Dark { device, dark: true } => write!(f, "{device} goes dark"),
             Self::Dark { device, .. } => write!(f, "{device} works again"),

@@ -148,6 +148,7 @@ dependencies = [
  "caudalis-lease",
  "caudalis-proto",
  "proptest",
+ "prost-types",
 ]
 
 [[package]]

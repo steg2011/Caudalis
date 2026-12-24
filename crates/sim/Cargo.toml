@@ -17,6 +17,7 @@ caudalis-fp-agent.workspace = true
 caudalis-gateway.workspace = true
 caudalis-lease.workspace = true
 caudalis-proto.workspace = true
+prost-types.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

@@ -9,7 +9,8 @@ use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::{EventId, PlanId};
 use caudalis_sim::{
-    Endpoint, Event, LinkProfile, World, WorldConfig, check, deadly_event, run_scenario,
+    Endpoint, Event, LinkProfile, Mix, SCENARIOS, World, WorldConfig, check, deadly_event,
+    new_fields, run_scenario, run_seed_with,
 };
 
 const NODES: [&str; 4] = ["a1", "a2", "b1", "b2"];
@@ -218,7 +219,7 @@ fn inv_25_an_event_that_kills_the_process() {
 /// AC8.
 #[test]
 fn inv_28_a_hundred_planned_handovers() {
-    let scenario = caudalis_sim::SCENARIOS
+    let scenario = SCENARIOS
         .iter()
         .find(|s| s.name == "planned-handover")
         .unwrap();
@@ -226,7 +227,7 @@ fn inv_28_a_hundred_planned_handovers() {
         for part in 0..4 {
             scope.spawn(move || {
                 for seed in (part..100).step_by(4) {
-                    let report = run_scenario(scenario, seed);
+                    let report = run_scenario(scenario, seed, None);
                     assert_eq!(report.violations, [], "seed {seed}");
                     assert!(report.interruption.unwrap() < seconds(1), "seed {seed}");
                 }
@@ -363,4 +364,25 @@ fn inv_22_the_log_follows_the_road_after_a_site_is_lost() {
     }
     world.run_for(seconds(25));
     finish(world);
+}
+
+/// AC11: the fast tier. `just sim` runs many more.
+#[test]
+fn inv_29_every_mix_of_releases_works_together() {
+    // Playing the previous release proves something only if this one has added fields.
+    assert!(!new_fields().is_empty());
+    std::thread::scope(|scope| {
+        for mix in Mix::ALL {
+            scope.spawn(move || {
+                for seed in 0..10 {
+                    let report = run_seed_with(seed, Some(mix));
+                    assert_eq!(report.violations, [], "{mix:?} seed {seed}");
+                }
+                for scenario in &SCENARIOS {
+                    let report = run_scenario(scenario, 3, Some(mix));
+                    assert_eq!(report.violations, [], "{mix:?} {}", scenario.name);
+                }
+            });
+        }
+    });
 }

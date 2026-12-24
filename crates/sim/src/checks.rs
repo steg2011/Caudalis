@@ -138,6 +138,9 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
             });
         };
         if *in_doubt {
+            // It was saved before it was refused, and its epoch with it.
+            let seen = highest_seen.entry(field).or_default();
+            *seen = id.epoch.max(*seen);
             last_used.insert(id.device.clone(), ((id.epoch, id.sequence), *result));
         }
         // These are refused before they count as seen.

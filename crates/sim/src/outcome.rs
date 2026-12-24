@@ -9,7 +9,7 @@ use caudalis_proto::{DeviceId, PlanId, Timestamp};
 
 use crate::displays::Sign;
 use crate::replication::Log;
-use crate::{Entry, Event, History, Violation};
+use crate::{Entry, Event, History, Release, Violation};
 
 /// How long the road must have been left alone before a run is judged. By then the core has
 /// had every report, and has stopped waiting for more.
@@ -34,6 +34,8 @@ pub fn outcome(
     let mut holder = None;
     let mut road = None;
     let mut last_change = history.start;
+    let mut previous = BTreeSet::new();
+    let mut unreported = BTreeSet::new();
     for Entry { at, event } in &history.entries {
         match event {
             Event::Decided { .. }
@@ -49,6 +51,14 @@ pub fn outcome(
         }
         match event {
             Event::Road(model) => road = Some(model),
+            // It cannot report a refusal that comes after its answer.
+            Event::Runs {
+                machine,
+                release: Release::Previous,
+            } => drop(previous.insert(machine.as_str())),
+            Event::Configured(config) if previous.contains(config.id.as_str()) => {
+                unreported.extend(config.devices.keys());
+            }
             Event::Granted { node, .. } => {
                 holder = Some(node);
                 plans.clear();
@@ -91,7 +101,7 @@ pub fn outcome(
     for (plan, state) in &logged {
         plans.entry(plan).or_insert_with(|| state.clone());
     }
-    silence(&plans, &told, signs, end, found);
+    silence(&plans, &told, &unreported, signs, end, found);
     if let Some(log) = from_log {
         agrees_with_road(log, &logged, signs, end, found);
     }
@@ -198,6 +208,7 @@ fn agrees_with_road(
 fn silence(
     plans: &BTreeMap<&PlanId, (bool, BTreeSet<DeviceId>)>,
     told: &BTreeSet<(&PlanId, &DeviceId)>,
+    unreported: &BTreeSet<&DeviceId>,
     signs: &BTreeMap<&DeviceId, Sign>,
     end: Timestamp,
     found: &mut Vec<Violation>,
@@ -207,6 +218,7 @@ fn silence(
             let holds = sign.plans.contains(plan.as_str());
             let wrong = if *in_force {
                 let refused = sign.by_plan_or_default && !sign.as_wanted;
+                let refused = refused && !unreported.contains(device);
                 devices.contains(*device) && (!holds || refused || sign.dark)
             } else {
                 holds

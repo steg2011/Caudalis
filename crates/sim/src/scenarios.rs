@@ -7,7 +7,7 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::{DeviceId, Timestamp};
 
 use crate::{
-    Endpoint, Event, History, LinkProfile, NodeClock, Report, Rng, Violation, WITNESS, World,
+    Endpoint, Event, History, LinkProfile, Mix, NodeClock, Report, Rng, Violation, WITNESS, World,
     WorldConfig, check,
 };
 
@@ -133,13 +133,16 @@ pub const SCENARIOS: [Scenario; 11] = [
 ///
 /// An operator tries to command one sign every 50 ms throughout. Interruption is the longest
 /// time between two of those commands taking effect on the road.
-pub fn run_scenario(scenario: &Scenario, seed: u64) -> Report {
+///
+/// With a `mix`, some machines are on another release.
+pub fn run_scenario(scenario: &Scenario, seed: u64, mix: Option<Mix>) -> Report {
     let mut rng = Rng::new(seed);
     let field_links = LinkProfile {
         max_ms: 40,
         ..LinkProfile::steady(5)
     };
     let mut config = WorldConfig::small(field_links);
+    config.mix = mix;
     let members = ["a1", "a2", "b1", "b2", WITNESS];
     config.etcd_leader = members[(seed % 5) as usize].into();
     let mut world = World::new(config, rng.bits());

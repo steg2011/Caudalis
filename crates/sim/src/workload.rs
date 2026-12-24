@@ -9,8 +9,8 @@ use caudalis_proto::log::{Deletion, Event};
 use caudalis_proto::{IncidentId, Message};
 
 use crate::{
-    DEADLY, Endpoint, History, LinkProfile, NodeClock, Rng, Violation, WITNESS, World, WorldConfig,
-    check,
+    DEADLY, Endpoint, History, LinkProfile, Mix, NodeClock, Rng, Violation, WITNESS, World,
+    WorldConfig, check,
 };
 
 /// The outcome of one random run.
@@ -32,6 +32,11 @@ pub struct Report {
 /// ask for, and what breaks when. Several things may be broken at once. Everything is
 /// repaired well before the end, by which time some node must be in control again.
 pub fn run_seed(seed: u64) -> Report {
+    run_seed_with(seed, None)
+}
+
+/// The same, with some machines on another release.
+pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
     let mut rng = Rng::new(seed);
     let links = LinkProfile {
         min_ms: 1,
@@ -42,6 +47,7 @@ pub fn run_seed(seed: u64) -> Report {
         stall_ms: rng.between(0, 20_000),
     };
     let mut config = WorldConfig::small(links);
+    config.mix = mix;
     // The lease store's own traffic suffers too.
     config.wan = LinkProfile {
         min_ms: 5,
