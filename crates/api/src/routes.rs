@@ -624,8 +624,12 @@ async fn command_state<S: Site>(
     Ok(Json(state))
 }
 
-/// How long to wait for the answers of the canary, and how often to look.
-const PROBED: Duration = Duration::from_millis(500);
+/// How long to wait for the canary to answer through the second site too.
+const BOTH: Duration = Duration::from_millis(500);
+/// How long to wait for any answer. Whoever asked gives up after 900 ms (spec 013, A4), and has to
+/// hear of this before.
+const PROBED: Duration = Duration::from_millis(800);
+/// How often to look.
 const LOOK: Duration = Duration::from_millis(20);
 
 /// Sends a probe and waits for what becomes of it (spec 013).
@@ -636,7 +640,7 @@ async fn probe<S: Site>(
     let since = tokio::time::Instant::now();
     let sent = shared.app.site.act(move |core, now| {
         // Whoever asked has given up by now, and has asked again.
-        if since.elapsed() >= PROBED {
+        if since.elapsed() >= BOTH {
             return (Err(Failure::late()), Vec::new());
         }
         match core.probe(now) {
@@ -656,19 +660,18 @@ async fn probe<S: Site>(
         let asked = id.clone();
         let known = shared.app.site.act(move |core, _| {
             let known = core.probed(&asked);
-            (known.map(|(probe, all)| (probe.clone(), all)), Vec::new())
+            let known = known.map(|(probe, all)| (probe.clone(), all));
+            // The tenure has ended in the meantime, so nobody hears of the answer.
+            (known.ok_or_else(|| Failure::not_in_control(core)), vec![])
         });
-        let known = known.await.map_err(|_| Failure::timeout())?;
-        // The tenure may have ended in the meantime, and then nobody hears of the answer.
-        let done = known.as_ref().is_none_or(|(_, all)| *all);
-        if done || since.elapsed() >= PROBED {
-            let probe = known.map(|(probe, _)| probe);
-            let ways = probe.iter().flat_map(|probe| &probe.ways);
+        let (probe, all) = known.await.map_err(|_| Failure::timeout())??;
+        let patience = if probe.applied { BOTH } else { PROBED };
+        if all || since.elapsed() >= patience {
             return Ok(Json(api::Probed {
                 epoch: id.epoch,
                 sequence: id.sequence,
-                applied: probe.as_ref().is_some_and(|probe| probe.applied),
-                sites: ways.map(|site| site.as_str().to_owned()).collect(),
+                applied: probe.applied,
+                sites: probe.ways.iter().map(SiteId::to_string).collect(),
             }));
         }
     }

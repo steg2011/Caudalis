@@ -264,6 +264,33 @@ mod tests {
         desk.sent().values().next().unwrap()
     }
 
+    /// Two probes ask at once, and on the slower way the second overtakes the first.
+    #[test]
+    fn a_probe_that_was_overtaken_still_shows_that_its_way_works() {
+        let mut desk = CommandDesk::new(7, DEFAULT_VALIDITY);
+        let order = || Order::algorithm(Some(Value::Text("CANARY".into()).into()));
+        let [first, second] = [(); 2].map(|()| desk.probe(NOW, &"canary".into(), order()));
+        let mut answer = |command: &Command, result, site: &str| {
+            let mut ack = command.ack(result, "");
+            ack.via_site = site.into();
+            assert_eq!(desk.on_ack(&ack), None);
+        };
+        answer(&first, AckResult::Applied, "a");
+        answer(&second, AckResult::Applied, "b");
+        answer(&first, AckResult::StaleSequence, "b");
+        // Being overtaken proves the way, but not that it was carried out.
+        answer(&second, AckResult::StaleSequence, "a");
+        let third = desk.probe(NOW, &"canary".into(), order());
+        let ack = third.ack(AckResult::StaleSequence, "");
+        assert_eq!(desk.on_ack(&ack), None);
+        let both: BTreeSet<SiteId> = ["a".into(), "b".into()].into();
+        let found: Vec<_> = desk.probes().iter().map(|p| (p.applied, &p.ways)).collect();
+        assert_eq!(
+            found,
+            [(true, &both), (true, &both), (false, &BTreeSet::new())]
+        );
+    }
+
     #[test]
     fn inv_03_stamps_every_required_field() {
         let mut desk = CommandDesk::new(7, DEFAULT_VALIDITY);

@@ -521,10 +521,16 @@ impl World {
         issued
     }
 
-    /// A probe asks every node, as `caudalis-probe` does. Returns the node that took it.
-    pub fn probe(&mut self) -> Option<(Endpoint, CommandId)> {
+    /// The probe of a site asks every node that its site can reach, as `caudalis-probe` does.
+    /// Returns the node that took it.
+    pub fn probe(&mut self, site: &str) -> Option<(Endpoint, CommandId)> {
+        let beside = NODES.iter().filter(|(_, at)| *at == site);
+        let beside: Vec<_> = beside.map(|(node, _)| Endpoint::new(*node)).collect();
         NODES.iter().find_map(|(node, _)| {
             let node = Endpoint::new(*node);
+            if !beside.iter().any(|from| self.net.connected(from, &node)) {
+                return None;
+            }
             self.issue(&node, |core, now| core.probe(now))
                 .then_some(())?;
             let desk = self.core(&node)?.commander().desk()?;

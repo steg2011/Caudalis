@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use caudalis_host::{Clock, END_OF_TIME, Health, write_atomically};
+use caudalis_proto::Timestamp;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -15,6 +16,8 @@ use crate::{End, Report, Settings, ask};
 const EVERY: Duration = Duration::from_secs(1);
 /// How many probes to wait until the report is saved again.
 const SAVE_AFTER: u32 = 10;
+/// If what was saved is older than this, the probe that saved it runs no more.
+const STALE: Duration = Duration::from_secs(30);
 
 /// Reads the report of an earlier run. A new one if there was none.
 fn load(file: &Path) -> Result<Report, String> {
@@ -27,22 +30,33 @@ fn load(file: &Path) -> Result<Report, String> {
 }
 
 /// The report of the probe that has these settings, as it was last saved. The token is not
-/// needed for that.
-pub fn report_of(settings: &str) -> Result<String, String> {
+/// needed for that. `now` is the time of day.
+pub fn report_of(settings: &str, now: Timestamp) -> Result<String, String> {
     let (settings, _) = parse(settings).map_err(|error| error.to_string())?;
     let settings = settings("");
-    Ok(load(&settings.state)?.text(&settings.site))
+    let mut report = load(&settings.state)?;
+    let last = report.interruptions().back();
+    let seen = last.map(|last| last.from + last.lasted);
+    if seen.is_some_and(|seen| now > seen + STALE) {
+        report.lose_sight();
+    }
+    Ok(report.text(&settings.site, now))
 }
 
 /// Probes until somebody tells it to stop.
 pub async fn run(settings: Settings, clock: Arc<dyn Clock>) -> Result<(), String> {
-    let report = load(&settings.state)?;
+    let mut report = load(&settings.state)?;
+    report.lose_sight();
     // A mistake in the name is told now, and not only in the log.
     save(&settings.state, &report).map_err(|e| format!("{}: {e}", settings.state.display()))?;
     let report = Arc::new(Mutex::new(report));
     let (shown, site) = (report.clone(), settings.site.clone());
+    let time = clock.clone();
     let health = Health::new(clock.clone());
-    let health = health.with_page("/availability", move || lock(&shown).text(&site));
+    let health = health.with_page("/availability", move || {
+        let now = time.now().wall;
+        lock(&shown).text(&site, now)
+    });
     let failed = |what: &'static str| move |error: io::Error| format!("{what}: {error}");
     health.serve(settings.health).map_err(failed("health"))?;
     let mut terminate = signal(SignalKind::terminate()).map_err(failed("signals"))?;
@@ -63,7 +77,14 @@ pub async fn run(settings: Settings, clock: Arc<dyn Clock>) -> Result<(), String
             return Err("the clock has failed".to_owned());
         }
         let outcome = ask(&settings.nodes).await;
-        if let Some(interruption) = lock(&report).record(sent, &outcome) {
+        if outcome.is_none() {
+            warn!("this machine stood still, so a probe says nothing");
+        }
+        let news = outcome.and_then(|outcome| {
+            let news = lock(&report).record(sent, &outcome)?;
+            Some((news, outcome))
+        });
+        if let Some((interruption, outcome)) = news {
             let (reason, seconds) = (interruption.trouble, interruption.lasted.as_secs_f64());
             if interruption.end == End::Over {
                 info!(seconds, %reason, "the interruption is over");
@@ -86,6 +107,7 @@ pub async fn run(settings: Settings, clock: Arc<dyn Clock>) -> Result<(), String
         let _ = saving.await;
     }
     info!("told to stop");
+    lock(&report).lose_sight();
     let last = save(&settings.state, &lock(&report));
     last.map_err(failed("the report was not saved"))
 }

@@ -144,12 +144,15 @@ A probe at each site commands a sign once a second, as an operator would, and ke
 
 1. Give one message sign in `road.conf` the line `canary`, on a field processor of its own with the
    sample driver. A node of a release before this line refuses such a file, so upgrade every node
-   first.
+   first. Never put this sign on a road later, nor give its name to another one: it would go on
+   showing "CANARY".
 2. Give the probe a token with the role `probe` in `operators.conf`, and fill in `probe.conf`.
 3. `sudo caudalis-probe report /etc/caudalis/probe.conf`, or `/availability` at port 8083, has every
    day and every interruption, with its reason and its length to the second.
 
-A day with 100 % at both sites means that no second was missed. "through a" and "through b" tell
+A day with 100 % means that no probe failed. A whole day has 86,400 of them, and the rest was not
+measured. If the link between the sites is cut, control stays where it is, and the probe at the
+other site fails for as long as that lasts: nobody there can work. "through a" and "through b" tell
 whether both ways to the road work: one is enough for an operator, but then nothing may fail.
 Planned work counts too. If the canary itself fails, that counts as an interruption, and its reason
 is "the canary did not carry it out".

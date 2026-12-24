@@ -30,8 +30,9 @@ fn main() -> ExitCode {
 /// What the program has saved so far, which may be a few seconds old. It need not run.
 fn report(file: Option<String>) -> Result<(), Failure> {
     let file = file.ok_or("usage: report FILE, with the configuration file")?;
+    let now = SystemClock::new()?.now().wall;
     let text = std::fs::read_to_string(&file).map_err(|error| format!("{file}: {error}"))?;
-    Ok(write!(std::io::stdout(), "{}", report_of(&text)?)?)
+    Ok(write!(std::io::stdout(), "{}", report_of(&text, now)?)?)
 }
 
 fn work(settings: &str) -> Result<(), Failure> {

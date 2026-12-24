@@ -30,7 +30,8 @@ published. The same measurement tells how long every outage, handover and upgrad
   operator's command would add an event to the event log every second, for ever. Operators, plans
   and algorithms cannot set the canary.
 - A4. A probe has succeeded if the canary applied the command and the answer was back 900 ms after
-  the question. The answer names the sites through whose gateways the canary answered, so the
+  the question. The node waits 500 ms for the second way and 800 ms for the first. The answer
+  names the sites through whose gateways the canary answered, so the
   report also has each way by itself. One way is enough for success (INV-08).
 - A5. An interruption lasts from the first probe that failed to the first that succeeded again. It
   has the reason of its first failure: no node answered, no node was in control, the canary did
@@ -46,7 +47,11 @@ published. The same measurement tells how long every outage, handover and upgrad
 - A8. A new role `probe` may see everything and use the probe, and do nothing else. A token that
   is on one more machine should not open more than that.
 - A9. The two sites have a report each. Nobody adds them up, because an operator at a site has only
-  that one.
+  that one. If only the link between the sites is cut, control stays where it is (INV-27), and the
+  probe of the other site fails for as long as that lasts, as an operator there would. Its reason
+  is that no node that answered was in control.
+- A10. A probe that comes back more than 200 ms after its time has not measured the nodes, but its
+  own machine, which stood still. It counts neither way.
 
 ## Invariants touched
 
@@ -56,7 +61,7 @@ published. The same measurement tells how long every outage, handover and upgrad
 | INV-08 | Both ways to the field processor are measured, not only that one of them works. |
 | INV-26 | Measured in operation: every interruption with its length. |
 | INV-28 | The same for a planned handover. |
-| INV-29 | One new field in the acknowledgement. An older node leaves it out. |
+| INV-29 | New fields: `via_site` in the acknowledgement and `sent_at_ms` in the telemetry. A release without them leaves them out. |
 
 ## Acceptance criteria
 
@@ -68,8 +73,9 @@ published. The same measurement tells how long every outage, handover and upgrad
   display that history would record. Nobody can set the canary in another way.
   Test: `sim inv_02_08_a_probe_goes_through_both_sites_and_changes_nothing`, `api
   a_probe_says_which_ways_work`.
-- [x] AC3 (INV-26): In simulation, with the loss of a node, a site or a link, the probes of both
-  sites miss no more than 5 s, and miss nothing while nothing is wrong.
+- [x] AC3 (INV-26): In simulation, with the loss of a node, a site or the network of the site in
+  control, the probe of a site that still reaches the rest misses no more than 5 s. It misses
+  nothing while nothing is wrong. The probe of a site that is cut off from control fails (A9).
   Test: `sim inv_26_probes_miss_no_more_than_five_seconds`.
 - [x] AC4: Days, percentages and interruptions are right, over midnight, a restart of the probe and
   a clock that is set.
@@ -89,7 +95,7 @@ published. The same measurement tells how long every outage, handover and upgrad
 
 ## Handoff
 
-- **Done:** all of the plan.
+- **Done:** all of the plan, and what a review by a fresh agent found.
 - **Next:** milestone M14, spec 014.
 - **Failing:** nothing.
 - **Blocked:** nothing.
