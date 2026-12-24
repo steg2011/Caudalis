@@ -1,0 +1,9 @@
+# Each test of the slow tier runs a whole installation and measures time.
+[test-groups]
+installations = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = 'package(caudalis-integration) & kind(test)'
+test-group = 'installations'
+slow-timeout = { period = "60s", terminate-after = 3 }
+success-output = "final"

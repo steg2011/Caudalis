@@ -1,0 +1,8 @@
+# The field processor target. clang compiles the few C and assembly files, and the linker
+# comes with the toolchain, so no cross toolchain is needed.
+[env]
+CC_aarch64_unknown_linux_musl = "clang"
+AR_aarch64_unknown_linux_musl = "llvm-ar"
+
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"

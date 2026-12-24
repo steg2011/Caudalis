@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package caudalis.lease.v1;
+
+// The value of the key in the lease store that says who holds a lease. The key is attached
+// to the holder's etcd lease, whose ID names the tenure.
+message Holder {
+  uint64 epoch = 1;
+  string node_id = 2;
+  string site_id = 3;
+}

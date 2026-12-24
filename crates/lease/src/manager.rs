@@ -138,6 +138,11 @@ impl LeaseManager {
         }
     }
 
+    /// The site this node is at.
+    pub fn site(&self) -> &SiteId {
+        &self.config.site
+    }
+
     /// When this node's authority ends unless it is renewed.
     pub fn fence_at(&self) -> Option<Uptime> {
         match self.role {
@@ -253,7 +258,7 @@ impl LeaseManager {
                 self.reserved_for = None;
                 if acquires {
                     // etcd may have started a lease under this ID before it found the key
-                    // taken. That lease is already running out, so it must not be used.
+                    // taken. That lease is running out already, so it must not be used.
                     self.new_lease_id();
                 }
                 self.stand_by(None, now + self.config.read_every)

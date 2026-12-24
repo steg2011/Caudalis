@@ -10,12 +10,14 @@
 
 mod check;
 mod event;
+mod hash;
 mod ids;
 mod time;
 
 pub use bytes::Bytes;
 pub use check::{CommandHeader, Instruction, MissingField};
 pub use event::{BadEvent, EventId};
+pub use hash::{FNV_OFFSET, checksum, fnv};
 pub use ids::{CorridorId, DeviceId, FieldProcessorId, IncidentId, NodeId, PlanId, SiteId};
 pub use prost::{DecodeError, Message};
 pub use time::{Now, Timestamp, Uptime};
@@ -30,6 +32,12 @@ pub mod field {
 #[allow(missing_docs, clippy::all)]
 pub mod log {
     include!(concat!(env!("OUT_DIR"), "/caudalis.log.v1.rs"));
+}
+
+/// What is kept in the lease store, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod lease {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.lease.v1.rs"));
 }
 
 /// Encoded descriptors of the present schema.

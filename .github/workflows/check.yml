@@ -27,3 +27,28 @@ jobs:
       - run: scripts/setup.sh
       - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: just check
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/just
+            ~/.cargo/bin/cargo-nextest
+            ~/.cargo/registry
+            target
+          key: integration-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'scripts/setup.sh', 'Cargo.lock') }}
+          restore-keys: integration-${{ runner.os }}-
+      - run: scripts/setup.sh
+      - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: |
+          docker pull --quiet gcr.io/etcd-development/etcd:v3.6.7
+          docker pull --quiet nats:2.12-alpine
+      - run: just integration
+      - name: Nothing is left behind
+        run: test -z "$(docker ps --all --quiet --filter label=caudalis-lab)"

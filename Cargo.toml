@@ -12,17 +12,25 @@ publish = false
 [workspace.dependencies]
 caudalis-control = { path = "crates/control" }
 caudalis-core = { path = "crates/core" }
+caudalis-etcd = { path = "crates/etcd" }
 caudalis-fp-agent = { path = "crates/fp-agent" }
 caudalis-gateway = { path = "crates/gateway" }
+caudalis-host = { path = "crates/host" }
 caudalis-lease = { path = "crates/lease" }
+caudalis-node = { path = "crates/node" }
+caudalis-sim = { path = "crates/sim" }
 caudalis-proto = { path = "crates/proto" }
 
+async-nats = { version = "0.53", default-features = false, features = ["ring"] }
 bytes = "1"
+etcd-client = "0.21"
+futures-util = { version = "0.3", default-features = false }
 proptest = "1"
 prost = "0.14"
 prost-build = "0.14"
 prost-types = "0.14"
 thiserror = "2"
+tokio = "1"
 tracing = "0.1"
 
 [workspace.lints.rust]

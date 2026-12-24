@@ -1,0 +1,23 @@
+[package]
+name = "caudalis-node"
+description = "Runs one site node: core, gateway, lease store, bus and disk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+caudalis-control.workspace = true
+caudalis-core.workspace = true
+caudalis-etcd.workspace = true
+caudalis-gateway.workspace = true
+caudalis-host.workspace = true
+caudalis-lease.workspace = true
+caudalis-proto.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true

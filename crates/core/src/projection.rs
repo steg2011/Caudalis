@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::{Event, Incident, LogRecord, Override, Plan};
-use caudalis_proto::{BadEvent, DeviceId, EventId, IncidentId, PlanId};
+use caudalis_proto::{BadEvent, DeviceId, EventId, FNV_OFFSET, IncidentId, PlanId, fnv};
 
 /// One thing that operators deal with, as its deciding event left it.
 #[derive(Clone, Debug, PartialEq)]
@@ -172,27 +172,5 @@ impl Projection {
     /// Loses an entity, as a damaged database might. For tests of the repair.
     pub fn damage(&mut self, entity: &str) -> bool {
         self.entities.remove(entity).is_some()
-    }
-}
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-
-/// FNV-1a. It must give the same result in every release, which the standard library's
-/// hashers do not promise.
-fn fnv(hash: u64, bytes: &[u8]) -> u64 {
-    let step = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
-    bytes.iter().fold(hash, step)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_hash_is_fnv_1a() {
-        // From the authors' published test vectors.
-        assert_eq!(fnv(FNV_OFFSET, b""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(fnv(FNV_OFFSET, b"a"), 0xaf63_dc4c_8601_ec8c);
-        assert_eq!(fnv(FNV_OFFSET, b"foobar"), 0x8594_4171_f739_67e8);
     }
 }

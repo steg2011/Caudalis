@@ -41,8 +41,8 @@ impl LogStore for Disk {
         Ok(self.stored.borrow().clone())
     }
 
-    fn append(&self, record: &LogRecord) -> Result<(), LogStoreError> {
-        self.write(|stored| stored.records.push(record.clone()))
+    fn append(&self, records: &[LogRecord]) -> Result<(), LogStoreError> {
+        self.write(|stored| stored.records.extend_from_slice(records))
     }
 
     fn trying(&self, event: EventId, attempt: u32) -> Result<(), LogStoreError> {
@@ -187,6 +187,10 @@ impl Bench {
             let id = request.id;
             self.core
                 .on_store_reply(now.uptime, &StoreReply { id, outcome });
+        }
+        // It hears itself.
+        for (_, message) in self.core.take_messages() {
+            self.core.on_peer(now.uptime, &message);
         }
     }
 

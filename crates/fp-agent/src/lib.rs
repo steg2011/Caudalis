@@ -9,8 +9,11 @@
 
 mod acceptance;
 mod agent;
+pub mod host;
 mod ports;
+mod session;
 mod slots;
+mod state_file;
 
 pub use acceptance::{Applied, Refusal, accept};
 pub use agent::{
@@ -18,4 +21,6 @@ pub use agent::{
     PROVISIONAL_ALGORITHM_TIMEOUT, PROVISIONAL_CLAIM_HOLD, StartError,
 };
 pub use ports::{ControllerRejection, SignDriver, StateStore, StoreError};
+pub use session::{SessionStep, SiteSession};
 pub use slots::{Claim, Slots};
+pub use state_file::StateFile;

@@ -1,0 +1,621 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use caudalis_core::{ReplicaConfig, SiteConfig};
+use caudalis_fp_agent::host::{FieldConfig, FieldEvent, FieldHandle};
+use caudalis_fp_agent::{AgentConfig, ControllerRejection, SignDriver};
+use caudalis_lease::Scope;
+use caudalis_node::{NodeAddress, NodeConfig, NodeEvent, NodeHandle};
+use caudalis_proto::field::OutputValue;
+use caudalis_proto::{DeviceId, FieldProcessorId};
+use caudalis_sim::{LinkProfile, WorldConfig};
+use etcd_client::Client;
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::{broadcast, oneshot};
+
+use crate::{Docker, Event, Links, Record};
+
+pub const NODES: [&str; 4] = ["a1", "a2", "b1", "b2"];
+pub const WITNESS: &str = "w";
+/// The machines with an etcd member.
+pub const ETCD: [&str; 5] = ["a1", "a2", "b1", "b2", WITNESS];
+
+const ETCD_IMAGE: &str = "gcr.io/etcd-development/etcd:v3.6.7";
+const NATS_IMAGE: &str = "nats:2.12-alpine";
+
+/// The two nodes of a site.
+pub fn site_of(node: &str) -> [&'static str; 2] {
+    if node.starts_with('a') {
+        ["a1", "a2"]
+    } else {
+        ["b1", "b2"]
+    }
+}
+
+/// A new directory for the disks of one installation.
+pub fn free_dir() -> PathBuf {
+    let name = format!("caudalis-lab-{:x}", caudalis_host::random());
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}
+
+/// Signs that show whatever they are asked to.
+#[derive(Clone)]
+struct Signs(Record);
+
+impl SignDriver for Signs {
+    fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection> {
+        self.0.add(Event::Showed {
+            device: device.clone(),
+            value: value.clone(),
+        });
+        Ok(())
+    }
+
+    fn healthy(&self, _: &DeviceId) -> bool {
+        true
+    }
+}
+
+/// A program on a thread of its own, with its own runtime, so that it can be stopped at any
+/// point as if killed.
+struct Process {
+    kill: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Process {
+    fn spawn(name: &str, main: impl Future<Output = ()> + Send + 'static) -> Self {
+        let (kill, killed) = oneshot::channel();
+        let run = move || {
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async {
+                tokio::select! {
+                    () = main => {}
+                    _ = killed => {}
+                }
+            });
+            runtime.shutdown_background();
+        };
+        let thread = std::thread::Builder::new().name(name.to_owned());
+        Self {
+            kill: Some(kill),
+            thread: Some(thread.spawn(run).unwrap()),
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Some(kill) = self.kill.take() {
+            let _ = kill.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let ended = thread.join();
+            if !std::thread::panicking() {
+                ended.expect("the program ran to its end");
+            }
+        }
+    }
+}
+
+/// A running node.
+pub struct NodeProcess {
+    pub handle: NodeHandle,
+    _process: Process,
+}
+
+struct FieldProcess {
+    handle: Arc<FieldHandle<Signs>>,
+    _process: Process,
+}
+
+/// The whole installation.
+pub struct Lab {
+    pub docker: Docker,
+    pub links: Links,
+    pub record: Record,
+    /// Of this harness: the proxies and the operators.
+    pub runtime: Runtime,
+    dir: PathBuf,
+    world: WorldConfig,
+    /// Where each machine finds each etcd member and each bus server.
+    etcd: BTreeMap<(String, &'static str), String>,
+    bus: BTreeMap<(String, &'static str), String>,
+    nodes: Arc<Mutex<BTreeMap<&'static str, NodeProcess>>>,
+    fields: Mutex<BTreeMap<FieldProcessorId, FieldProcess>>,
+    /// Machines without power.
+    off: Mutex<BTreeSet<&'static str>>,
+    /// Containers of bus servers that were stopped.
+    busless: Mutex<Vec<String>>,
+}
+
+impl Lab {
+    /// Starts etcd and the bus, and prepares the rest.
+    pub fn new() -> Self {
+        let mut runtime = Builder::new_multi_thread();
+        let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
+        let mut lab = Self {
+            docker: Docker::new(),
+            links: Links::default(),
+            record: Record::default(),
+            runtime,
+            dir: free_dir(),
+            world: WorldConfig::small(LinkProfile::steady(0)),
+            etcd: BTreeMap::new(),
+            bus: BTreeMap::new(),
+            nodes: Arc::default(),
+            fields: Mutex::default(),
+            off: Mutex::default(),
+            busless: Mutex::default(),
+        };
+        // Short enough for a test. Longer than any interruption.
+        lab.world.algorithm_timeout = Duration::from_secs(6);
+        lab.world.claim_hold = Duration::from_secs(8);
+        lab.start_etcd();
+        std::thread::scope(|scope| {
+            for node in NODES {
+                let lab = &lab;
+                scope.spawn(move || {
+                    let args = ["--addr", "0.0.0.0"];
+                    lab.docker.run(&format!("nats-{node}"), NATS_IMAGE, &args);
+                    lab.find(&format!("nats-{node}"));
+                });
+            }
+        });
+        let fields = lab.world.fields.keys().map(|field| field.as_str());
+        let machines: Vec<_> = NODES.into_iter().chain(fields).map(str::to_owned).collect();
+        for from in machines {
+            for to in ETCD {
+                let container = format!("etcd-{to}");
+                let etcd = lab.links.proxy(&from, to, &container, 2_379);
+                let url = format!("http://{}", lab.runtime.block_on(etcd));
+                lab.etcd.insert((from.clone(), to), url);
+            }
+            for to in NODES {
+                let container = format!("nats-{to}");
+                let bus = lab.links.proxy(&from, to, &container, 4_222);
+                let bus = lab.runtime.block_on(bus).to_string();
+                lab.bus.insert((from.clone(), to), bus);
+            }
+        }
+        lab
+    }
+
+    fn start_etcd(&self) {
+        let peers = ETCD.map(|member| {
+            let container = format!("etcd-{member}");
+            let gateway = &self.docker.gateway;
+            let proxy = self
+                .links
+                .proxy_for_containers(gateway, member, &container, 2_380);
+            (member, format!("http://{}", self.runtime.block_on(proxy)))
+        });
+        let cluster = peers
+            .each_ref()
+            .map(|(member, url)| format!("{member}={url}"));
+        let cluster = cluster.join(",");
+        std::thread::scope(|scope| {
+            for (member, url) in &peers {
+                let cluster = &cluster;
+                scope.spawn(move || {
+                    let args = [
+                        "etcd",
+                        "--name",
+                        member,
+                        "--data-dir=/etcd-data",
+                        "--listen-client-urls=http://0.0.0.0:2379",
+                        "--advertise-client-urls=http://127.0.0.1:2379",
+                        "--listen-peer-urls=http://0.0.0.0:2380",
+                        "--initial-advertise-peer-urls",
+                        url,
+                        "--initial-cluster",
+                        cluster,
+                        "--heartbeat-interval=100",
+                        "--election-timeout=500",
+                    ];
+                    let container = format!("etcd-{member}");
+                    self.docker.run(&container, ETCD_IMAGE, &args);
+                    self.find(&container);
+                });
+            }
+        });
+    }
+
+    /// Notes where a container is now.
+    fn find(&self, container: &str) {
+        let address = self.docker.address(container);
+        self.links.set_address(container, address);
+    }
+
+    /// The members as one machine sees them: its own, its neighbour's, the witness, then
+    /// the other site's.
+    pub fn etcd_seen_from(&self, node: &str) -> Vec<String> {
+        let mut members = vec![node];
+        members.extend(site_of(node).into_iter().filter(|n| *n != node));
+        members.push(WITNESS);
+        members.extend(NODES.into_iter().filter(|n| !site_of(node).contains(n)));
+        let url = |to: &str| {
+            let mut all = self.etcd.iter();
+            let found = all.find(|((from, member), _)| from == node && *member == to);
+            found.unwrap().1.clone()
+        };
+        members.into_iter().map(url).collect()
+    }
+
+    /// Makes the member on this machine the leader of etcd. Waits until there is a quorum.
+    pub fn lead_etcd_from(&self, machine: &str) {
+        self.runtime.block_on(async {
+            let connect = |member: &str| {
+                let url = format!(
+                    "http://{}:2379",
+                    self.docker.address(&format!("etcd-{member}"))
+                );
+                async move { Client::connect([url], None).await.unwrap() }
+            };
+            let mut wanted = connect(machine).await;
+            for _ in 0..100 {
+                if let Ok(status) = wanted.status().await
+                    && status.leader() != 0
+                {
+                    let id = status.header().unwrap().member_id();
+                    if status.leader() == id {
+                        return;
+                    }
+                    // Only the leader can hand over.
+                    for member in ETCD {
+                        let mut member = connect(member).await;
+                        if member.move_leader(id).await.is_ok() {
+                            break;
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("etcd has no leader: {}", self.docker.logs("etcd-a1"));
+        });
+    }
+
+    fn node_config(&self, node: &'static str) -> NodeConfig {
+        let nodes = NODES.map(|id| {
+            let bus = self.bus[&(node.to_owned(), id)].clone();
+            let site = id[..1].into();
+            (id.into(), NodeAddress { site, bus })
+        });
+        let routes = self.world.fields.iter().flat_map(|(field, devices)| {
+            let devices = devices.keys().cloned();
+            devices.map(|device| (device, field.clone()))
+        });
+        NodeConfig {
+            id: node.into(),
+            nodes: nodes.into(),
+            etcd: self.etcd_seen_from(node),
+            scope: Scope("network".into()),
+            road: self.world.road.clone(),
+            routes: routes.collect(),
+            log: self.dir.join(format!("{node}.log")),
+            site: SiteConfig {
+                plan_timeout: self.world.plan_timeout,
+                ..SiteConfig::default()
+            },
+        }
+    }
+
+    /// Starts a node's own program. Its etcd member and bus server run already.
+    pub fn start_node(&self, node: &'static str) {
+        let (config, record) = (self.node_config(node), self.record.clone());
+        let (ready, handle) = std::sync::mpsc::channel();
+        let main = async move {
+            let started = caudalis_node::start(config, record.clock.clone()).await;
+            let (handle, runner) = started.unwrap();
+            let mut events = handle.events().unwrap();
+            ready.send(handle).unwrap();
+            let watch = async {
+                loop {
+                    let node = node.to_owned();
+                    match events.recv().await {
+                        Ok(NodeEvent::Authority { epoch, until }) => {
+                            record.add(Event::Authority { node, epoch, until });
+                        }
+                        Ok(NodeEvent::Ended { epoch }) => record.add(Event::Ended { node, epoch }),
+                        Ok(NodeEvent::Alarm(alarm)) => record.add(Event::Alarm { node, alarm }),
+                        Err(broadcast::error::RecvError::Lagged(n)) => panic!("lost {n} events"),
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    }
+                }
+            };
+            tokio::join!(runner.run(), watch);
+        };
+        let process = Process::spawn(node, main);
+        let handle = handle.recv().expect("the node starts");
+        self.record.note(format!("{node} started"));
+        let process = NodeProcess {
+            handle,
+            _process: process,
+        };
+        self.nodes.lock().unwrap().insert(node, process);
+    }
+
+    pub fn start_nodes(&self) {
+        for node in NODES {
+            self.start_node(node);
+        }
+    }
+
+    /// The program only. Its etcd member and bus server run on.
+    pub fn kill_program(&self, node: &'static str) {
+        self.nodes.lock().unwrap().remove(node);
+        self.record.note(format!("{node} killed"));
+    }
+
+    /// Everything on a machine goes at once, and nobody is told.
+    pub fn power_off(&self, machine: &'static str) {
+        let everybody: Vec<_> = self.machines();
+        let everybody: Vec<_> = everybody.iter().map(String::as_str).collect();
+        self.links.set_cut(&[machine], &everybody, true);
+        self.record.note(format!("{machine} off"));
+        self.off.lock().unwrap().insert(machine);
+        self.nodes.lock().unwrap().remove(machine);
+        for service in ["etcd", "nats"] {
+            if service == "etcd" || machine != WITNESS {
+                self.docker.kill(&format!("{service}-{machine}"));
+            }
+        }
+    }
+
+    /// Stops the bus server on a node. The rest of the machine runs on.
+    pub fn stop_bus(&self, node: &str) {
+        let container = format!("nats-{node}");
+        self.docker.kill(&container);
+        self.record.note(format!("{container} killed"));
+        self.busless.lock().unwrap().push(container);
+    }
+
+    /// Mends every link, and starts every machine and program that does not run.
+    pub fn mend(&self) {
+        for container in std::mem::take(&mut *self.busless.lock().unwrap()) {
+            self.docker.start(&container);
+            self.find(&container);
+        }
+        let off = std::mem::take(&mut *self.off.lock().unwrap());
+        for machine in off {
+            for service in ["etcd", "nats"] {
+                if service == "etcd" || machine != WITNESS {
+                    let container = format!("{service}-{machine}");
+                    self.docker.start(&container);
+                    self.find(&container);
+                }
+            }
+        }
+        let everybody: Vec<_> = self.machines();
+        let everybody: Vec<_> = everybody.iter().map(String::as_str).collect();
+        self.links.set_cut(&everybody, &everybody, false);
+        self.record.note("everything mended");
+        for node in NODES {
+            if self.node(node).is_none() {
+                self.start_node(node);
+            }
+        }
+    }
+
+    /// Every machine, field processors included.
+    pub fn machines(&self) -> Vec<String> {
+        let fields = self.world.fields.keys().map(|f| f.as_str());
+        ETCD.into_iter().chain(fields).map(str::to_owned).collect()
+    }
+
+    pub fn field_names(&self) -> Vec<String> {
+        let fields = self.world.fields.keys();
+        fields.map(|f| f.as_str().to_owned()).collect()
+    }
+
+    /// Stops the whole program of a node, its network connections included, as a
+    /// hypervisor may.
+    pub fn freeze(&self, node: &str, duration: Duration) {
+        self.record.note(format!("{node} frozen for {duration:?}"));
+        let handle = self.node(node).expect("it runs");
+        self.runtime.spawn(async move {
+            let _ = handle.ask(move |_, _| std::thread::sleep(duration)).await;
+        });
+    }
+
+    pub fn node(&self, node: &str) -> Option<NodeHandle> {
+        let nodes = self.nodes.lock().unwrap();
+        nodes.get(node).map(|node| node.handle.clone())
+    }
+
+    pub fn start_fields(&self) {
+        for field in self.world.fields.keys() {
+            self.start_field(field);
+        }
+    }
+
+    pub fn start_field(&self, field: &FieldProcessorId) {
+        let servers = |site: &str| {
+            let at = NODES.into_iter().filter(|node| node.starts_with(site));
+            at.map(|node| self.bus[&(field.as_str().to_owned(), node)].clone())
+                .collect()
+        };
+        let config = FieldConfig {
+            agent: AgentConfig {
+                id: field.clone(),
+                devices: self.world.fields[field].clone(),
+                expiry_tolerance: Duration::ZERO,
+                algorithm_timeout: self.world.algorithm_timeout,
+                claim_hold: self.world.claim_hold,
+                snapshot_every: Duration::from_secs(5),
+            },
+            sites: ["a", "b"].map(|site| (site.into(), servers(site))).into(),
+            state: self.dir.join(format!("{field}.state")),
+        };
+        let (record, field) = (self.record.clone(), field.clone());
+        let driver = Signs(record.clone());
+        let (handle, runner) =
+            caudalis_fp_agent::host::start(config, driver, record.clock.clone()).unwrap();
+        let mut events = handle.events().unwrap();
+        let name = field.clone();
+        let watch = async move {
+            loop {
+                match events.recv().await {
+                    Ok(FieldEvent::Decided(command, result)) => record.add(Event::Decided {
+                        field: name.clone(),
+                        command,
+                        result,
+                    }),
+                    Ok(other) => record.note(format!("{name} {other:?}")),
+                    Err(broadcast::error::RecvError::Lagged(n)) => panic!("lost {n} events"),
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        };
+        let process = Process::spawn(field.as_str(), async {
+            tokio::join!(runner.run(), watch);
+        });
+        let process = FieldProcess {
+            handle: Arc::new(handle),
+            _process: process,
+        };
+        self.fields.lock().unwrap().insert(field, process);
+    }
+
+    pub fn stop_field(&self, field: &FieldProcessorId) {
+        self.fields.lock().unwrap().remove(field);
+        self.record.note(format!("{field} stopped"));
+    }
+
+    /// What a device shows, as its agent sees it.
+    pub fn output(&self, device: &DeviceId) -> Option<OutputValue> {
+        let handle = {
+            let fields = self.fields.lock().unwrap();
+            let owner = fields
+                .iter()
+                .find(|(field, _)| self.world.fields[*field].contains_key(device));
+            owner?.1.handle.clone()
+        };
+        let device = device.clone();
+        let ask = handle.ask(move |agent, _| agent.output(device.as_str()).cloned());
+        self.runtime.block_on(ask).ok().flatten()
+    }
+
+    /// The node in control at this moment.
+    pub fn holder(&self) -> Option<&'static str> {
+        NODES.into_iter().find(|node| {
+            let handle = self.node(node);
+            handle.is_some_and(|handle| {
+                let ask = handle.ask(|core, now| core.commander().authority(now.uptime).is_some());
+                let ask = async { tokio::time::timeout(Duration::from_millis(500), ask).await };
+                matches!(self.runtime.block_on(ask), Ok(Ok(true)))
+            })
+        })
+    }
+
+    /// Waits until something is so.
+    pub fn wait_until(&self, what: &str, limit: Duration, so: impl Fn() -> bool) {
+        let end = self.record.now() + limit;
+        while !so() {
+            if self.record.now() >= end {
+                panic!("after {limit:?} still not: {what}\n{}", self.record.tail());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Operators at every node, each of whom tries to set one device again and again. The
+    /// node in control obeys. They stop when the result is dropped.
+    pub fn operate(&self, device: &str, every: Duration) -> Operators {
+        let (stop, _) = broadcast::channel::<()>(1);
+        for node in NODES {
+            let device = DeviceId::new(device);
+            let nodes = self.nodes.clone();
+            let mut stopped = stop.subscribe();
+            let commands = async move {
+                let mut turn = 0;
+                loop {
+                    tokio::time::sleep(every).await;
+                    turn = (turn + 1) % 2;
+                    let value =
+                        caudalis_proto::field::output_value::Value::SpeedKmh(60 + 20 * turn);
+                    let device = device.clone();
+                    let handle = nodes.lock().unwrap().get(node).map(|n| n.handle.clone());
+                    let Some(handle) = handle else { continue };
+                    let command = handle.act(move |core, now| {
+                        let dispatch = core.command(now, &device, Some(value.into()));
+                        ((), dispatch.into_iter().collect())
+                    });
+                    let _ = command.await;
+                }
+            };
+            self.runtime.spawn(async move {
+                tokio::select! {
+                    () = commands => {}
+                    _ = stopped.recv() => {}
+                }
+            });
+        }
+        Operators { _stop: stop }
+    }
+
+    /// Waits until every node knows what every device shows, for which each field processor
+    /// must have a session with each site.
+    pub fn wait_until_connected(&self) {
+        let devices: Vec<_> = self.world.fields.values().flat_map(|d| d.keys()).collect();
+        self.wait_until(
+            "every node knows every device",
+            Duration::from_secs(10),
+            || {
+                NODES.into_iter().all(|node| {
+                    let Some(ask) = self.node(node) else {
+                        return false;
+                    };
+                    let known = ask.ask(|core, _| core.live().devices().count());
+                    self.runtime.block_on(known) == Ok(devices.len())
+                })
+            },
+        );
+    }
+
+    /// Waits until every node is ready and has the same events and the same picture (AC8).
+    pub fn wait_until_equal(&self) {
+        let picture = |node| {
+            let ask = self.node(node)?;
+            let ask = ask.ask(|core, _| {
+                let replica = core.replica();
+                let hashes = core.projection().hashes();
+                (replica.ready(), replica.extent().clone(), hashes)
+            });
+            self.runtime.block_on(ask).ok()
+        };
+        let limit = ReplicaConfig::new("x".into(), BTreeMap::new()).join_timeout * 2;
+        self.wait_until("every node has the same log", limit, || {
+            let pictures = NODES.map(picture);
+            let first = pictures[0].as_ref();
+            first.is_some_and(|first| first.0) && pictures.iter().all(|p| p.as_ref() == first)
+        });
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Default for Lab {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        self.nodes.lock().unwrap().clear();
+        self.fields.lock().unwrap().clear();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub struct Operators {
+    _stop: broadcast::Sender<()>,
+}
