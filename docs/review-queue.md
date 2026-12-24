@@ -296,7 +296,7 @@ value it takes one from the configuration.
 - **Fixed:** the health check of the lab's database asked the socket, where a server answers that only
   prepares the database. A lab test failed once in CI because of it. Only the lab changes.
 
-## M18 Strengthening, step 1: pull request 21
+## M18 Strengthening, step 1: pull request 21, merged 2026-12-24 as 77cefcc
 
 - **Added:** a node that asks for the lease names the highest epoch that it knows, and the store
   never gives out one that is not higher. So a lease store that has lost its data no longer locks every cabinet
@@ -310,4 +310,6 @@ value it takes one from the configuration.
   `crates/node`: the SDK has systems outside compare a plugin's epoch, which began again at 1 after a loss.
 - **Left:** if every node restarts and the store has lost its data as well, an epoch without events
   is still not known to anybody but the cabinets. The alarm `epoch_refused` tells of it.
+  The same goes for an epoch that was given out less than 150 ms before the loss, if its holder is lost too:
+  the others read the store that often.
 - **Read first:** `StoreOutcome::Held` in `crates/lease/src/store.rs`, then `crates/node/src/plugin_lease.rs`.
