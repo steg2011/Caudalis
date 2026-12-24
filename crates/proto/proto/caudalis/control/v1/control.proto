@@ -1,0 +1,53 @@
+// What the control algorithms remember and work out.
+//
+// Rules for changes: as for the field protocol. A node of the previous release compares its
+// own results with these (ADR 0011).
+syntax = "proto3";
+
+package caudalis.control.v1;
+
+import "caudalis/field/v1/field.proto";
+
+// One step of queue protection for one corridor, with all that is needed to repeat it.
+message SpeedStep {
+  string corridor = 1;
+  uint64 road_version = 2;
+  // The round that the step took in.
+  uint64 round = 3;
+  SpeedState before = 4;
+  repeated caudalis.field.v1.Measurement measurements = 5;
+  SpeedState after = 6;
+  repeated SpeedLimit limits = 7;
+  // What the sender's algorithm does with a fixed course of traffic, as one number. It tells
+  // releases apart that act differently, even while the traffic is free.
+  fixed64 behaviour = 8;
+  // The release of the sender.
+  string release = 9;
+}
+
+// What queue protection remembers from one round to the next.
+//
+// The nodes compare it field by field. A release that adds a field must leave it out of the
+// comparison with a step of a release that does not have it.
+message SpeedState {
+  // The last round taken in. Zero before the first.
+  uint64 round = 1;
+  // In order of their IDs.
+  repeated StationState stations = 2;
+}
+
+message StationState {
+  string station_id = 1;
+  // Traffic there is slow.
+  bool queue = 2;
+  // How many rounds in a row have said otherwise.
+  uint32 against = 3;
+  // How many rounds in a row have brought no measurement.
+  uint32 missing = 4;
+}
+
+// The limit one sign should show. Signs that should show the normal limit are left out.
+message SpeedLimit {
+  string device_id = 1;
+  uint32 kmh = 2;
+}

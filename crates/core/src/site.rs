@@ -2,22 +2,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use caudalis_control::{
-    Conflict, Incident, PlanEvent, PlanState, PlanValues, Proposal, RoadModel, step,
+    Conflict, Incident, PROVISIONAL_SPEED_RULES, PlanEvent, PlanState, PlanValues, Proposal,
+    RoadModel, SpeedRules, step,
 };
 use caudalis_lease::{StoreReply, StoreRequest};
-use caudalis_proto::field::{CommandAck, OutputValue, PlanClaim, StateReport};
+use caudalis_proto::control::SpeedLimit;
+use caudalis_proto::field::{CommandAck, OutputValue, PlanClaim, StateReport, Telemetry};
 use caudalis_proto::log::event::Change;
+use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{Deletion, Event, Override, PeerMessage, Plan};
 use caudalis_proto::{
-    CorridorId, DeviceId, EventId, IncidentId, NodeId, Now, PlanId, SiteId, Uptime,
+    CorridorId, DeviceId, EventId, IncidentId, NodeId, Now, PlanId, SiteId, Timestamp, Uptime,
 };
 use tracing::{error, info, warn};
 
 use crate::journal::{corridor_of, incident_event, plan_event, sign};
 use crate::projection::{incident_entity, override_entity, plan_entity};
+use crate::shadow::Shadow;
 use crate::{
     CommandDesk, CommandId, CommandStatus, Commander, Dispatch, LiveState, LogStore, NotInControl,
-    Order, Projection, Replica, STALE_AFTER,
+    Order, Projection, Replica, STALE_AFTER, ShadowCounts,
 };
 
 /// PROVISIONAL. The default of `plan_timeout` is an open question in `docs/architecture.md`,
@@ -25,7 +29,7 @@ use crate::{
 pub const PROVISIONAL_PLAN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Settings of the core.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SiteConfig {
     /// How long the signs of a plan have to acknowledge before the operator is told
     /// (INV-19).
@@ -34,6 +38,11 @@ pub struct SiteConfig {
     pub reconcile_every: Duration,
     /// How long a handover may take to begin before it is called off (INV-28).
     pub handover_timeout: Duration,
+    /// The settings of queue protection, which runs in shadow.
+    pub speed_rules: SpeedRules,
+    /// What this build is called. Nodes count for each release apart how they compare with it
+    /// (ADR 0011).
+    pub release: String,
 }
 
 impl Default for SiteConfig {
@@ -42,6 +51,8 @@ impl Default for SiteConfig {
             plan_timeout: PROVISIONAL_PLAN_TIMEOUT,
             reconcile_every: Duration::from_secs(5),
             handover_timeout: Duration::from_millis(500),
+            speed_rules: PROVISIONAL_SPEED_RULES,
+            release: env!("CARGO_PKG_VERSION").to_owned(),
         }
     }
 }
@@ -167,6 +178,15 @@ pub enum Alarm {
         /// Where they differed.
         corridor: CorridorId,
     },
+    /// This node's release gives other results than the active node's, from the same
+    /// measurements. The newer of the two must not take control (ADR 0011). Which is wrong
+    /// is for people to find out.
+    ShadowMismatch {
+        /// Where.
+        corridor: CorridorId,
+        /// The round in which it was found.
+        round: u64,
+    },
     /// Nothing reaches this node, not even its own messages: its bus server has failed. If
     /// it was in control it has given that up.
     BusLost,
@@ -233,6 +253,7 @@ pub struct SiteCore<S> {
     live: LiveState,
     replica: Replica<S>,
     planner: PlanState,
+    shadow: Shadow,
     proposals: BTreeMap<ProposalId, Proposal>,
     last_proposal: u64,
     last_plan: u64,
@@ -257,6 +278,7 @@ impl<S: LogStore> SiteCore<S> {
         planner: PlanState,
     ) -> Self {
         Self {
+            shadow: Shadow::new(config.speed_rules.clone(), config.release.clone()),
             config,
             commander,
             live: LiveState::default(),
@@ -303,11 +325,56 @@ impl<S: LogStore> SiteCore<S> {
     pub fn on_peer(&mut self, now: Uptime, message: &PeerMessage) {
         let active = self.commander.authority(now).is_some();
         self.replica.on_message(now, message, active);
+        if let Some(Body::SpeedStep(step)) = &message.body
+            && self.replica.knows(&message.node_id)
+            && self.shadow.compare(&self.planner.road, step)
+        {
+            self.alarms.push(Alarm::ShadowMismatch {
+                corridor: CorridorId::new(&step.corridor),
+                round: step.round,
+            });
+        }
     }
 
     /// Takes the messages for other core nodes.
     pub fn take_messages(&mut self) -> Vec<(NodeId, PeerMessage)> {
         self.replica.take_messages()
+    }
+
+    /// Takes measurements from a field processor.
+    pub fn on_telemetry(&mut self, now: Timestamp, telemetry: &Telemetry) {
+        self.shadow.on_telemetry(now, &self.planner.road, telemetry);
+    }
+
+    /// The limits that queue protection would set now. It runs in shadow.
+    pub fn shadow_limits(&self, corridor: &CorridorId) -> &[SpeedLimit] {
+        self.shadow.limits(corridor)
+    }
+
+    /// How this node's algorithms compare with those of an active node of that release.
+    pub fn shadow_counts(&self, release: &str) -> ShadowCounts {
+        self.shadow.counts(&self.planner.road, release)
+    }
+
+    /// The releases that this node has been compared with.
+    pub fn shadow_releases(&self) -> impl Iterator<Item = &str> {
+        self.shadow.releases()
+    }
+
+    /// What this build is called.
+    pub fn release(&self) -> &str {
+        &self.config.release
+    }
+
+    /// Runs the algorithms on what has been measured. The active node has the others repeat
+    /// each step.
+    fn run_shadow(&mut self, now: Now, active: bool) {
+        let steps = self.shadow.on_tick(now.wall, &self.planner.road);
+        if active {
+            for step in steps {
+                self.replica.send_to_all(&Body::SpeedStep(step));
+            }
+        }
     }
 
     /// The epoch to act under, unless control is about to go elsewhere.
@@ -406,6 +473,7 @@ impl<S: LogStore> SiteCore<S> {
     /// Replaces the road model. Plans already confirmed are not touched (INV-18).
     pub fn load_road(&mut self, road: RoadModel) {
         self.plan_event(PlanEvent::Road(road));
+        self.shadow.on_road();
     }
 
     /// Works out a response to an incident, whether a person or a detector reported it.
@@ -739,6 +807,8 @@ impl<S: LogStore> SiteCore<S> {
         if self.replica.deaf() {
             self.give_up(now.uptime);
         }
+        let authority = self.commander.authority(now.uptime);
+        self.run_shadow(now, authority.is_some());
         self.continue_handover(now.uptime);
         let request = self.commander.on_tick(now, self.replica.ready());
         let due = |plan: &SentPlan| {

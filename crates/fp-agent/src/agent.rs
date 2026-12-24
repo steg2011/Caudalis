@@ -7,8 +7,8 @@ use caudalis_proto::field::{
     SourceClass, StateReport,
 };
 use caudalis_proto::{
-    CommandHeader, DecodeError, DeviceId, FieldProcessorId, Instruction, Message, PlanId, SiteId,
-    Timestamp, Uptime,
+    CommandHeader, DecodeError, DeviceId, FieldProcessorId, Instruction, Message, Now, PlanId,
+    SiteId, Timestamp, Uptime,
 };
 use tracing::{debug, error, info, warn};
 
@@ -136,6 +136,7 @@ pub struct Agent<D, S> {
     revision: u64,
     /// Marks this start in reports.
     boot: u64,
+    started_at_ms: u64,
     devices: BTreeMap<DeviceId, Device>,
     /// Saved state of devices that are no longer in the configuration, kept as it was.
     strangers: Vec<DeviceState>,
@@ -164,8 +165,10 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         driver: D,
         store: S,
         boot: u64,
-        now: Uptime,
+        now: Now,
     ) -> Result<Self, StartError> {
+        let started_at_ms = now.wall.as_millis();
+        let now = now.uptime;
         let saved = match store.load()? {
             Some(bytes) => AgentState::decode(bytes)?,
             None => AgentState::default(),
@@ -177,6 +180,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             highest_epoch: saved.highest_epoch,
             revision: saved.revision,
             boot,
+            started_at_ms,
             devices: BTreeMap::new(),
             strangers: Vec::new(),
             unsaved: false,
@@ -529,6 +533,8 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         Some(StateReport {
             serial: self.reports,
             boot: self.boot,
+            started_at_ms: self.started_at_ms,
+            unsaved: self.unsaved,
             field_processor_id: self.config.id.as_str().to_owned(),
             revision: self.revision,
             snapshot,

@@ -53,6 +53,7 @@ pub struct Log {
 pub fn replication(history: &History, found: &mut Vec<Violation>) -> Option<Log> {
     let mut nodes: BTreeMap<&Endpoint, Node> = BTreeMap::new();
     let mut injected = BTreeSet::new();
+    let mut other_rules = BTreeSet::new();
     let mut set_aside = BTreeSet::new();
     let mut written: Records = BTreeMap::new();
     let mut hashes = Vec::new();
@@ -155,11 +156,18 @@ pub fn replication(history: &History, found: &mut Vec<Violation>) -> Option<Log>
                         report("INV-25", format!("{node} set aside {event}, a good event"));
                     }
                 }
+                Alarm::ShadowMismatch { corridor, round } if !other_rules.contains(node) => {
+                    report(
+                        "INV-30",
+                        format!("{node} differs in {corridor} at round {round}"),
+                    );
+                }
                 Alarm::Drift { corridor } if !damaged => {
                     report("INV-23", format!("{node} differs in {corridor}"));
                 }
                 _ => {}
             },
+            Event::OtherRules { node } => drop(other_rules.insert(node)),
             Event::Projected { node, hashes: h } => hashes.push((*at, node, h)),
             _ => {}
         }

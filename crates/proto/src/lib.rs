@@ -20,7 +20,7 @@ pub use event::{BadEvent, EventId};
 pub use hash::{FNV_OFFSET, checksum, fnv};
 pub use ids::{CorridorId, DeviceId, FieldProcessorId, IncidentId, NodeId, PlanId, SiteId};
 pub use prost::{DecodeError, Message};
-pub use time::{Now, Timestamp, Uptime};
+pub use time::{Now, ROUND_MS, Timestamp, Uptime, round_of};
 
 /// The field protocol, version 1.
 #[allow(missing_docs, clippy::all)]
@@ -32,6 +32,12 @@ pub mod field {
 #[allow(missing_docs, clippy::all)]
 pub mod log {
     include!(concat!(env!("OUT_DIR"), "/caudalis.log.v1.rs"));
+}
+
+/// What the control algorithms remember and work out, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod control {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.control.v1.rs"));
 }
 
 /// What is kept in the lease store, version 1.

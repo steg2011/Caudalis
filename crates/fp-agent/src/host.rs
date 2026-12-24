@@ -1,7 +1,7 @@
 //! Runs an agent on a real machine: clocks, a file for its state, and a connection to each
 //! site.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,13 +11,15 @@ use caudalis_host::{
     subject, token,
 };
 use caudalis_proto::field::{AckResult, Command, Hello, Welcome};
-use caudalis_proto::{FieldProcessorId, Message, SiteId, Uptime};
+use caudalis_proto::{DeviceId, FieldProcessorId, Message, SiteId, Uptime};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 use tracing::{error, info, warn};
 
 use crate::session::{SessionStep, SiteSession};
-use crate::{Agent, AgentConfig, AgentEvent, SignDriver, StartError, StateFile};
+use crate::{
+    Agent, AgentConfig, AgentEvent, Detectors, SignDriver, StartError, StateFile, Stations,
+};
 
 /// How often to do what is due.
 const TICK: Duration = Duration::from_millis(20);
@@ -29,6 +31,8 @@ const CAPACITY: usize = 256;
 pub struct FieldConfig {
     /// Settings of the agent.
     pub agent: AgentConfig,
+    /// The detector stations.
+    pub stations: BTreeSet<DeviceId>,
     /// The bus servers of each site, as `host:port`.
     pub sites: BTreeMap<SiteId, Vec<String>>,
     /// The file with the agent's state.
@@ -106,6 +110,7 @@ struct Site {
 pub struct FieldRunner<D> {
     id: FieldProcessorId,
     agent: Agent<D, StateFile>,
+    stations: Stations<Box<dyn Detectors + Send>>,
     clock: Arc<dyn Clock>,
     sites: Vec<Site>,
     sessions: u64,
@@ -121,6 +126,7 @@ pub struct FieldRunner<D> {
 pub fn start<D: SignDriver>(
     config: FieldConfig,
     driver: D,
+    detectors: Box<dyn Detectors + Send>,
     clock: Arc<dyn Clock>,
 ) -> Result<(FieldHandle<D>, FieldRunner<D>), HostError> {
     let id = config.agent.id.clone();
@@ -128,13 +134,14 @@ pub fn start<D: SignDriver>(
     for server in config.sites.values().flatten() {
         check_server(server)?;
     }
-    let now = clock.now().uptime;
+    let started = clock.now();
+    let now = started.uptime;
     let agent = Agent::start(
         config.agent,
         driver,
         StateFile(config.state),
         caudalis_host::random(),
-        now,
+        started,
     )?;
     let sites = config.sites.into_iter().map(|(id, servers)| Site {
         id,
@@ -150,6 +157,7 @@ pub fn start<D: SignDriver>(
         events: events.downgrade(),
     };
     let runner = FieldRunner {
+        stations: Stations::new(id.clone(), config.stations, detectors),
         id,
         agent,
         clock,
@@ -227,6 +235,9 @@ impl<D: SignDriver> FieldRunner<D> {
                 }
             }
         }
+        if let Some(telemetry) = self.stations.take(self.clock.now().wall) {
+            self.send_to_sites(&subject::telemetry(&self.id), &telemetry);
+        }
         for event in self.agent.on_tick(now) {
             warn!(field_processor = %self.id, ?event, "no site can be reached");
             let _ = self.events.send(FieldEvent::GaveUp(event));
@@ -270,15 +281,19 @@ impl<D: SignDriver> FieldRunner<D> {
 
     /// Sends the report that is due, if any, to every site.
     fn report(&mut self) {
-        let Some(report) = self.agent.take_report(self.clock.now().uptime) else {
-            return;
-        };
-        let report = report.encode_to_vec();
+        if let Some(report) = self.agent.take_report(self.clock.now().uptime) {
+            self.send_to_sites(&subject::report(&self.id), &report);
+        }
+    }
+
+    /// Sends a message to every site that can be reached.
+    fn send_to_sites(&self, subject: &str, message: &impl Message) {
+        let message = message.encode_to_vec();
         for site in &self.sites {
             if site.session.up().is_some()
                 && let Some(link) = &site.link
             {
-                link.send(subject::report(&self.id), report.clone());
+                link.send(subject.to_owned(), message.clone());
             }
         }
     }

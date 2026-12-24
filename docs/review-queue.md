@@ -79,7 +79,7 @@ value it takes one from the configuration.
   `crates/sim/tests/replication.rs`.
 - **Known limit:** a node keeps the state of every command of its tenure in memory.
 
-## M5 Integration tier
+## M5 Integration tier: pull request 6, merged 2026-12-24 as 4dccff7
 
 - **Added:** real hosts for the node and the field processor, the etcd adapter in
   `crates/etcd`, the event log as a file, NATS sessions, and `just integration`: thirteen tests
@@ -102,3 +102,18 @@ value it takes one from the configuration.
   `futures-util` in `host`. None in `lease` or `control`.
 - **Read first:** `crates/node/src/host.rs`, `crates/etcd/src/lib.rs`, then
   `crates/integration/tests/scenarios.rs`.
+
+## M6 One control algorithm in shadow
+
+- **Added:** detector measurements from the field processors to both sites, queue protection
+  by speed limits as a pure function, and a comparator. The active node publishes each step
+  with its inputs, every other node repeats it and raises an alarm if the result differs.
+- **Confirm:** 006 A1 (the algorithm commands nothing, at the active node neither), A2 (its
+  thresholds are provisional and need a traffic engineer), A11 (what the gate asks for:
+  no mismatch, enough steps compared, and that the node by itself would set the same limits),
+  A12 (whether changes of the road model go through the shadow step is not settled).
+- **Also fixed:** two faults of M4 that longer simulation runs found (006 A15): what a field
+  processor said before a restart, or could not save, was taken for final.
+- **To think about:** a release that changes the algorithm on purpose never passes the gate,
+  because ADR 0011 allows no override. That needs a decision before the first such release.
+- **Read first:** `crates/control/src/speed.rs`, `crates/core/src/shadow.rs`.

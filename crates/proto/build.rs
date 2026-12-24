@@ -5,11 +5,10 @@ use std::path::PathBuf;
 
 use prost::Message;
 
-const FILES: [&str; 3] = [
-    "caudalis/field/v1/field.proto",
-    "caudalis/log/v1/log.proto",
-    "caudalis/lease/v1/lease.proto",
-];
+const FIELD: &str = "caudalis/field/v1/field.proto";
+const CONTROL: &str = "caudalis/control/v1/control.proto";
+const LOG: &str = "caudalis/log/v1/log.proto";
+const LEASE: &str = "caudalis/lease/v1/lease.proto";
 
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=proto");
@@ -17,12 +16,17 @@ fn main() -> std::io::Result<()> {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
     prost_build::Config::new()
         .bytes(["."])
-        .compile_protos(&FILES[..1], &["proto"])?;
+        .compile_protos(&[FIELD], &["proto"])?;
     prost_build::Config::new()
         .bytes(["."])
         .extern_path(".caudalis.field.v1", "crate::field")
+        .compile_protos(&[CONTROL], &["proto"])?;
+    prost_build::Config::new()
+        .bytes(["."])
+        .extern_path(".caudalis.field.v1", "crate::field")
+        .extern_path(".caudalis.control.v1", "crate::control")
         .file_descriptor_set_path(out.join("current.bin"))
-        .compile_protos(&FILES[1..], &["proto"])?;
-    let frozen = prost_build::Config::new().load_fds(&FILES[..2], &["frozen"])?;
+        .compile_protos(&[LOG, LEASE], &["proto"])?;
+    let frozen = prost_build::Config::new().load_fds(&[FIELD, LOG], &["frozen"])?;
     std::fs::write(out.join("frozen.bin"), frozen.encode_to_vec())
 }

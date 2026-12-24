@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use caudalis_core::Alarm;
+use caudalis_fp_agent::Reading;
 use caudalis_integration::{Event, Lab, NODES, WITNESS, site_of};
 use caudalis_proto::DeviceId;
 use caudalis_proto::field::OutputValue;
@@ -319,4 +320,38 @@ fn inv_15_16_24_what_is_on_disk_survives() {
         NODES.iter().all(|node| overrides(node) == Some(0))
     });
     assert_eq!(lab.record.check(), Vec::<String>::new());
+}
+
+/// Spec 006 AC8: measurements reach every node, and the others repeat the steps of the node
+/// in control.
+#[test]
+fn inv_30_shadow_steps_are_compared() {
+    let (lab, holder) = installation();
+    let slow = Reading {
+        vehicles: 20,
+        speed_kmh: 15,
+        occupancy_permille: 400,
+    };
+    lab.set_traffic("det1", slow);
+    let look = |node: &str| {
+        let ask = lab.node(node).unwrap();
+        let ask = ask.ask(|core, _| {
+            let limits = core.shadow_limits(&"north".into()).to_vec();
+            (core.shadow_counts(core.release()), limits)
+        });
+        lab.runtime.block_on(ask).unwrap()
+    };
+    lab.wait_until("every node sees the queue", seconds(45), || {
+        let compared = |node: &str| node == holder || look(node).0.may_take_over(2);
+        NODES
+            .iter()
+            .all(|node| compared(node) && !look(node).1.is_empty())
+    });
+    for node in NODES {
+        assert_eq!(look(node).0.mismatched, 0);
+        assert_eq!(look(node).1, look(holder).1);
+    }
+    let alarms = lab.record.alarms();
+    let mismatch = |alarm: &Alarm| matches!(alarm, Alarm::ShadowMismatch { .. });
+    assert!(!alarms.iter().any(|(_, alarm)| mismatch(alarm)));
 }

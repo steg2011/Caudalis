@@ -238,6 +238,12 @@ fn random_runs_keep_every_invariant() {
                 Event::NodeDown {
                     killed_by: Some(_), ..
                 } => drop(seen.insert("killed by an event")),
+                Event::Compared { counts, .. } if counts.compared > 0 => {
+                    seen.insert("steps compared");
+                    if counts.with_limits > 0 {
+                        seen.insert("queues compared");
+                    }
+                }
                 Event::HandingOver { .. } => drop(seen.insert("handover")),
                 Event::Ready { ready: false, .. } => drop(seen.insert("catching up")),
                 Event::Confirmed { .. } => drop(seen.insert("confirmed")),
@@ -254,6 +260,7 @@ fn random_runs_keep_every_invariant() {
                     Alarm::SignLost { .. } => "sign lost",
                     Alarm::EventSetAside { .. } => "event set aside",
                     Alarm::Drift { .. } => "drift",
+                    Alarm::ShadowMismatch { .. } => "shadow mismatch",
                     Alarm::BusLost => "bus lost",
                     Alarm::LogDiskFailed => "disk failed",
                     Alarm::OverrideDiffers { .. } => "override differs",
@@ -282,5 +289,5 @@ fn random_runs_keep_every_invariant() {
     assert!(unconfirmed > 0 && crashes > 0);
     // One run in a hundred. The scenario `handover-called-off` sees to it.
     seen.remove("handover failed");
-    assert_eq!(seen.len(), 20, "{seen:?}");
+    assert_eq!(seen.len(), 22, "{seen:?}");
 }

@@ -6,6 +6,7 @@ syntax = "proto3";
 // Fields are only ever added. Never renumber or reuse one (ADR 0011).
 package caudalis.log.v1;
 
+import "caudalis/control/v1/control.proto";
 import "caudalis/field/v1/field.proto";
 
 // Names an event. Only the holder of an epoch writes under it.
@@ -100,6 +101,8 @@ message PeerMessage {
     Hashes hashes = 4;
     CorridorRequest corridor_request = 5;
     Corridor corridor = 6;
+    // The active node's last step, for the others to repeat (ADR 0011).
+    caudalis.control.v1.SpeedStep speed_step = 7;
   }
 }
 

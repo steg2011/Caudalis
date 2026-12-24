@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use caudalis_core::{ReplicaConfig, SiteConfig};
 use caudalis_fp_agent::host::{FieldConfig, FieldEvent, FieldHandle};
-use caudalis_fp_agent::{AgentConfig, ControllerRejection, SignDriver};
+use caudalis_fp_agent::{AgentConfig, ControllerRejection, Detectors, Reading, SignDriver};
 use caudalis_lease::Scope;
 use caudalis_node::{NodeAddress, NodeConfig, NodeEvent, NodeHandle};
 use caudalis_proto::field::OutputValue;
@@ -103,6 +103,22 @@ impl Drop for Process {
     }
 }
 
+/// Detector stations that measure what a test sets. Until then, free traffic.
+#[derive(Clone, Default)]
+struct Stations(Arc<Mutex<BTreeMap<DeviceId, Reading>>>);
+
+impl Detectors for Stations {
+    fn read(&mut self, station: &DeviceId) -> Option<Reading> {
+        let free = Reading {
+            vehicles: 50,
+            speed_kmh: 98,
+            occupancy_permille: 80,
+        };
+        let set = self.0.lock().unwrap().get(station).copied();
+        Some(set.unwrap_or(free))
+    }
+}
+
 /// A running node.
 pub struct NodeProcess {
     pub handle: NodeHandle,
@@ -128,6 +144,7 @@ pub struct Lab {
     bus: BTreeMap<(String, &'static str), String>,
     nodes: Arc<Mutex<BTreeMap<&'static str, NodeProcess>>>,
     fields: Mutex<BTreeMap<FieldProcessorId, FieldProcess>>,
+    stations: Stations,
     /// Machines without power.
     off: Mutex<BTreeSet<&'static str>>,
     /// Containers of bus servers that were stopped.
@@ -150,6 +167,7 @@ impl Lab {
             bus: BTreeMap::new(),
             nodes: Arc::default(),
             fields: Mutex::default(),
+            stations: Stations::default(),
             off: Mutex::default(),
             busless: Mutex::default(),
         };
@@ -287,7 +305,8 @@ impl Lab {
             (id.into(), NodeAddress { site, bus })
         });
         let routes = self.world.fields.iter().flat_map(|(field, devices)| {
-            let devices = devices.keys().cloned();
+            let stations = self.world.stations.get(field).into_iter().flatten();
+            let devices = devices.keys().chain(stations).cloned();
             devices.map(|device| (device, field.clone()))
         });
         NodeConfig {
@@ -449,13 +468,16 @@ impl Lab {
                 claim_hold: self.world.claim_hold,
                 snapshot_every: Duration::from_secs(5),
             },
+            stations: self.world.stations.get(field).cloned().unwrap_or_default(),
             sites: ["a", "b"].map(|site| (site.into(), servers(site))).into(),
             state: self.dir.join(format!("{field}.state")),
         };
         let (record, field) = (self.record.clone(), field.clone());
         let driver = Signs(record.clone());
-        let (handle, runner) =
-            caudalis_fp_agent::host::start(config, driver, record.clock.clone()).unwrap();
+        let stations = Box::new(self.stations.clone());
+        let started =
+            caudalis_fp_agent::host::start(config, driver, stations, record.clock.clone());
+        let (handle, runner) = started.unwrap();
         let mut events = handle.events().unwrap();
         let name = field.clone();
         let watch = async move {
@@ -480,6 +502,12 @@ impl Lab {
             _process: process,
         };
         self.fields.lock().unwrap().insert(field, process);
+    }
+
+    /// Sets what a detector station measures from now on.
+    pub fn set_traffic(&self, station: &str, reading: Reading) {
+        let mut stations = self.stations.0.lock().unwrap();
+        stations.insert(station.into(), reading);
     }
 
     pub fn stop_field(&self, field: &FieldProcessorId) {

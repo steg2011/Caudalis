@@ -22,6 +22,8 @@ pub struct Corridor {
     pub lanes: u8,
     /// The gantries, in any order.
     pub gantries: Vec<Gantry>,
+    /// The detector stations, with their distance in metres from the start.
+    pub stations: BTreeMap<DeviceId, u32>,
 }
 
 /// Signs at one place on a corridor.

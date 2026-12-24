@@ -5,7 +5,9 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use caudalis_control::fixture;
 use caudalis_core::{Alarm, LogStore, Projection, Replica, ReplicaConfig};
+use caudalis_proto::control::SpeedStep;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::peer_message::Body;
@@ -567,4 +569,24 @@ fn a_node_that_hears_nothing_is_not_ready() {
     net.deaf.clear();
     net.run(1_000);
     assert!(net.nodes[&b1].ready());
+}
+
+/// Spec 006: only nodes of this installation can close the gate.
+#[test]
+fn a_step_of_a_stranger_is_not_compared() {
+    let mut bench = common::Bench::new();
+    let step = SpeedStep {
+        corridor: fixture::CORRIDOR.into(),
+        road_version: 1,
+        round: 5,
+        release: "r1".into(),
+        ..SpeedStep::default()
+    };
+    let message = PeerMessage {
+        node_id: "stranger".into(),
+        body: Some(Body::SpeedStep(step)),
+    };
+    bench.core.on_peer(up(bench.now), &message);
+    assert_eq!(bench.core.shadow_releases().count(), 0);
+    assert_eq!(bench.core.take_alarms(), []);
 }

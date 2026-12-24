@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use caudalis_control::{Incident, IncidentKind, fixture};
-use caudalis_fp_agent::DeviceKind;
+use caudalis_fp_agent::{DeviceKind, Reading};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::log::event::Change;
@@ -77,6 +77,9 @@ pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
         world.set_node_clock(&name.into(), clock());
     }
     world.note(format!("{links:?}"));
+    for station in world.stations() {
+        world.set_traffic(&station, Some(free_flow()));
+    }
 
     let mut at = Duration::ZERO;
     while at < Duration::from_secs(60) {
@@ -135,6 +138,7 @@ fn random_step(world: &mut World) {
                 }
             }
         }
+        96..=99 => random_traffic(world),
         what => {
             let devices = world.devices();
             let Some((device, kind)) = world.rng.pick(&devices).cloned() else {
@@ -161,6 +165,31 @@ fn random_step(world: &mut World) {
             }
         }
     }
+}
+
+/// Traffic as it is most of the time.
+pub(crate) fn free_flow() -> Reading {
+    Reading {
+        vehicles: 50,
+        speed_kmh: 98,
+        occupancy_permille: 80,
+    }
+}
+
+/// Traffic at one station slows down, recovers or is no longer measured.
+fn random_traffic(world: &mut World) {
+    let stations = world.stations();
+    let Some(station) = world.rng.pick(&stations).cloned() else {
+        return;
+    };
+    let vehicles = world.rng.between(0, 60) as u32;
+    let traffic = Reading {
+        vehicles,
+        speed_kmh: world.rng.between(0, 130) as u32,
+        occupancy_permille: world.rng.between(0, 1_000) as u32,
+    };
+    let working = !world.rng.chance(200);
+    world.set_traffic(&station, working.then_some(traffic));
 }
 
 /// Something happens on the road, and an operator accepts whatever is proposed, up to three

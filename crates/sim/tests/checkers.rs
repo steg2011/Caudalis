@@ -653,6 +653,7 @@ fn catches_a_step_that_is_too_steep() {
         };
         let corridor = Corridor {
             gantries: vec![gantry(100, "s0"), gantry(200, "s1")],
+            stations: std::collections::BTreeMap::new(),
             normal_kmh: 100,
             max_step_kmh,
             lanes: 1,
@@ -778,6 +779,21 @@ fn catches_an_entity_that_comes_back() {
         entities("a1", &["e"]),
     ];
     assert_eq!(rules(restart), Vec::<&str>::new());
+}
+
+#[test]
+fn catches_a_shadow_mismatch() {
+    let mismatch = alarm(Alarm::ShadowMismatch {
+        corridor: "c".into(),
+        round: 7,
+    });
+    assert_eq!(rules([mismatch.clone()]), ["INV-30"]);
+    let Event::Alarm { node, .. } = &mismatch else {
+        unreachable!()
+    };
+    let node = node.clone();
+    let expected = [Event::OtherRules { node }, mismatch];
+    assert_eq!(rules(expected), Vec::<&str>::new());
 }
 
 #[test]
