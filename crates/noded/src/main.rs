@@ -44,8 +44,10 @@ fn run(config: &str) -> Result<(), Failure> {
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
     start_logging(clock.clone());
-    if config.node.tls.is_none() {
-        warn!("no TLS: anybody on the way can take control. For tests only");
+    match &config.node.tls {
+        // A mistake in the files is told now, and not only when there is a bus.
+        Some(tls) => _ = tls.client()?,
+        None => warn!("no TLS: anybody on the way can take control. For tests only"),
     }
     let health = Health::new(clock.clone());
     health.serve(config.health)?;

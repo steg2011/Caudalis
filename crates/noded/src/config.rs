@@ -1,12 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use caudalis_core::SiteConfig;
 use caudalis_host::{BadSettings, Line, Once, Tls, check_server, read_settings, token};
 use caudalis_lease::Scope;
 use caudalis_node::{NodeAddress, NodeConfig};
 use caudalis_proto::NodeId;
+
+/// Within less, no plan could be confirmed. An operator who waits longer has given up.
+const PLAN_TIMEOUTS: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(60));
 
 /// Everything in the configuration file of a node.
 #[derive(Clone, Debug)]
@@ -74,6 +78,9 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
                     bus: bus.to_owned(),
                 };
                 let id = NodeId::new(identifier(&line, id)?);
+                if nodes.values().any(|node: &NodeAddress| node.bus == bus) {
+                    return Err(line.wrong("another node has this bus server"));
+                }
                 if nodes.insert(id, address).is_some() {
                     return Err(line.wrong("this node is there already"));
                 }
@@ -86,6 +93,11 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
                 if let Some(bad) = node.etcd.iter().find(url) {
                     return Err(line.wrong(format!("{bad:?} is not a URL")));
                 }
+                // Each counts as a member when the node works out how long to wait for one.
+                let different: BTreeSet<_> = node.etcd.iter().collect();
+                if different.len() < node.etcd.len() {
+                    return Err(line.wrong("a member is there twice"));
+                }
             }
             "tls" => node.tls = Some(Tls::from_line(&line)?),
             "etcd-tls" => node.etcd_tls = Some(Tls::from_line(&line)?),
@@ -95,7 +107,9 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
                 program.api_tls = Some((certificate.into(), key.into()));
             }
             "event-log" => node.log = line.path()?,
-            "plan-timeout" => node.site.plan_timeout = line.time()?,
+            "plan-timeout" => {
+                node.site.plan_timeout = line.time_within(PLAN_TIMEOUTS.0, PLAN_TIMEOUTS.1)?
+            }
             "plugin" => {
                 let [plugin] = line.exactly()?;
                 if !node.plugins.insert(identifier(&line, plugin)?.to_owned()) {
@@ -187,6 +201,9 @@ mod tests {
             ("node b", "line 10: node: may be given only once"),
             ("site-node a s c:1", "there already"),
             ("site-node b s x:port", "x:port"),
+            ("site-node b s b:1", "another node has"),
+            ("plan-timeout 0s", "from 500ms to 60s"),
+            ("plan-timeout 61s", "from 500ms to 60s"),
             ("plugin p\nplugin p", "there already"),
             ("api 8080", "8080"),
             ("colour red", "no such setting"),
@@ -204,6 +221,8 @@ mod tests {
             ("installation lab", "installation test", "lab or production"),
             ("installation lab\n", "", "installation is missing"),
             ("http://e:1", "http://e:1 e:2", "is not a URL"),
+            ("http://e:1", "http://e:1 http://e:1", "there twice"),
+            ("event-log l", "event-log \"\"", "needs a name"),
             ("network n", "network n.m", "n.m"),
             ("no-tls", "", "needs both tls and etcd-tls"),
             ("no-tls", "tls a c k", "needs both tls and etcd-tls"),

@@ -166,7 +166,8 @@ fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
             "wrong_installation",
             "",
             Vec::new(),
-            "the lease store is of another kind of installation: this node takes no control"
+            "the lease store is of another installation, by its kind or its network: this node takes no \
+             control"
                 .to_owned(),
         ),
         CoreAlarm::LogDiskFailed => (

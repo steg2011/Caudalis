@@ -17,8 +17,9 @@
 
 Programs go to `/usr/bin`, units to `/etc/systemd/system`, Quadlet files to
 `/etc/containers/systemd`, `caudalis.sysusers` to `/etc/sysusers.d/caudalis.conf`,
-`caudalis.tmpfiles` to `/etc/tmpfiles.d/caudalis.conf`, and `policy.json` to
-`/etc/containers/policy.json`.
+`caudalis.tmpfiles` to `/etc/tmpfiles.d/caudalis.conf`, `policy.json` to
+`/etc/containers/policy.json`, and `registries.yaml` to
+`/etc/containers/registries.d/caudalis.yaml`.
 
 `scripts/test-units.sh` checks all of them, and is a part of `just check`.
 
@@ -44,16 +45,29 @@ runs the program may read it.
 | anywhere else | integrations | `plugin-` and the name of the integration |
 
 There are three kinds of authorities: those for nodes, field processors, integrations and the
-API, one for each site; those for etcd, one for each site and the witness; and those for the
-cabinets. `scripts/dev-ca.sh` makes all of them for development, and `lab/prepare` shows how.
+API, one for each site; those for etcd, one for each site and the witness; and one for each
+cabinet. The names in a cabinet are the same everywhere, so with a common authority a key that
+is stolen from one would open all. `scripts/dev-ca.sh` makes all of them for development, and `lab/prepare` shows how.
 
 `bus` also has `users.conf`, who may do what there. Write it again and reload the bus whenever a
 field processor, a driver or an integration comes or goes:
 
 ```sh
-caudalis-node bus-users /etc/caudalis/node.conf >/etc/caudalis/tls/bus/users.conf
-systemctl reload caudalis-nats
+cd /etc/caudalis/tls/bus
+caudalis-node bus-users /etc/caudalis/node.conf >users.new && mv users.new users.conf &&
+  systemctl reload caudalis-nats
 ```
+
+In a cabinet it is `caudalis-fp-agent bus-users /etc/caudalis/fp-agent.conf` and
+`caudalis-cabinet-nats`.
+
+A bus gives a certificate the rights of any user whose name is among its DNS names. So no
+machine may be called `agent`, or have a name that begins with `node-`, `field-`, `plugin-` or
+`driver-`, and no certificate may have two of these.
+
+Every unit sets `SSL_CERT_FILE` to the authorities of its own program. The NATS client reads the
+certificates of the operating system before each connection, although it does not use them, and
+does not connect if one of them is broken.
 
 ## Lab
 

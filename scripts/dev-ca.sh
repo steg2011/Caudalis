@@ -7,7 +7,7 @@
 #
 # NAME is who it is for, such as node-a1, field-fp1, driver-sample or bus-a1, and becomes the name
 # of the files NAME.pem and NAME.key. ALSO are the names and addresses under which others reach
-# it, if it is a server. DAYS says how long it is valid, by default 30.
+# it, if it is a server. A bus gives its rights to any name in a certificate that it knows. DAYS says how long it is valid, by default 30.
 set -euo pipefail
 
 usage() {

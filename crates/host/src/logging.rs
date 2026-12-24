@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Level, Metadata, Subscriber};
+use tracing::{Event, Level, Metadata, Subscriber, warn};
 
 use crate::Clock;
 
@@ -19,8 +19,8 @@ struct Lines {
 /// Starts to log everything of this level or more important. The level is that of the
 /// variable `CAUDALIS_LOG`, or `info`.
 pub fn start_logging(clock: Arc<dyn Clock>) {
-    let level = std::env::var("CAUDALIS_LOG").ok();
-    let level = level.and_then(|level| level.parse().ok());
+    let wanted = std::env::var("CAUDALIS_LOG").ok();
+    let level = wanted.as_ref().and_then(|level| level.parse().ok());
     let lines = Lines {
         clock,
         level: level.unwrap_or(Level::INFO),
@@ -28,6 +28,9 @@ pub fn start_logging(clock: Arc<dyn Clock>) {
     };
     // It fails only if something logs already, and that is as good.
     let _ = tracing::subscriber::set_global_default(lines);
+    if let (Some(wanted), None) = (wanted, level) {
+        warn!(wanted, "CAUDALIS_LOG is not a level, so it is info");
+    }
 }
 
 impl Subscriber for Lines {

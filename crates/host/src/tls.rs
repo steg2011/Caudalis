@@ -53,21 +53,26 @@ impl Tls {
     }
 
     /// Reads `CAUDALIS_TLS_AUTHORITIES`, `CAUDALIS_TLS_CERTIFICATE` and `CAUDALIS_TLS_KEY`, for
-    /// programs without a configuration file. All of them or none.
+    /// programs without a configuration file. All of them, or `CAUDALIS_NO_TLS=1` alone, which
+    /// says that the program does without.
     pub fn from_environment() -> Result<Option<Self>, String> {
         Self::from_variables(|name| std::env::var_os(name).map(PathBuf::from))
     }
 
     fn from_variables(read: impl Fn(&str) -> Option<PathBuf>) -> Result<Option<Self>, String> {
         let names = ["AUTHORITIES", "CERTIFICATE", "KEY"].map(|n| format!("CAUDALIS_TLS_{n}"));
+        let without = read("CAUDALIS_NO_TLS").is_some_and(|value| value.as_os_str() == "1");
         match names.each_ref().map(|name| read(name)) {
-            [Some(authorities), Some(certificate), Some(key)] => Ok(Some(Self {
+            [Some(authorities), Some(certificate), Some(key)] if !without => Ok(Some(Self {
                 authorities,
                 certificate,
                 key,
             })),
-            [None, None, None] => Ok(None),
-            _ => Err(format!("{} belong together", names.join(", "))),
+            [None, None, None] if without => Ok(None),
+            _ => Err(format!(
+                "either {} or only CAUDALIS_NO_TLS=1 must be set",
+                names.join(", ")
+            )),
         }
     }
 
@@ -157,7 +162,8 @@ mod tests {
             let present = present.to_vec();
             Tls::from_variables(move |name| present.contains(&name).then(|| name.into()))
         };
-        assert_eq!(read(&[]), Ok(None));
+        let without = |name: &str| (name == "CAUDALIS_NO_TLS").then(|| "1".into());
+        assert_eq!(Tls::from_variables(without), Ok(None));
         let (ca, certificate, key) = (
             "CAUDALIS_TLS_AUTHORITIES",
             "CAUDALIS_TLS_CERTIFICATE",
@@ -170,7 +176,10 @@ mod tests {
             (certificate.into(), PathBuf::from(key))
         );
         // Going on without TLS when a name is misspelt would tell nobody.
+        assert!(read(&[]).is_err());
         assert!(read(&[ca]).is_err());
+        let both = |name: &str| Some(if name == "CAUDALIS_NO_TLS" { "1" } else { name }.into());
+        assert!(Tls::from_variables(both).is_err());
         assert!(read(&[ca, key]).is_err());
     }
 }

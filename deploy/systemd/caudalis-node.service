@@ -10,6 +10,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=notify
 ExecStart=/usr/bin/caudalis-node /etc/caudalis/node.conf
+# Or the certificates of the operating system could keep it from the bus. See deploy/README.md.
+Environment=SSL_CERT_FILE=/etc/caudalis/tls/node/ca.pem
 Restart=always
 RestartSec=1
 # The program says nothing once its loop has stood still for 5 s, so this makes 10 s.

@@ -6,7 +6,7 @@ After=network-online.target
 StartLimitIntervalSec=0
 
 [Container]
-Image=registry.example.net/caudalis/nats:2.12.3
+Image=registry.example.net/caudalis/nats:2.12.15
 ContainerName=caudalis-nats
 Exec=--config /etc/nats/nats.conf
 Volume=/etc/caudalis/nats.conf:/etc/nats/nats.conf:ro

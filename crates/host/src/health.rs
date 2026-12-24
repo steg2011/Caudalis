@@ -11,8 +11,10 @@ use crate::Clock;
 
 /// How long a loop may stand still before the program counts as hanging.
 pub const HANGS_AFTER: Duration = Duration::from_secs(5);
-/// How long somebody who asks may take.
+/// How long to wait for an answer.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// How long somebody may take to ask. Others wait meanwhile, and must still get an answer.
+const ASK_WITHIN: Duration = Duration::from_millis(500);
 /// The longest question. Nobody needs more.
 const LONGEST: usize = 4_096;
 
@@ -78,11 +80,14 @@ impl Health {
 
     /// One request, one answer.
     fn answer(&self, mut stream: TcpStream) -> io::Result<()> {
-        stream.set_read_timeout(Some(PATIENCE))?;
-        stream.set_write_timeout(Some(PATIENCE))?;
+        stream.set_write_timeout(Some(ASK_WITHIN))?;
+        let began = self.clock.now().uptime;
         let mut asked = Vec::new();
         let mut part = [0; 512];
         while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+            // For the whole question, not for each part of it. A timeout of zero is an error.
+            let left = ASK_WITHIN.saturating_sub(self.clock.now().uptime.since(began));
+            stream.set_read_timeout(Some(left))?;
             let read = stream.read(&mut part)?;
             if read == 0 || asked.len() + read > LONGEST {
                 return Ok(());
@@ -208,12 +213,29 @@ mod tests {
         health.turned(false);
         assert!(ask("healthz") && !ask("readyz"));
         assert!(!ask("other"));
-        // Somebody who says nothing, or never stops, does not keep others from an answer.
-        let quiet = TcpStream::connect(address).unwrap();
-        drop(quiet);
         let mut endless = TcpStream::connect(address).unwrap();
         let _ = endless.write_all(&[b'x'; 2 * LONGEST]);
         assert!(ask("healthz"));
+    }
+
+    /// Somebody who says nothing, or too little at a time, does not keep others from an answer.
+    #[test]
+    fn slow_people_do_not_hold_up_others() {
+        let clock = Arc::new(crate::SystemClock::new().unwrap());
+        let address = Health::new(clock).serve(([127, 0, 0, 1], 0).into());
+        let address = address.unwrap();
+        let _quiet = TcpStream::connect(address).unwrap();
+        assert!(probe(address, "healthz").unwrap());
+        let mut slow = TcpStream::connect(address).unwrap();
+        slow.write_all(b"GET").unwrap();
+        std::thread::spawn(move || {
+            while slow.write_all(b" ").is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        for _ in 0..3 {
+            assert!(probe(address, "healthz").unwrap());
+        }
     }
 
     /// AC3.

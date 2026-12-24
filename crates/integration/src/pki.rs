@@ -40,8 +40,8 @@ impl Pki {
     }
 
     /// One that has run out already.
-    pub fn issue_expired(&self, site: &str, name: &str) -> Tls {
-        self.run_with(&["certificate"], &[site, name], "0");
+    pub fn issue_expired(&self, site: &str, name: &str, also: &[&str]) -> Tls {
+        self.run_with(&["certificate"], &[&[site, name], also].concat(), "0");
         self.of(name)
     }
 
@@ -72,6 +72,8 @@ tls {{
   verify_and_map: true
   min_version: "1.3"
 }}
-{users}"#
+{users}
+authorization {{ users: $bus_users }}
+"#
     )
 }

@@ -28,7 +28,8 @@ sites, a witness and two field processors in Docker, for development and demonst
 - A3. The road model and the wiring of field processors are in a second file with the same
   format, until M11 moves them to Postgres.
 - A4. `GET /healthz` tells whether the program's loop turns, `GET /readyz` whether it can do its
-  work: a node, whether it serves operators; an agent, whether it is connected to a site. They
+  work: a node, whether it serves operators; an agent, whether it is connected to a site and
+  can save its state, without which it refuses every command. They
   are on an address of their own, by default on the loopback interface, need no token and tell
   nothing else. `caudalis-node health` asks them, for containers that have no other tool.
 - A5. systemd's watchdog restarts a program whose loop has not turned for 10 s. The lease and
@@ -36,18 +37,23 @@ sites, a witness and two field processors in Docker, for development and demonst
   unwell: one that is not ready is doing what it can.
 - A6. etcd and NATS run as containers through Quadlet at each node, on the host's network and
   with fixed versions. Our own programs run directly under systemd (ADR 0009).
-- A7. A lab node must never hold the lease of a production network (ADR 0010). The lease store
-  carries a mark, `lab` or `production`, that the first node writes. A node with another flag
-  asks the store for nothing else, so it never gets a lease, and it raises an alarm. Its status
-  tells the flag. Changing the flag of an installation takes a new lease store.
-- A8. Until it has read that mark, a node does not ask for the lease. It relays and shows what
-  happens on the road meanwhile.
+- A7. A lab node must never hold the lease of a production network (ADR 0010), and two nodes
+  whose configurations name different networks must not hold two leases for the same signs. So
+  the lease store carries a mark, such as `production ring-road`. Who takes the first lease
+  writes it, and every lease is taken under the condition that it is the same. A node with
+  another kind or network gets no answers and raises an alarm. A lab node does not mark a store
+  that has leases without a mark. Changing either word for an installation takes a new lease
+  store, or a person who changes the mark by hand.
+- A8. One lease store is for one installation.
 - A9. Images are accepted only with a signature, by `deploy/containers/policy.json`. The key
   there is a placeholder. The policy for labs accepts everything.
 - A10. Docker Compose is for the lab only (ADR 0009). A machine of the lab can be turned off, and
   a node can be cut off from the other nodes while it still reaches the cabinets.
 - A11. Logs go to the standard output as one line for each event, `key=value`. The level comes
   from `CAUDALIS_LOG`. M16 has the rest.
+- A12. Times in the configuration have limits, because outside them the program would break an
+  invariant without a word: a claim hold shorter than 10 s clears every plan at a restart, before
+  a site can be reached.
 
 ## Invariants touched
 
@@ -65,10 +71,11 @@ sites, a witness and two field processors in Docker, for development and demonst
   Test: `noded config::tests`, `noded road::tests`, `fp-agent config::tests`, `host settings::tests`.
 - [x] AC2 (INV-24): `/healthz` and `/readyz` tell the truth: a loop that hangs is not healthy,
   a node that catches up is healthy and not ready.
-  Test: `host the_endpoints_tell_the_truth`, and the health checks of the lab.
+  Test: `host the_endpoints_tell_the_truth`, `slow_people_do_not_hold_up_others`, `noded
+  a_node_that_is_alone_lives_and_is_not_ready`, and the health checks of the lab.
 - [x] AC3: the watchdog is fed only while the loop turns.
-  Test: `host the_watchdog_is_fed_while_the_loop_turns`.
-- [x] AC4 (INV-01): a node with another flag than the lease store never gets the lease, and
+  Test: `host the_watchdog_is_fed_while_the_loop_turns`, and `tests/program.rs` of both programs.
+- [x] AC4 (INV-01): a node of another installation than the lease store never gets the lease, and
   raises an alarm (`just integration`).
   Test: `integration inv_01_a_lab_node_never_holds_the_lease_of_a_production_network`.
 - [x] AC5: `systemd-analyze verify` accepts every unit, and Podman's generator every Quadlet
@@ -89,7 +96,14 @@ sites, a witness and two field processors in Docker, for development and demonst
 ## Handoff
 
 - **Done:** all of the plan.
-- **Next:** review by a fresh agent, then milestone M10, spec 010.
+- **Reviewed** by a fresh agent. Fixed: two spellings of a network's name gave two nodes control
+  under one epoch; the mark was read once and then believed; an agent that could not save said
+  that it was ready; settings that break an invariant were accepted; Podman was not told where
+  to find signatures; misspelt units passed the check; a slow client held up the health
+  endpoint; nothing tested the programs with a watchdog.
+- The lab prints how long a takeover takes and allows 10 s, as it shares its machine. The limit
+  of INV-26 is asserted in the scenarios of `just integration`.
+- **Next:** milestone M10, spec 010.
 - **Failing:** nothing.
 - **Blocked:** nothing.
 - Units and Quadlet files are checked by `systemd-analyze` and Podman's generator. Nobody has

@@ -37,7 +37,7 @@ plugin only for its own devices or its own lease.
 - A6. A program reads its files again for each new connection, so a certificate can be replaced
   while it runs. A server that is reloaded, and an existing connection, go on as they were.
 - A7. Every program needs a line `tls CA CERTIFICATE KEY` or a line `no-tls` that says it does
-  without. A node takes `no-tls` only in a lab. The field processor agent cannot know, so it warns.
+  without. Drivers have variables for the same. A node takes `no-tls` only in a lab. The field processor agent cannot know, so it warns.
 - A8. The operator API serves TLS with the certificate of the line `api-tls CERTIFICATE KEY`.
   Without it, it serves only the loopback interface, or a lab. Operators prove themselves with
   their token as before (spec 008).
@@ -63,18 +63,31 @@ plugin only for its own devices or its own lease.
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-05, INV-21): on a real NATS server with the users that `bus-users` writes: without
+- [x] AC1 (INV-05, INV-21): on a real NATS server with the users that `bus-users` writes: without
   a certificate, with one of another authority, or with one for a user who does not exist, nobody
   connects. A field processor cannot publish or subscribe as another, nor on any subject of
   nodes and plugins. Every subject that a program uses is allowed to it.
-- [ ] AC2: the same for a cabinet: a driver cannot speak for another driver's devices, nor
+  Test: `integration inv_05_21_each_user_of_the_bus_has_its_own_rights`,
+  `a_bus_without_users_does_not_start`, `inv_05_a_user_who_is_taken_out_is_out`. Every scenario of
+  `just integration` and `just lab-test` fails if a bus refuses one of our programs something.
+- [x] AC2: the same for a cabinet: a driver cannot speak for another driver's devices, nor
   subscribe to what they are told.
-- [ ] AC3 (INV-01): an integration cannot ask for, or listen to, another one's lease. etcd refuses
+  Test: `integration a_driver_has_only_its_own_signs`.
+- [x] AC3 (INV-01): an integration cannot ask for, or listen to, another one's lease. etcd refuses
   everybody without a certificate of its authority.
-- [ ] AC4: a client does not talk to a server that cannot prove its name, nor to one with TLS 1.2.
-- [ ] AC5: programs refuse to start without TLS as A7 and A8 say.
-- [ ] AC6: a certificate that is replaced is used for the next connection.
-- [ ] AC7: the lab runs with TLS everywhere, and `just lab-test` passes as before.
+  Test: `integration inv_05_21_each_user_of_the_bus_has_its_own_rights`,
+  `inv_01_etcd_answers_only_whom_it_trusts`.
+- [x] AC4: a client does not talk to a server that cannot prove its name, nor to one with TLS 1.2.
+  Test: `integration a_client_believes_only_the_right_server`.
+- [x] AC5: programs refuse to start without TLS as A7 and A8 say.
+  Test: `noded config::tests`, `fp-agent config::tests`, `host
+  the_variables_belong_together`, `sample-sign a_driver_does_not_go_without_tls_by_itself`, `api
+  tests/tls.rs`.
+- [x] AC6: a certificate that is replaced is used for the next connection.
+  Test: `integration a_link_uses_a_certificate_that_was_replaced`,
+  `inv_01_etcd_answers_only_whom_it_trusts`, `api a_replaced_certificate_serves_the_next_connection`.
+- [x] AC7: the lab runs with TLS everywhere, and `just lab-test` passes as before.
+  Test: `integration inv_15_26_the_lab_plays_outages`.
 
 ## Plan
 
@@ -85,7 +98,13 @@ plugin only for its own devices or its own lease.
 
 ## Handoff
 
-- **Done:** plan steps 1 to 4. M9 is merged into this branch.
-- **Next:** `just check`, `just integration` and `just lab-test`, then a fresh review.
-- **Failing:** nothing known.
+- **Done:** all of the plan.
+- **Reviewed** by a fresh agent. Fixed: a bus with an empty file of users let every certificate in;
+  a broken certificate of the operating system cut a program off from every bus; the NATS
+  version in the units had a known hole (CVE-2026-33249) and was not the one in the tests; bad
+  files and refused subjects were not in the log; a driver went without TLS if nobody said so;
+  two tests of expired certificates passed for another reason; nothing tested strangers on a
+  cabinet's bus, TLS 1.2 at our servers, or the rights of the programs in the lab.
+- **Next:** milestone M11, spec 011.
+- **Failing:** nothing.
 - **Blocked:** nothing.

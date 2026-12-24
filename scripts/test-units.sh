@@ -34,6 +34,26 @@ for file in $(grep -rhoE '/etc/caudalis/[a-z.-]+\b(/[a-z-]+)?' deploy/systemd/*.
   [ -e "$root$file" ] || fail "$file has no example in deploy/config"
 done
 
+# Podman refuses every image if it is not told where the signatures of its registry are.
+registry=$(sed -n 's/^  \(registry[^:]*\):$/\1/p' deploy/containers/registries.yaml)
+grep -q "\"$registry\"" deploy/containers/policy.json || fail "policy.json is about another registry"
+for image in $(sed -n 's/^Image=//p' deploy/containers/*.container); do
+  [[ $image == "$registry"/* ]] || fail "$image comes from another registry"
+done
+
+# What is tested is what runs.
+for image in nats etcd; do
+  ours=$(sed -nE "s/^Image=.*\/$image:v?//p" deploy/containers/*.container | sort -u)
+  grep -qE "$image:v?${ours//./\\.}(-alpine)?\"" crates/integration/src/lab.rs || fail "$image $ours is not the one in the tests"
+  others=$(grep -E "$image:v?[0-9]" deploy/lab/compose.yaml | grep -vE "$image:v?${ours//./\\.}(-alpine)?$" || true)
+  [ -z "$others" ] || fail "the lab has another version: $others"
+done
+
+# See deploy/README.md: without this, a broken file of the operating system cuts them off.
+for file in deploy/systemd/*.service deploy/config/driver-sample.env; do
+  grep -qE 'SSL_CERT_FILE=.*/ca\.pem$' "$file" || fail "$file does not set SSL_CERT_FILE"
+done
+
 generator=/usr/lib/systemd/system-generators/podman-system-generator
 if [ -x "$generator" ]; then
   made=$(QUADLET_UNIT_DIRS=$PWD/deploy/containers "$generator" --dryrun 2>"$root/errors") ||
@@ -53,6 +73,13 @@ if [ -x "$generator" ]; then
 else
   echo "units: Quadlet files not checked, there is no Podman"
 fi
+
+# systemd says nothing of a unit that another one only wants, or comes after.
+for unit in $(sed -nE 's/^(Wants|After|Requires|BindsTo)=//p' deploy/systemd/*.service deploy/containers/*.container); do
+  [[ $unit == caudalis-* ]] || continue
+  [ -e "deploy/systemd/$unit" ] || [ -e "deploy/containers/${unit%.service}.container" ] ||
+    fail "there is no $unit"
+done
 
 # Targets and mounts of the system itself are not ours to check.
 for unit in "$units"/*.service; do
