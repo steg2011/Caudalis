@@ -106,7 +106,8 @@ pub enum MaintenanceError {
     /// The state could not be saved, so nothing was changed.
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// The slot is set, but the controller would not show it.
+    /// The controller refused the value, and the slot is as it was. Or it could not be asked, or
+    /// it was a release: then that is done, and the sign will follow.
     #[error(transparent)]
     Controller(#[from] ControllerRejection),
 }
@@ -424,11 +425,14 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         // value; the other way round it would put the old one back. A new value is saved
         // as pending, because the controller may yet refuse it. A release is not: it
         // stands whatever the controller says.
-        let release = header.instruction == Instruction::Release;
+        // Nor is one that somebody at the cabinet outranks. The controller is not asked for its
+        // value, so what the controller says of the other one is not about this command.
+        let outranked = slots.local_maintenance.is_some();
+        let stands = outranked || header.instruction == Instruction::Release;
         let accepted = Device {
             applied: Some(applied),
             rejection: None,
-            slots: if release {
+            slots: if stands {
                 slots.clone()
             } else {
                 before.slots.clone()
@@ -438,7 +442,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             unsettled: before
                 .unsettled
                 .as_ref()
-                .filter(|_| release)
+                .filter(|_| stands)
                 .and_then(|unsettled| {
                     let without = change(&unsettled.without, &header)?;
                     let command = unsettled.command;
@@ -447,7 +451,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             faulty: before.faulty,
         };
         self.devices.insert(id.clone(), accepted);
-        if let Err(error) = self.save((!release).then_some((&id, &slots))) {
+        if let Err(error) = self.save((!stands).then_some((&id, &slots))) {
             error!(device = %id, epoch, plan, sequence = applied.sequence, %error, "command not applied");
             self.devices.insert(id, before);
             self.highest_epoch = highest_before;
@@ -456,7 +460,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         self.unfinished.insert(id.clone(), applied);
         self.changed.insert(id.clone());
         let value = self.wanted(&id, &slots);
-        let shown = if release {
+        let shown = if stands {
             self.drive(&id, &value)
         } else if self.driver.healthy(&id) {
             self.show_if_new(&id, &value).map(drop)
@@ -471,11 +475,13 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         let Some(device) = self.devices.get_mut(&id) else {
             return command.ack(AckResult::UnknownDevice, "");
         };
-        if let Err(rejection) = shown {
+        if let Err(rejection) = shown
+            && !outranked
+        {
             warn!(device = %id, epoch, plan, sequence = applied.sequence, %rejection, "controller refused the command");
             // The sequence stays used, and the sign keeps what it was showing.
             device.rejection = Some(rejection.to_string());
-            if !release {
+            if !stands {
                 device.unsettled = before.unsettled;
             }
             self.save_or_mark();
@@ -486,7 +492,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             }
             return command.ack(AckResult::ControllerRejected, rejection.to_string());
         }
-        if !release {
+        if !stands {
             device.slots = slots;
             device.refused = None;
         }
@@ -500,7 +506,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     }
 
     /// Sets or empties the local maintenance slot, from the cabinet. It outranks every
-    /// command from the centre.
+    /// command from the centre, so a value that the controller refuses does not stay there.
     pub fn set_maintenance(
         &mut self,
         id: &DeviceId,
@@ -512,6 +518,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             return Err(MaintenanceError::Unsuitable);
         };
         let before = device.clone();
+        let release = value.is_none();
         device.change(|slots| slots.local_maintenance.clone_from(&value));
         if let Err(error) = self.save(None) {
             self.devices.insert(id.clone(), before);
@@ -523,8 +530,23 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             .get(id)
             .map(|d| self.wanted(id, &d.slots))
             .unwrap_or_default();
-        self.drive(id, &value)?;
-        Ok(())
+        let shown = self.drive(id, &value);
+        if matches!(shown, Err(ControllerRejection::Refused(_)))
+            && !release
+            && let Some(device) = self.devices.get_mut(id)
+        {
+            device.change(|slots| {
+                slots
+                    .local_maintenance
+                    .clone_from(&before.slots.local_maintenance);
+            });
+            let value = device.slots.clone();
+            let value = self.wanted(id, &value);
+            self.save_or_mark();
+            // The sign has kept what it showed.
+            let _ = self.drive(id, &value);
+        }
+        Ok(shown?)
     }
 
     /// A session to a site has opened.

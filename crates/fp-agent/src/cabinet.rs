@@ -74,7 +74,7 @@ impl Cabinet {
     ) -> io::Result<()> {
         // The file has the right mode only a moment after it was made.
         let user = stream.peer_cred()?.uid();
-        if user != self.user && user != 0 {
+        if !may_ask(user, self.user) {
             return Err(io::Error::other(format!("user {user} may not ask")));
         }
         let question = timeout(ASK_WITHIN, read(&mut stream)).await??;
@@ -84,6 +84,11 @@ impl Cabinet {
     }
 }
 
+/// Only root, and the user of this program.
+fn may_ask(user: u32, own: u32) -> bool {
+    user == own || user == 0
+}
+
 async fn answer<D: SignDriver>(question: Question, agent: &FieldHandle<D>) -> Answer {
     let person = question.person;
     let asked = agent.ask(move |agent, _| {
@@ -91,13 +96,14 @@ async fn answer<D: SignDriver>(question: Question, agent: &FieldHandle<D>) -> An
             Some(What::Look(_)) => None,
             Some(What::Maintain(Maintain { device_id, value })) => {
                 let device = DeviceId::new(device_id);
+                let release = value.is_none();
                 let done = agent.set_maintenance(&device, value.clone());
                 let value = value.as_ref().map_or_else(|| "released".into(), in_words);
                 match &done {
                     Ok(()) => info!(%device, person, value, "local maintenance"),
                     Err(error) => warn!(%device, person, value, %error, "local maintenance"),
                 }
-                done.err().map(explain)
+                done.err().map(|error| explain(error, release))
             }
             None => Some("this release does not know that question".to_owned()),
         };
@@ -118,10 +124,14 @@ async fn answer<D: SignDriver>(question: Question, agent: &FieldHandle<D>) -> An
     }
 }
 
-fn explain(error: MaintenanceError) -> String {
+fn explain(error: MaintenanceError, release: bool) -> String {
+    use crate::ControllerRejection::{NoAnswer, Unreachable};
     match error {
-        // The slot is taken, and the agent asks the controller again and again.
-        MaintenanceError::Controller(error) => {
+        // The agent asks the controller again and again.
+        MaintenanceError::Controller(error) if release => {
+            format!("the sign is released, but does not show what the centre wants yet: {error}")
+        }
+        MaintenanceError::Controller(error @ (Unreachable(_) | NoAnswer(_))) => {
             format!("the sign is yours, but does not show that yet: {error}")
         }
         error => format!("nothing has changed: {error}"),
@@ -255,5 +265,17 @@ fn in_words(value: &OutputValue) -> String {
             _ => format!("lane {lane}"),
         },
         None => "nothing".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AC3. The mode of the file says the same, but only a moment after it was made.
+    #[test]
+    fn nobody_else_may_ask() {
+        assert!(may_ask(7, 7) && may_ask(0, 7));
+        assert!(!may_ask(8, 7) && !may_ask(7, 0));
     }
 }
