@@ -142,6 +142,8 @@ pub struct Api {
 impl Api {
     /// Serves a node, on a thread of its own (spec 008, A4).
     pub fn start(site: impl Site, config: ApiConfig) -> std::io::Result<Self> {
+        // Here, so that no alarm is missed from now on.
+        let events = site.events().map_err(std::io::Error::other)?;
         // Here, so that the caller learns of an address that cannot be used.
         let listener = std::net::TcpListener::bind(config.listen)?;
         listener.set_nonblocking(true)?;
@@ -160,7 +162,7 @@ impl Api {
                     Err(error) => return error!(%error, "operator API not started"),
                 };
                 tokio::select! {
-                    () = run(site, config.operators, listener, config.tls) => {}
+                    () = run(site, events, config.operators, listener, config.tls) => {}
                     _ = stopped => {}
                 }
             });
@@ -193,13 +195,11 @@ impl Drop for Api {
 
 async fn run(
     site: impl Site,
+    events: broadcast::Receiver<NodeEvent>,
     operators: Operators,
     listener: TcpListener,
     tls: Option<(PathBuf, PathBuf)>,
 ) {
-    let Ok(events) = site.events() else {
-        return;
-    };
     let app = Arc::new(App {
         site,
         operators,
