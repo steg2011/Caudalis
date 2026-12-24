@@ -40,6 +40,9 @@ pub struct SiteConfig {
     pub handover_timeout: Duration,
     /// The settings of queue protection, which runs in shadow.
     pub speed_rules: SpeedRules,
+    /// What this build is called. Nodes count for each release apart how they compare with it
+    /// (ADR 0011).
+    pub release: String,
 }
 
 impl Default for SiteConfig {
@@ -49,6 +52,7 @@ impl Default for SiteConfig {
             reconcile_every: Duration::from_secs(5),
             handover_timeout: Duration::from_millis(500),
             speed_rules: PROVISIONAL_SPEED_RULES,
+            release: env!("CARGO_PKG_VERSION").to_owned(),
         }
     }
 }
@@ -175,7 +179,8 @@ pub enum Alarm {
         corridor: CorridorId,
     },
     /// This node's release gives other results than the active node's, from the same
-    /// measurements. It must not take control (ADR 0011).
+    /// measurements. The newer of the two must not take control (ADR 0011). Which is wrong
+    /// is for people to find out.
     ShadowMismatch {
         /// Where.
         corridor: CorridorId,
@@ -275,7 +280,7 @@ impl<S: LogStore> SiteCore<S> {
         planner: PlanState,
     ) -> Self {
         Self {
-            shadow: Shadow::new(config.speed_rules.clone()),
+            shadow: Shadow::new(config.speed_rules.clone(), config.release.clone()),
             config,
             commander,
             live: LiveState::default(),
@@ -372,9 +377,19 @@ impl<S: LogStore> SiteCore<S> {
         self.shadow.limits(corridor)
     }
 
-    /// How this node's algorithms compare with those of the active node.
-    pub fn shadow_counts(&self) -> ShadowCounts {
-        self.shadow.counts()
+    /// How this node's algorithms compare with those of an active node of that release.
+    pub fn shadow_counts(&self, release: &str) -> ShadowCounts {
+        self.shadow.counts(&self.planner.road, release)
+    }
+
+    /// The releases that this node has been compared with.
+    pub fn shadow_releases(&self) -> impl Iterator<Item = &str> {
+        self.shadow.releases()
+    }
+
+    /// What this build is called.
+    pub fn release(&self) -> &str {
+        &self.config.release
     }
 
     /// Runs the algorithms on what has been measured. The active node has the others repeat
@@ -485,6 +500,7 @@ impl<S: LogStore> SiteCore<S> {
     /// Replaces the road model. Plans already confirmed are not touched (INV-18).
     pub fn load_road(&mut self, road: RoadModel) {
         self.plan_event(PlanEvent::Road(road));
+        self.shadow.on_road();
     }
 
     /// Works out a response to an incident, whether a person or a detector reported it.

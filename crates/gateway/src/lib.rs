@@ -90,28 +90,42 @@ impl Gateway {
     /// Field processors are in the lower-trust zone, so a report is relayed to the core
     /// only if this returns true (ADR 0004).
     pub fn authorises(&self, from: &FieldProcessorId, device: &str) -> bool {
-        let allowed = self.routes.get(device) == Some(from);
+        let allowed = self.owns(from, device);
         if !allowed {
             warn!(field_processor = %from, device, "report for a device it does not own");
         }
         allowed
     }
 
+    fn owns(&self, from: &FieldProcessorId, device: &str) -> bool {
+        self.routes.get(device) == Some(from)
+    }
+
+    /// One line however many there were, so that a field processor cannot flood the log.
+    fn dropped(from: &FieldProcessorId, count: usize) {
+        if count > 0 {
+            warn!(field_processor = %from, count, "reports for devices it does not own");
+        }
+    }
+
     /// Keeps the measurements that the sender may speak for.
     pub fn filter_telemetry(&self, from: &FieldProcessorId, mut telemetry: Telemetry) -> Telemetry {
         from.as_str().clone_into(&mut telemetry.field_processor_id);
-        telemetry
-            .measurements
-            .retain(|measured| self.authorises(from, &measured.station_id));
+        let measurements = &mut telemetry.measurements;
+        let all = measurements.len();
+        measurements.retain(|measured| self.owns(from, &measured.station_id));
+        Self::dropped(from, all - measurements.len());
         telemetry
     }
 
     /// Keeps the parts of a report that the sender may speak for.
     pub fn filter_report(&self, from: &FieldProcessorId, mut report: StateReport) -> StateReport {
         from.as_str().clone_into(&mut report.field_processor_id);
+        let all = report.devices.len();
         report
             .devices
-            .retain(|device| self.authorises(from, &device.device_id));
+            .retain(|device| self.owns(from, &device.device_id));
+        Self::dropped(from, all - report.devices.len());
         report
     }
 }
@@ -120,7 +134,7 @@ impl Gateway {
 mod tests {
     use super::*;
     use caudalis_proto::field::output_value::Value;
-    use caudalis_proto::field::{DeviceReport, SourceClass};
+    use caudalis_proto::field::{DeviceReport, Measurement, SourceClass};
 
     fn gateway() -> Gateway {
         let routes = [("s1", "fp1"), ("s2", "fp2")];
@@ -212,5 +226,18 @@ mod tests {
         let kept = gateway().filter_report(&"fp1".into(), report);
         assert_eq!(kept.field_processor_id, "fp1");
         assert_eq!(kept.devices, [about("s1")]);
+
+        // INV-21: nor measure for another's detector.
+        let measured = |station: &str| Measurement {
+            station_id: station.into(),
+            ..Measurement::default()
+        };
+        let telemetry = Telemetry {
+            field_processor_id: "fp2".into(),
+            measurements: vec![measured("s1"), measured("s2")],
+        };
+        let kept = gateway().filter_telemetry(&"fp1".into(), telemetry);
+        assert_eq!(kept.field_processor_id, "fp1");
+        assert_eq!(kept.measurements, [measured("s1")]);
     }
 }

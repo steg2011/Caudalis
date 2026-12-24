@@ -337,7 +337,7 @@ fn inv_30_shadow_steps_are_compared() {
         let ask = lab.node(node).unwrap();
         let ask = ask.ask(|core, _| {
             let limits = core.shadow_limits(&"north".into()).to_vec();
-            (core.shadow_counts(), limits)
+            (core.shadow_counts(core.release()), limits)
         });
         lab.runtime.block_on(ask).unwrap()
     };
