@@ -16,6 +16,9 @@ The answer says why. Nothing has changed.
 | "does not answer, but could take control" | Bring that node back, or take it out of `cli.conf` if it is off for good |
 | "is not ready to take over" | [A node](nodes.md#a-node-is-gone) |
 | "has repeated 40 of 360 steps" | Wait. All of them take an hour |
+| "has not worked beside release … yet", "has measured the same … in 40 of 360 steps" | The same: wait |
+| "would set other limits now than the node in control, or lacks its measurements" | Try again after a minute. If it stays, its detectors or its bus do not deliver |
+| "no node at site b is ready to take over" | [A node](nodes.md#a-node-is-gone) |
 | "it worked out something else" | Never go around this. Put the old release or road back at that site, and find out what is different |
 | "Can both reach the database?" | The two sites have not heard of the same road. Look at the way of each node to it |
 | "runs road …, and … beside it runs …" | One node has not taken the version: [The road](road.md#a-version-is-refused) |
@@ -43,9 +46,9 @@ already there.
 ## Back after an upgrade
 
 `caudalis handover a`, where the old release still runs. It is not compared and needs only one node there
-that is ready. This works for as long as that site stays as it was. If the program says that the way
-back is shut, it names the reason: most often no node there is ready.
+that is ready. This works for as long as that site stays as it was. `caudalis upgrade` says beforehand whether
+the way back is open. If it is shut, it names the reason: most often no node there is ready.
 
 After it, put the old release back at site b as well, and report what was wrong.
 
-Tried by: `a_way_back_that_is_shut_is_told`
+Tried by: `inv_28_30_an_upgrade_goes_from_one_site_to_the_other`

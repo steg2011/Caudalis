@@ -1,6 +1,8 @@
 # Alarms
 
-Operators see alarms in their console, and `caudalis history events` lists old ones. The metric
+Operators see alarms in their console. Each node shows only its own, and forgets them when it stops, so
+those of a node in the background are seen only by whoever asks that node. A node that is not ready lets
+no console in: look in its journal. `caudalis history events FROM UNTIL` lists old ones. The metric
 `caudalis_alarms_total` counts them by kind. The headings below are the kinds.
 
 ## not_acknowledged
@@ -13,7 +15,8 @@ event log says.
 without its part.
 
 **Do.** Look at the signs that are named, by camera if you can. The plan is only complete with all of
-them. Ask for a new proposal, which is worked out around signs that are silent or dark. Then see
+them. Ask for a new proposal, which is worked out around signs that are silent or dark. If it was the
+clearing of a plan that was not confirmed, the sign still shows its part: clear the same plan again. Then see
 [A sign does not obey](signs.md#a-sign-does-not-obey).
 
 ## rejected
@@ -103,7 +106,10 @@ why.
 
 **By itself.** It goes on with the last version that worked.
 
-**Do.** See [A version is refused](road.md#a-version-is-refused).
+**Do.** See [A version is refused](road.md#a-version-is-refused). Two texts are about something else.
+"the database knows only an older assignment than this node" comes after a restore of the database:
+[The database is gone](databases.md#the-database-with-the-versions-of-the-road-is-gone). "nobody knows which site is in control" comes when etcd does not
+answer: [Nobody is in control](nobody-in-control.md).
 
 ## log_disk_failed
 
