@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use caudalis_control::{PlanState, RoadModel};
@@ -18,12 +19,14 @@ use caudalis_host::{
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest};
 use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, Welcome};
 use caudalis_proto::log::PeerMessage;
+use caudalis_proto::plugin::{LeaseAnswer, LeaseRequest};
 use caudalis_proto::{FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::LogFile;
+use crate::plugin_lease::{self, WriteLimit};
 
 /// The core of a node that keeps its log in a file.
 pub type Core = SiteCore<LogFile>;
@@ -32,6 +35,10 @@ pub type Core = SiteCore<LogFile>;
 const TICK: Duration = Duration::from_millis(20);
 /// A field processor that has not said hello for this long is gone.
 const SESSION_TIMEOUT: Duration = Duration::from_secs(2);
+/// How many lease requests of one integration may be under way.
+const PLUGIN_REQUESTS: usize = 4;
+/// How long to wait for a member of the lease store before the next request goes to another.
+const PLUGIN_STORE_TIMEOUT: Duration = Duration::from_millis(250);
 /// The lease manager has long given up on a reply that takes this long.
 const STORE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How many messages, requests or events may wait.
@@ -65,6 +72,8 @@ pub struct NodeConfig {
     pub log: PathBuf,
     /// Settings of the core.
     pub site: SiteConfig,
+    /// The integrations that may ask for a lease here (spec 007).
+    pub plugins: BTreeSet<String>,
 }
 
 /// The node could not start.
@@ -115,6 +124,9 @@ pub enum NodeEvent {
 #[error("the node has stopped")]
 pub struct Stopped;
 
+/// The name of an integration, and what to tell it.
+type PluginAnswer = (String, LeaseAnswer);
+
 type Request = Box<dyn FnOnce(&mut Core, Now) -> Vec<Dispatch> + Send>;
 
 /// Talks to a running node. The node stops when the last handle is gone.
@@ -163,6 +175,7 @@ pub struct Runner {
     node: Node,
     inbox: mpsc::Receiver<Incoming>,
     replies: mpsc::Receiver<StoreReply>,
+    plugin_answers: mpsc::Receiver<PluginAnswer>,
     requests: mpsc::Receiver<Request>,
 }
 
@@ -180,6 +193,9 @@ pub async fn start(
     }
     for field in config.routes.values() {
         token(field.as_str())?;
+    }
+    for plugin in &config.plugins {
+        token(plugin)?;
     }
     let now = clock.now();
     let store = EtcdStore::new(&config.etcd).await?;
@@ -211,6 +227,7 @@ pub async fn start(
     );
     let (inbox_sender, inbox) = mpsc::channel(CAPACITY);
     let (reply_sender, replies) = mpsc::channel(CAPACITY);
+    let (plugin_answers, answers) = mpsc::channel(CAPACITY);
     let (request_sender, requests) = mpsc::channel(CAPACITY);
     let (events, _) = broadcast::channel(CAPACITY);
     let handle = NodeHandle {
@@ -230,6 +247,7 @@ pub async fn start(
                 subject::ack("*"),
                 subject::report("*"),
                 subject::telemetry("*"),
+                subject::plugin_lease("*"),
             ]
         } else {
             Vec::new()
@@ -249,16 +267,28 @@ pub async fn start(
         gateway: Gateway::new(config.routes),
         id: config.id,
         site,
+        sites: config.nodes.values().map(|n| n.site.clone()).collect(),
         nodes: config.nodes,
         clock,
         core,
         store,
         sessions: BTreeMap::new(),
+        plugins: config
+            .plugins
+            .into_iter()
+            .map(|name| {
+                let limit = Arc::new(Semaphore::new(PLUGIN_REQUESTS));
+                (name, (limit, WriteLimit::default()))
+            })
+            .collect(),
+        plugin_answers,
+        member: Arc::default(),
         store_replies: reply_sender,
         events,
     };
     let runner = Runner {
         node,
+        plugin_answers: answers,
         inbox,
         replies,
         requests,
@@ -277,6 +307,10 @@ impl Runner {
             tokio::select! {
                 _ = tick.tick() => self.node.on_tick(),
                 Some(reply) = self.replies.recv() => self.node.on_store_reply(&reply),
+                Some((plugin, answer)) = self.plugin_answers.recv() => {
+                    let to = self.node.id.clone();
+                    self.node.send(&to, subject::plugin_answer(plugin), &answer);
+                }
                 Some(message) = self.inbox.recv() => self.node.on_message(message),
                 request = self.requests.recv() => match request {
                     Some(request) => self.node.on_request(request),
@@ -301,6 +335,7 @@ struct Session {
 struct Node {
     id: NodeId,
     site: SiteId,
+    sites: BTreeSet<SiteId>,
     nodes: BTreeMap<NodeId, NodeAddress>,
     fields: BTreeSet<FieldProcessorId>,
     clock: Arc<dyn Clock>,
@@ -309,6 +344,11 @@ struct Node {
     store: EtcdStore,
     links: BTreeMap<NodeId, Link>,
     sessions: BTreeMap<FieldProcessorId, Session>,
+    /// Limits how much each integration may ask at once.
+    plugins: BTreeMap<String, (Arc<Semaphore>, WriteLimit)>,
+    plugin_answers: mpsc::Sender<PluginAnswer>,
+    /// The etcd member to ask for plugins. Moves on when one does not answer.
+    member: Arc<AtomicUsize>,
     store_replies: mpsc::Sender<StoreReply>,
     events: broadcast::Sender<NodeEvent>,
 }
@@ -337,6 +377,40 @@ impl Node {
             let asked = tokio::time::timeout(STORE_TIMEOUT, store.ask(&request));
             if let Ok(Some(reply)) = asked.await {
                 let _ = replies.send(reply).await;
+            }
+        });
+    }
+
+    /// Asks the lease store for an integration.
+    fn lease_for_plugin(&mut self, plugin: &str, asked: LeaseRequest) {
+        let now = self.clock.now().uptime;
+        let Some((limit, writes)) = self.plugins.get_mut(plugin) else {
+            return warn!(plugin, "a plugin that is not configured asks for a lease");
+        };
+        let request = plugin_lease::to_store(plugin, &self.id, &self.site, &self.sites, &asked);
+        let Some(mut request) = request else {
+            return warn!(plugin, "a lease request that makes no sense");
+        };
+        let Ok(permit) = limit.clone().try_acquire_owned() else {
+            return debug!(plugin, "too many lease requests at once");
+        };
+        if !writes.allows(now, &request) {
+            return warn!(plugin, "it takes and releases its lease too often");
+        }
+        let (store, answers) = (self.store.clone(), self.plugin_answers.clone());
+        let (member, plugin) = (self.member.clone(), plugin.to_owned());
+        tokio::spawn(async move {
+            let _permit = permit;
+            let first = member.load(Ordering::Relaxed);
+            request.endpoint = first % store.members();
+            let reply = tokio::time::timeout(PLUGIN_STORE_TIMEOUT, store.ask(&request)).await;
+            if let Ok(Some(reply)) = reply {
+                let answer = plugin_lease::to_answer(&plugin, &asked, reply.outcome);
+                let _ = answers.send((plugin, answer)).await;
+            } else {
+                // Only once, if several fail together.
+                let (order, next) = (Ordering::Relaxed, first.wrapping_add(1));
+                let _ = member.compare_exchange(first, next, order, order);
             }
         });
     }
@@ -411,6 +485,9 @@ impl Node {
                 .map(|telemetry| self.core.on_telemetry(self.clock.now().wall, &telemetry)),
             (Some("node"), _, Some("peer")) => PeerMessage::decode(payload)
                 .map(|message| self.core.on_peer(self.clock.now().uptime, &message)),
+            (Some("plugin"), Some(plugin), Some("lease")) => {
+                LeaseRequest::decode(payload).map(|request| self.lease_for_plugin(plugin, request))
+            }
             (Some("field"), Some(field), Some(what)) => {
                 let Some(field) = self.fields.get(field).cloned() else {
                     warn!(field_processor = field, "message from a stranger");

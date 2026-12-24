@@ -73,6 +73,48 @@ pub mod subject {
         format!("node.{node}.telemetry")
     }
 
+    /// Field processor to driver: show a value (spec 007, A2). `*` for any device.
+    pub fn show(driver: impl Display, device: impl Display) -> String {
+        format!("driver.{driver}.{device}.show")
+    }
+
+    /// Driver to field processor: it is shown, or not. `*` for any device.
+    pub fn shown(driver: impl Display, device: impl Display) -> String {
+        format!("driver.{driver}.{device}.shown")
+    }
+
+    /// Driver to field processor: the state of its signs.
+    pub fn driver_status(driver: impl Display) -> String {
+        format!("driver.{driver}.status")
+    }
+
+    /// The driver and the device in a subject about one device.
+    pub fn driver_and_device(subject: &str) -> Option<(&str, &str)> {
+        let mut parts = subject.strip_prefix("driver.")?.split('.');
+        let (driver, device) = (parts.next()?, parts.next()?);
+        parts.next().map(|_| (driver, device))
+    }
+
+    /// The driver that a message is from.
+    pub fn driver(subject: &str) -> Option<&str> {
+        subject.strip_prefix("driver.")?.split('.').next()
+    }
+
+    /// Integration to its node: an operation on its lease. `*` for any of them.
+    pub fn plugin_lease(plugin: impl Display) -> String {
+        format!("plugin.{plugin}.lease")
+    }
+
+    /// Node to integration: the answer.
+    pub fn plugin_answer(plugin: impl Display) -> String {
+        format!("plugin.{plugin}.answer")
+    }
+
+    /// The integration that a message to a node is from.
+    pub fn plugin(subject: &str) -> Option<&str> {
+        subject.strip_prefix("plugin.")?.split('.').next()
+    }
+
     /// Core to core: replication of the event log.
     pub fn node_peer(node: impl Display) -> String {
         format!("node.{node}.peer")

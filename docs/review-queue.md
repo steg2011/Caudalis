@@ -18,7 +18,7 @@ value it takes one from the configuration.
 | Claim hold time when both sites are unreachable | `claim_hold` in `AgentConfig`. Provisional default 60 s, `PROVISIONAL_CLAIM_HOLD`. |
 | Plan acknowledgement timeout | `plan_timeout` in `SiteConfig`. Provisional default 3 s, `PROVISIONAL_PLAN_TIMEOUT`. |
 | How long the algorithm slot is kept then (not listed in `docs/architecture.md`, but no document gives it) | `algorithm_timeout` in `AgentConfig`. Provisional default 20 s, `PROVISIONAL_ALGORITHM_TIMEOUT`. |
-| Who may sign plugins | Not reached yet. |
+| Who may sign plugins | Not reached yet. Plugins exist since M7 and are not signed. |
 | Operator identity and sessions | Not reached yet. |
 | Operator UI stack | Out of scope of this run. |
 
@@ -103,7 +103,7 @@ value it takes one from the configuration.
 - **Read first:** `crates/node/src/host.rs`, `crates/etcd/src/lib.rs`, then
   `crates/integration/tests/scenarios.rs`.
 
-## M6 One control algorithm in shadow
+## M6 One control algorithm in shadow: pull request 7, merged 2026-12-24 as 4d91657
 
 - **Added:** detector measurements from the field processors to both sites, queue protection
   by speed limits as a pure function, and a comparator. The active node publishes each step
@@ -117,3 +117,22 @@ value it takes one from the configuration.
 - **To think about:** a release that changes the algorithm on purpose never passes the gate,
   because ADR 0011 allows no override. That needs a decision before the first such release.
 - **Read first:** `crates/control/src/speed.rs`, `crates/core/src/shadow.rs`.
+
+## M7 Plugin SDK and a sample driver
+
+- **Added:** the public contract `caudalis/plugin/v1`, `crates/plugin-sdk` for drivers and for
+  integrations that may run only once, `caudalis-conformance` to check a driver in any
+  language, the agent's link to driver processes, and `plugins/sample-sign`.
+- **Confirm:** 007 A1 (drivers run in the cabinet, over a NATS server there), A3 (the agent
+  waits up to 300 ms for a driver, and does nothing else meanwhile), A4 (no answer counts as
+  a refusal, and a sign that shows something else is corrected within about a second), A7 (an
+  integration gets its lease through its node, not from etcd).
+  Also A14 (an acknowledged command can be lost if the power fails within a tenth of a second and
+  the controller then refuses it) and A13 (how patiently a sign is corrected that shows the wrong thing, and that refusing
+  controllers are asked in turn, one a second, not each of them every second).
+- **Review found and fixed:** a driver that started later than the agent left signs dark for good
+  and lost an acknowledged command; a status could make the agent undo its own command; a slow
+  driver cost the sessions with both sites.
+- **Not decided here:** who may sign plugins. Nothing is signed yet.
+- **Read first:** `crates/proto/proto/caudalis/plugin/v1/plugin.proto`, then
+  `crates/fp-agent/src/driver_link.rs` and `crates/plugin-sdk/src/single.rs`.

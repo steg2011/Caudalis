@@ -249,6 +249,7 @@ dependencies = [
  "caudalis-host",
  "caudalis-lease",
  "caudalis-node",
+ "caudalis-plugin-sdk",
  "caudalis-proto",
  "caudalis-sim",
  "etcd-client",
@@ -275,7 +276,19 @@ dependencies = [
  "caudalis-host",
  "caudalis-lease",
  "caudalis-proto",
+ "ring",
  "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "caudalis-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "caudalis-host",
+ "caudalis-lease",
+ "caudalis-proto",
  "tokio",
  "tracing",
 ]
@@ -289,6 +302,18 @@ dependencies = [
  "prost-build",
  "prost-types",
  "thiserror",
+]
+
+[[package]]
+name = "caudalis-sample-sign"
+version = "0.1.0"
+dependencies = [
+ "caudalis-fp-agent",
+ "caudalis-host",
+ "caudalis-integration",
+ "caudalis-plugin-sdk",
+ "caudalis-proto",
+ "tokio",
 ]
 
 [[package]]

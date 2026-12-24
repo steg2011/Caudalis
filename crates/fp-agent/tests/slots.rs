@@ -25,6 +25,10 @@ struct Cabinet {
     /// Every change of display, in order.
     changes: Vec<(DeviceId, OutputValue)>,
     refuses: BTreeSet<OutputKey>,
+    /// There is no way to the controllers.
+    unreachable: bool,
+    /// How often a controller refused.
+    refusals: u32,
     dark: bool,
     disk: Option<Bytes>,
     disk_full: bool,
@@ -45,8 +49,12 @@ struct Bench(Rc<RefCell<Cabinet>>);
 impl SignDriver for Bench {
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection> {
         let mut cabinet = self.0.borrow_mut();
+        if cabinet.unreachable {
+            return Err(ControllerRejection::Unreachable("no driver".into()));
+        }
         if cabinet.refuses.contains(&key(value)) {
-            return Err(ControllerRejection("bad frame".into()));
+            cabinet.refusals += 1;
+            return Err(ControllerRejection::Refused("bad frame".into()));
         }
         let before = cabinet.showing.insert(device.clone(), value.clone());
         if before.as_ref() != Some(value) {
@@ -788,4 +796,118 @@ fn inv_01_an_epoch_that_could_not_be_saved_is_not_remembered() {
     assert_eq!(agent.highest_epoch(), 0);
     bench.0.borrow_mut().disk_full = false;
     apply(&mut agent, &command);
+}
+
+/// Spec 007, AC9: a command that was acknowledged is not lost because the driver starts later
+/// than the agent.
+#[test]
+fn inv_12_15_a_command_waits_for_a_driver_that_starts_late() {
+    let restart = |sign_accepts: bool, restarts: u64| {
+        let (bench, mut centre) = (Bench::default(), Centre::default());
+        let mut agent = bench.start(0);
+        apply(&mut agent, &centre.operator("s1", Some(kmh(80))));
+        let last = centre.operator("s1", Some(kmh(60)));
+        apply(&mut agent, &last);
+        // Nothing has been saved since the sign showed it, so the disk has it as pending.
+        bench.0.borrow_mut().unreachable = true;
+        for restart in 0..restarts {
+            drop(agent);
+            agent = bench.start(restart * 1_000);
+            agent.on_tick(at(restart * 1_000 + 500));
+            // The agent does not know how that command ended, and does not pretend to.
+            let ack = agent.on_command(WALL, &last);
+            assert_eq!(ack.result(), AckResult::StorageFailed);
+            assert_eq!(bench.showing("s1"), kmh(60));
+        }
+        let changes = bench.changes();
+        bench.0.borrow_mut().unreachable = false;
+        if !sign_accepts {
+            bench.refuse(&kmh(60));
+        }
+        agent.on_tick(at(10_000));
+        (bench, agent, last, changes)
+    };
+    for restarts in [1, 2] {
+        let (bench, mut agent, last, changes) = restart(true, restarts);
+        assert_eq!((bench.showing("s1"), bench.changes()), (kmh(60), changes));
+        assert_eq!(agent.slots("s1").unwrap().operator, Some(kmh(60)));
+        let ack = agent.on_command(WALL, &last);
+        assert_eq!(ack.result(), AckResult::AlreadyApplied);
+
+        // Or it turns out that the controller refuses it.
+        let (bench, mut agent, last, _) = restart(false, restarts);
+        assert_eq!(bench.showing("s1"), kmh(80));
+        assert_eq!(agent.slots("s1").unwrap().operator, Some(kmh(80)));
+        let ack = agent.on_command(WALL, &last);
+        assert_eq!(ack.result(), AckResult::ControllerRejected);
+        // That is on the disk too.
+        drop(agent);
+        bench.accept_everything();
+        let agent = bench.start(20_000);
+        assert_eq!(agent.output("s1"), Some(&kmh(80)));
+    }
+}
+
+/// INV-16 goes before a command that is not settled: what is given up does not come back.
+#[test]
+fn inv_16_an_unsettled_command_is_given_up_with_the_rest() {
+    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let mut agent = bench.start(0);
+    apply(&mut agent, &centre.operator("s1", Some(kmh(80))));
+    apply(&mut agent, &centre.operator("s1", Some(kmh(60))));
+    drop(agent);
+    bench.0.borrow_mut().unreachable = true;
+    let mut agent = bench.start(0);
+    agent.on_tick(at(HOLD));
+    bench.0.borrow_mut().unreachable = false;
+    bench.refuse(&kmh(60));
+    agent.on_tick(at(HOLD + 1_000));
+    assert_eq!(agent.slots("s1").unwrap().operator, None);
+    assert_eq!(bench.showing("s1"), kmh(100));
+}
+
+/// Somebody at the cabinet goes before a command that is not settled.
+#[test]
+fn inv_10_maintenance_stands_whatever_becomes_of_an_unsettled_command() {
+    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let mut agent = bench.start(0);
+    apply(&mut agent, &centre.operator("s1", Some(kmh(60))));
+    drop(agent);
+    bench.0.borrow_mut().unreachable = true;
+    let mut agent = bench.start(0);
+    let set = agent.set_maintenance(&"s1".into(), Some(kmh(50)));
+    assert!(set.is_err());
+    bench.0.borrow_mut().unreachable = false;
+    bench.refuse(&kmh(50));
+    agent.on_tick(at(1_000));
+    bench.accept_everything();
+    agent.on_tick(at(2_000));
+    assert_eq!(bench.showing("s1"), kmh(50));
+}
+
+/// Spec 007, AC11: controllers that refuse are asked in turn, one a second, because each may
+/// take its time to say no.
+#[test]
+fn refused_signs_are_asked_again_one_at_a_time() {
+    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let mut agent = bench.start(0);
+    let closed = lane(LaneState::Closed);
+    apply(&mut agent, &centre.plan("s1", "p", Some(kmh(60))));
+    apply(&mut agent, &centre.plan("l1", "p", Some(closed)));
+    // What is left after a release is refused.
+    bench.refuse(&kmh(100));
+    bench.refuse(&lane(LaneState::Open));
+    for device in ["s1", "l1"] {
+        agent.on_command(WALL, &centre.plan(device, "p", None));
+    }
+    let refusals = bench.0.borrow().refusals;
+    for second in 1..=6 {
+        agent.on_tick(at(second * 1_000));
+    }
+    assert_eq!(bench.0.borrow().refusals, refusals + 6);
+    // Both had their turn, and each comes back once it can.
+    bench.accept_everything();
+    agent.on_tick(at(7_000));
+    assert_eq!(bench.showing("s1"), kmh(100));
+    assert_eq!(bench.showing("l1"), lane(LaneState::Open));
 }

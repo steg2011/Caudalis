@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "plugins/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,8 +16,10 @@ caudalis-etcd = { path = "crates/etcd" }
 caudalis-fp-agent = { path = "crates/fp-agent" }
 caudalis-gateway = { path = "crates/gateway" }
 caudalis-host = { path = "crates/host" }
+caudalis-integration = { path = "crates/integration" }
 caudalis-lease = { path = "crates/lease" }
 caudalis-node = { path = "crates/node" }
+caudalis-plugin-sdk = { path = "crates/plugin-sdk" }
 caudalis-sim = { path = "crates/sim" }
 caudalis-proto = { path = "crates/proto" }
 
@@ -29,6 +31,7 @@ proptest = "1"
 prost = "0.14"
 prost-build = "0.14"
 prost-types = "0.14"
+ring = "0.17"
 thiserror = "2"
 tokio = "1"
 tracing = "0.1"

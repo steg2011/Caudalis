@@ -1,0 +1,137 @@
+syntax = "proto3";
+
+package caudalis.plugin.v1;
+
+import "caudalis/field/v1/field.proto";
+
+// The contract for plugins, version 1 (ADR 0010, spec 007). It is public: third parties
+// write plugins against it, so it only ever grows.
+//
+// A driver runs in the cabinet and listens on `driver.<driver>.<device>.show`.
+
+// Field processor to driver: show a value.
+//
+// The driver answers with `Shown` on `driver.<driver>.<device>.shown`, once the controller
+// has done it or refused, and within 300 ms. A value that the sign shows already must not
+// blank it. Requests are carried out in the order in which they arrive. One for a device that
+// the driver does not have, or for a value that the sign cannot show, is refused.
+message Show {
+  // Rises by one with each request of one run of the field processor agent, from 1. After a
+  // restart of the agent it starts again, so nothing may be dropped for having a low number.
+  uint64 request = 1;
+  // Tells runs of the agent apart.
+  uint64 agent = 2;
+  caudalis.field.v1.OutputValue value = 3;
+}
+
+// Driver to field processor: the answer to `Show`.
+message Shown {
+  // Both from the request.
+  uint64 request = 1;
+  uint64 agent = 2;
+  // Why the controller refused, for an operator to read. Then the sign still shows what it
+  // showed before. Empty if it now shows the value.
+  string refusal = 3;
+}
+
+// Driver to field processor, twice a second on `driver.<driver>.status`. It has every device
+// of the driver.
+message DriverStatus {
+  // The last request carried out or refused. Zero for none.
+  uint64 request = 1;
+  uint64 agent = 2;
+  repeated SignStatus signs = 3;
+}
+
+message SignStatus {
+  string device_id = 1;
+  // What the sign shows, as the controller says. Absent if it is dark or unknown. If it shows
+  // what was last asked for, this must be exactly that value: a text in the same spelling, not
+  // as the sign draws it. A sign that shows something else is asked again.
+  //
+  // For a controller that cannot be read back, give what it last accepted.
+  caudalis.field.v1.OutputValue shows = 2;
+  // The controller answers and reports no fault.
+  bool healthy = 3;
+}
+
+// An integration that may run only once, to its node, on `plugin.<plugin>.lease`. The node
+// carries it out on the lease of that plugin and no other.
+//
+// Stop acting well before `remaining_ms` is over: 500 ms before the end leaves room for clocks
+// that run at different speeds. Acquires and releases together are limited to 10 at once and
+// one a second after that; any more get no answer.
+message LeaseRequest {
+  // Comes back in the answer.
+  uint64 request = 1;
+  // Random, new at each start.
+  uint64 instance = 2;
+  // Names the caller's present or next tenure. Never zero, random at the start, and a new one
+  // after each tenure that has ended.
+  uint64 lease = 3;
+  oneof operation {
+    LeaseRead read = 4;
+    LeaseAcquire acquire = 5;
+    LeaseRenew renew = 6;
+    LeaseRelease release = 7;
+  }
+}
+
+// Who holds it?
+message LeaseRead {}
+
+// Take it if it is free. If the caller holds it already, the answer is the same.
+message LeaseAcquire {
+  // From 1 000 to 10 000.
+  uint32 ttl_ms = 1;
+}
+
+message LeaseRenew {
+  uint64 epoch = 1;
+}
+
+message LeaseRelease {
+  uint64 epoch = 1;
+  // The site that should take over. One of the installation.
+  string to_site = 2;
+}
+
+// The answer, on `plugin.<plugin>.answer`. There is none if the node has no quorum, or if the
+// request makes no sense. Then ask again, and stop acting in time.
+message LeaseAnswer {
+  uint64 request = 1;
+  uint64 instance = 2;
+  oneof outcome {
+    LeaseFree free = 3;
+    LeaseHeld held = 4;
+    LeaseGranted granted = 5;
+    LeaseRenewed renewed = 6;
+    LeaseNotHeld not_held = 7;
+  }
+}
+
+// Nobody holds it.
+message LeaseFree {
+  // The site it was released to. Empty if it ran out.
+  string reserved_for_site = 1;
+}
+
+// Somebody holds it.
+message LeaseHeld {
+  // It is held under the caller's `lease`.
+  bool by_you = 1;
+  string site_id = 2;
+}
+
+// The caller holds it. Count the time that is left from before the request was sent.
+message LeaseGranted {
+  uint64 epoch = 1;
+  uint32 remaining_ms = 2;
+}
+
+message LeaseRenewed {
+  uint32 remaining_ms = 1;
+}
+
+// That tenure is over.
+message LeaseNotHeld {}
