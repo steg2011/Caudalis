@@ -1,0 +1,8 @@
+Accident on north at 1000 m, lanes blocked {1, 2, 3}
+road model 1, priority 40
+l2-1 at 0 m: Closed
+l2-2 at 0 m: Closed
+l2-3 at 0 m: Closed
+m2 at 0 m: "ACCIDENT AHEAD"
+s1 at 500 m: 60 km/h
+s2 at 0 m: 40 km/h
