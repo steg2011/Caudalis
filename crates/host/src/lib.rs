@@ -1,0 +1,18 @@
+//! What every program needs to run a service on a real machine: clocks, files, random
+//! numbers and connections to the bus.
+//!
+//! What belongs here: I/O that both the site nodes and the field processors do. The services
+//! themselves do none, so that the simulator can run them.
+//!
+//! What does not: any decision about control. This crate is also part of the field
+//! processor, so its dependencies are kept to a minimum.
+
+mod bus;
+mod clock;
+mod files;
+mod random;
+
+pub use bus::{Incoming, Link, LinkConfig, NotAToken, subject, token};
+pub use clock::{Clock, SystemClock};
+pub use files::write_atomically;
+pub use random::random;

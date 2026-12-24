@@ -142,3 +142,21 @@ message Corridor {
   // The event that decides each entity.
   repeated LogRecord records = 3;
 }
+
+// One entry of a node's log file. A file is read from start to end.
+message JournalEntry {
+  oneof entry {
+    // An event was added.
+    LogRecord record = 1;
+    // An event is about to be processed.
+    Try trying = 2;
+    // An event was processed to the end.
+    EventId processed = 3;
+  }
+}
+
+message Try {
+  EventId event = 1;
+  // How many tries this makes.
+  uint32 attempt = 2;
+}

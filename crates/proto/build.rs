@@ -5,7 +5,11 @@ use std::path::PathBuf;
 
 use prost::Message;
 
-const FILES: [&str; 2] = ["caudalis/field/v1/field.proto", "caudalis/log/v1/log.proto"];
+const FILES: [&str; 3] = [
+    "caudalis/field/v1/field.proto",
+    "caudalis/log/v1/log.proto",
+    "caudalis/lease/v1/lease.proto",
+];
 
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=proto");
@@ -19,6 +23,6 @@ fn main() -> std::io::Result<()> {
         .extern_path(".caudalis.field.v1", "crate::field")
         .file_descriptor_set_path(out.join("current.bin"))
         .compile_protos(&FILES[1..], &["proto"])?;
-    let frozen = prost_build::Config::new().load_fds(&FILES, &["frozen"])?;
+    let frozen = prost_build::Config::new().load_fds(&FILES[..2], &["frozen"])?;
     std::fs::write(out.join("frozen.bin"), frozen.encode_to_vec())
 }

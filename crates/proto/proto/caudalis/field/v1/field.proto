@@ -184,3 +184,16 @@ message DeviceState {
   // was asked. Whether it did is not yet recorded.
   Slots pending_slots = 8;
 }
+
+// A field processor says this to the gateway it is connected to, over and over.
+message Hello {
+  // Names this connection. Higher than that of any earlier connection of this process.
+  uint64 session = 1;
+}
+
+// The gateway's answer to every Hello. Without it the field processor goes elsewhere.
+message Welcome {
+  string node_id = 1;
+  // The session of the Hello.
+  uint64 session = 2;
+}

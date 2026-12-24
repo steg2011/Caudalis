@@ -32,6 +32,12 @@ pub mod log {
     include!(concat!(env!("OUT_DIR"), "/caudalis.log.v1.rs"));
 }
 
+/// What is kept in the lease store, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod lease {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.lease.v1.rs"));
+}
+
 /// Encoded descriptors of the present schema.
 pub const SCHEMA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/current.bin"));
 

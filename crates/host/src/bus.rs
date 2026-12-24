@@ -1,0 +1,337 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_nats::connection::State;
+use async_nats::{Client, ConnectOptions};
+use caudalis_proto::{Bytes, Uptime};
+use futures_util::StreamExt;
+use tokio::sync::mpsc;
+use tokio::task::{JoinHandle, JoinSet};
+use tracing::{debug, warn};
+
+use crate::{Clock, random};
+
+/// The subjects of the bus. A name in a subject must be a [`token`].
+///
+/// Commands, reports and replies go between a field processor and the gateway of the node
+/// whose server it is connected to. What is for a node goes through that node's own server.
+pub mod subject {
+    use std::fmt::Display;
+
+    /// Gateway to field processor: a command.
+    pub fn command(field: impl Display) -> String {
+        format!("field.{field}.command")
+    }
+
+    /// Gateway to field processor: the answer to a hello.
+    pub fn welcome(field: impl Display) -> String {
+        format!("field.{field}.welcome")
+    }
+
+    /// Field processor to gateway: a session begins or goes on. `*` for any of them.
+    pub fn hello(field: impl Display) -> String {
+        format!("field.{field}.hello")
+    }
+
+    /// Field processor to gateway: a reply to a command. `*` for any of them.
+    pub fn ack(field: impl Display) -> String {
+        format!("field.{field}.ack")
+    }
+
+    /// Field processor to gateway: the state of its devices. `*` for any of them.
+    pub fn report(field: impl Display) -> String {
+        format!("field.{field}.report")
+    }
+
+    /// The field processor that a message to a gateway is from.
+    pub fn sender(subject: &str) -> Option<&str> {
+        subject.strip_prefix("field.")?.split('.').next()
+    }
+
+    /// Core to a node's gateway: a command from the named node.
+    pub fn node_command(node: impl Display, from: impl Display) -> String {
+        format!("node.{node}.command.{from}")
+    }
+
+    /// Gateway to a node's core: a reply to a command.
+    pub fn node_ack(node: impl Display) -> String {
+        format!("node.{node}.ack")
+    }
+
+    /// Gateway to a node's core: a report.
+    pub fn node_report(node: impl Display) -> String {
+        format!("node.{node}.report")
+    }
+
+    /// Core to core: replication of the event log.
+    pub fn node_peer(node: impl Display) -> String {
+        format!("node.{node}.peer")
+    }
+}
+
+/// An identifier that cannot be part of a subject.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotAToken(pub String);
+
+impl std::error::Error for NotAToken {}
+
+impl std::fmt::Display for NotAToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} is not made of letters, digits, '-' and '_'",
+            self.0
+        )
+    }
+}
+
+/// Checks that an identifier can be part of a subject (spec 005, A11). A dot or a wildcard
+/// in it would address somebody else.
+pub fn token(id: &str) -> Result<&str, NotAToken> {
+    let good = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if !id.is_empty() && id.chars().all(good) {
+        Ok(id)
+    } else {
+        Err(NotAToken(id.to_owned()))
+    }
+}
+
+/// How often to check that the server still answers. It is given up after the third time.
+const PING_EVERY: Duration = Duration::from_millis(500);
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(1_000);
+/// How long a message may wait to be sent (spec 005, A9).
+const MAX_WAIT: Duration = Duration::from_millis(1_000);
+/// How many messages may wait, in each direction.
+const CAPACITY: usize = 4_096;
+
+/// Where to connect, and what to listen to.
+#[derive(Clone, Debug)]
+pub struct LinkConfig {
+    /// The server, as `host:port`.
+    pub server: String,
+    /// What to call this connection in the server's log.
+    pub name: String,
+    /// The subjects to receive.
+    pub subjects: Vec<String>,
+}
+
+/// A message received.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Incoming {
+    /// What it is, and for whom or from whom.
+    pub subject: String,
+    /// The encoded message.
+    pub payload: Bytes,
+}
+
+struct Outgoing {
+    subject: String,
+    payload: Bytes,
+    /// Too late from then on.
+    before: Uptime,
+}
+
+/// A connection to one server, which it makes again whenever it is lost.
+///
+/// Closes when dropped.
+#[derive(Debug)]
+pub struct Link {
+    queue: mpsc::Sender<Outgoing>,
+    task: JoinHandle<()>,
+    clock: Shared,
+}
+
+struct Shared(Arc<dyn Clock>);
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Clock")
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Link {
+    /// Starts connecting, and returns at once. What is received goes to `inbox`.
+    pub fn open(config: LinkConfig, clock: Arc<dyn Clock>, inbox: mpsc::Sender<Incoming>) -> Self {
+        let (queue, outgoing) = mpsc::channel(CAPACITY);
+        let task = tokio::spawn(run(config, clock.clone(), outgoing, inbox));
+        Self {
+            queue,
+            task,
+            clock: Shared(clock),
+        }
+    }
+
+    /// Sends a message soon or not at all. Never waits.
+    pub fn send(&self, subject: String, payload: impl Into<Bytes>) {
+        self.send_before(subject, payload, Uptime::from_millis(u64::MAX));
+    }
+
+    /// The same, for a message that must not leave from the given moment on (spec 005, A10).
+    pub fn send_before(&self, subject: String, payload: impl Into<Bytes>, before: Uptime) {
+        let limit = self.clock.0.now().uptime + MAX_WAIT;
+        let outgoing = Outgoing {
+            subject,
+            payload: payload.into(),
+            before: before.min(limit),
+        };
+        if let Err(error) = self.queue.try_send(outgoing) {
+            debug!(%error, "message dropped");
+        }
+    }
+}
+
+async fn run(
+    config: LinkConfig,
+    clock: Arc<dyn Clock>,
+    mut outgoing: mpsc::Receiver<Outgoing>,
+    inbox: mpsc::Sender<Incoming>,
+) {
+    let options = ConnectOptions::new()
+        .name(&config.name)
+        .retry_on_initial_connect()
+        .ignore_discovered_servers()
+        .ping_interval(PING_EVERY)
+        .connection_timeout(CONNECT_TIMEOUT)
+        .subscription_capacity(CAPACITY)
+        .reconnect_delay_callback(|_| Duration::from_millis(100 + random() % 200));
+    let client = match options.connect(&config.server).await {
+        Ok(client) => client,
+        Err(error) => {
+            // Only a mistake in the configuration gets here.
+            warn!(server = config.server, %error, "cannot connect");
+            return;
+        }
+    };
+    // Dropped, and so stopped, with this task.
+    let mut readers = JoinSet::new();
+    for subject in config.subjects {
+        match client.subscribe(subject.clone()).await {
+            Ok(messages) => drop(readers.spawn(read(messages, inbox.clone()))),
+            Err(error) => warn!(subject, %error, "cannot subscribe"),
+        }
+    }
+    while let Some(message) = outgoing.recv().await {
+        publish(&client, clock.as_ref(), message).await;
+    }
+}
+
+async fn publish(client: &Client, clock: &dyn Clock, message: Outgoing) {
+    // While there is no connection the client would keep the message for the next one.
+    if client.connection_state() != State::Connected || clock.now().uptime >= message.before {
+        debug!(subject = message.subject, "message dropped");
+        return;
+    }
+    if let Err(error) = client.publish(message.subject, message.payload).await {
+        warn!(%error, "message not sent");
+    }
+}
+
+async fn read(mut messages: async_nats::Subscriber, inbox: mpsc::Sender<Incoming>) {
+    while let Some(message) = messages.next().await {
+        let incoming = Incoming {
+            subject: message.subject.to_string(),
+            payload: message.payload,
+        };
+        if inbox.send(incoming).await.is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caudalis_proto::Now;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn a_name_cannot_address_somebody_else() {
+        for good in ["fp1", "A-7_b"] {
+            assert_eq!(token(good), Ok(good));
+        }
+        for bad in ["", "fp1.command", "*", ">", "fp 1", "fp1\r\n", "gantry/1"] {
+            assert_eq!(token(bad), Err(NotAToken(bad.into())));
+        }
+        assert_eq!(subject::sender(&subject::ack("fp1")), Some("fp1"));
+        assert_eq!(subject::sender(&subject::node_ack("a1")), None);
+    }
+
+    struct TestClock(Mutex<u64>);
+
+    impl Clock for TestClock {
+        fn now(&self) -> Now {
+            Now {
+                uptime: Uptime::from_millis(*self.0.lock().unwrap()),
+                ..Now::default()
+            }
+        }
+    }
+
+    /// Reads what a client says, as a server that only greets and answers pings.
+    async fn next_message(listener: &TcpListener, wanted: usize) -> Vec<String> {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let info = r#"{"server_id":"x","server_name":"x","version":"2.12.0","go":"x","host":"x","port":1,"headers":true,"max_payload":1048576,"proto":1,"client_id":1}"#;
+        let info = format!("INFO {info}\r\n");
+        stream.write_all(info.as_bytes()).await.unwrap();
+        let mut published = Vec::new();
+        while published.len() < wanted {
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            if line.starts_with("PING") {
+                stream.write_all(b"PONG\r\n").await.unwrap();
+            }
+            if let Some(rest) = line.strip_prefix("PUB ") {
+                published.push(rest.split(' ').next().unwrap().to_owned());
+            }
+        }
+        published
+    }
+
+    /// AC10. The queue stands in for a process that froze between deciding and sending.
+    #[tokio::test]
+    async fn inv_02_a_message_past_its_time_is_not_sent() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let clock = Arc::new(TestClock(Mutex::new(5_000)));
+        let config = LinkConfig {
+            server: listener.local_addr().unwrap().to_string(),
+            name: "test".into(),
+            subjects: vec![],
+        };
+        let (inbox, _received) = mpsc::channel(1);
+        let link = Link::open(config, clock.clone(), inbox);
+        let first = tokio::join!(next_message(&listener, 1), async {
+            // Until it is connected everything is dropped.
+            for _ in 0..200 {
+                link.send("start".into(), &b""[..]);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        assert_eq!(first.0, ["start"]);
+
+        // The connection above is closed, and a new one is made.
+        let sent = tokio::join!(next_message(&listener, 2), async {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let at = |ms| Uptime::from_millis(ms);
+            link.send_before("fenced".into(), &b""[..], at(5_300));
+            link.send_before("current".into(), &b""[..], at(5_301));
+            link.send("waited".into(), &b""[..]);
+            // No task has run since. The clock goes on before one does.
+            *clock.0.lock().unwrap() = 5_300;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            link.send("late".into(), &b""[..]);
+            *clock.0.lock().unwrap() = 6_300;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            link.send("last".into(), &b""[..]);
+        });
+        assert_eq!(sent.0, ["current", "waited"]);
+    }
+}
