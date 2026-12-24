@@ -136,6 +136,12 @@ message StateReport {
   // Random, and new each time the field processor starts. While it stays the same, a report
   // older than one already received is out of date however late it comes.
   uint64 boot = 6;
+  // When the field processor started, by its own clock. Orders its starts, so that a report
+  // that was sent before a restart and arrives after it is not taken for news. Only ever
+  // compared with other reports of the same field processor.
+  uint64 started_at_ms = 7;
+  // Some of this is not on the field processor's disk yet, so a restart would undo it.
+  bool unsaved = 8;
 }
 
 // The state of one device.

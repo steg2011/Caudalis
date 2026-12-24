@@ -137,13 +137,14 @@ pub fn start<D: SignDriver>(
     for server in config.sites.values().flatten() {
         check_server(server)?;
     }
-    let now = clock.now().uptime;
+    let started = clock.now();
+    let now = started.uptime;
     let agent = Agent::start(
         config.agent,
         driver,
         StateFile(config.state),
         caudalis_host::random(),
-        now,
+        started,
     )?;
     let sites = config.sites.into_iter().map(|(id, servers)| Site {
         id,

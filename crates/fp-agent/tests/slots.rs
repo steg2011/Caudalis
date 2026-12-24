@@ -16,7 +16,7 @@ use caudalis_proto::field::{
     AckResult, AgentState, Command, CommandAction, DeviceState, LaneState, OutputValue, PlanClaim,
     SourceClass, StateReport,
 };
-use caudalis_proto::{Bytes, DeviceId, Message, Timestamp, Uptime};
+use caudalis_proto::{Bytes, DeviceId, Message, Now, Timestamp, Uptime};
 use proptest::prelude::*;
 
 #[derive(Default)]
@@ -136,7 +136,11 @@ impl Bench {
             claim_hold: Duration::from_millis(HOLD),
             snapshot_every: Duration::from_secs(5),
         };
-        Agent::start(config, self.clone(), self.clone(), now + 1, at(now)).unwrap()
+        let started = Now {
+            wall: WALL,
+            uptime: at(now),
+        };
+        Agent::start(config, self.clone(), self.clone(), now + 1, started).unwrap()
     }
 
     fn showing(&self, device: &str) -> OutputValue {
@@ -763,11 +767,14 @@ fn inv_12_a_command_stays_in_doubt_until_the_disk_knows_how_it_ended() {
     let mut agent = bench.start(1_000);
     assert_eq!(bench.showing("s1"), kmh(80));
     assert!(agent.unsaved() && agent.in_doubt(&command));
+    agent.on_connect(at(1_000), "a".into());
+    assert!(agent.take_report(at(1_000)).unwrap().unsaved);
     let ack = agent.on_command(WALL, &command);
     assert_eq!(ack.result(), AckResult::StorageFailed);
     // Now it can be written down. From here on the answer is final.
     bench.0.borrow_mut().saves_left = None;
     agent.on_tick(at(2_000));
+    assert!(!agent.take_report(at(7_000)).unwrap().unsaved);
     let ack = agent.on_command(WALL, &command);
     assert_eq!(ack.result(), AckResult::ControllerRejected);
     bench.accept_everything();
