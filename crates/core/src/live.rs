@@ -59,6 +59,12 @@ impl LiveState {
         live.is_some_and(|live| now.since(live.heard_at) < STALE_AFTER)
     }
 
+    /// Has this device been reported on lately, and later than the given moment?
+    pub fn heard_since(&self, now: Uptime, device: &DeviceId, moment: Uptime) -> bool {
+        let live = self.devices.get(device);
+        self.heard(now, device) && live.is_some_and(|live| live.heard_at >= moment)
+    }
+
     /// Every device ever reported on.
     pub fn devices(&self) -> impl Iterator<Item = (&DeviceId, &DeviceReport)> {
         self.devices.iter().map(|(id, live)| (id, &live.report))

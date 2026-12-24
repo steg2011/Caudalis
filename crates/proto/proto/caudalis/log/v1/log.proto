@@ -24,7 +24,7 @@ message LogRecord {
 
 // Something an operator did, or that followed from it. It carries the whole new state of
 // one entity. For each entity the event with the highest name decides, except that a
-// deletion is final.
+// deletion is final and a recovered plan gives way to any other.
 message Event {
   // Names the entity. Never used again after a deletion.
   string entity_id = 1;
@@ -74,6 +74,9 @@ message Plan {
   repeated PlanSign signs = 4;
   // Signs that could not be used when it was computed.
   repeated string skipped = 5;
+  // Made up by a new holder from the claims on the road, because it had no event for the
+  // plan. An event that an operator caused beats it, whatever their names.
+  bool recovered = 6;
 }
 
 // One sign's part in a plan.
@@ -122,6 +125,8 @@ message Hashes {
   // How far its log went when they were made.
   repeated EventId last = 1;
   repeated CorridorHash corridors = 2;
+  // Events it has set aside. A node that set aside others cannot compare.
+  repeated EventId set_aside = 3;
 }
 
 message CorridorHash {

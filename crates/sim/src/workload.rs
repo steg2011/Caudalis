@@ -227,11 +227,14 @@ fn replication_fault(world: &mut World) {
     }
 }
 
+/// The entity that a deadly event deletes.
+pub(crate) const DEADLY_ENTITY: &str = "incident/deadly";
+
 /// A well-formed event that kills the process that reads it.
 pub fn deadly_event() -> Vec<u8> {
     let reason = String::from_utf8_lossy(DEADLY).into_owned();
     let event = Event {
-        entity_id: "incident/deadly".into(),
+        entity_id: DEADLY_ENTITY.into(),
         change: Some(Change::Deletion(Deletion { reason })),
         ..Event::default()
     };

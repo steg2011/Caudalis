@@ -23,9 +23,11 @@ use caudalis_proto::{
 };
 
 use crate::etcd::EtcdCluster;
+use crate::log_disk::deadly;
 use crate::sessions::{Session, SessionChange};
 use crate::signs::SignChange;
 use crate::versions::translate;
+use crate::workload::DEADLY_ENTITY;
 use crate::{
     Endpoint, Event, History, LinkProfile, Mix, Network, NodeClock, Release, Rng, SimDisk,
     SimLogDisk, SimSigns,
@@ -543,6 +545,13 @@ impl World {
         self.ask(node, |core, now| core.on_peer(now.uptime, &message));
     }
 
+    /// Gives a site node a release that deadly events do not harm.
+    pub fn set_immune(&mut self, node: &Endpoint) {
+        if let Some(disk) = self.logs.get(node) {
+            disk.set_immune();
+        }
+    }
+
     /// Makes the disk with a site node's event log refuse every write, or work again.
     pub fn set_log_disk_full(&mut self, node: &Endpoint, full: bool) {
         if let Some(disk) = self.logs.get(node) {
@@ -788,7 +797,13 @@ impl World {
         let Some(node) = self.nodes.get_mut(name) else {
             return;
         };
-        let killer = self.logs.get(name).and_then(SimLogDisk::take_killer);
+        let disk = self.logs.get(name);
+        // Reading a deadly event kills however it came into the picture, counted or not.
+        let picture = node.core.projection().entities();
+        let read = picture.1.contains(DEADLY_ENTITY) && !disk.is_some_and(SimLogDisk::immune);
+        let killer = self.injected.iter().find(|r| read && deadly(r));
+        let killer = killer.map(LogRecord::event_id);
+        let killer = disk.and_then(SimLogDisk::take_killer).or(killer);
         if let Some(event) = killer {
             let (clock, members) = (node.clock, node.endpoints.len());
             self.record(Event::NodeDown {

@@ -79,6 +79,8 @@ pub(crate) struct EventLog<S> {
     extent: Extent,
     /// This node's own events that are not on disk yet (spec 004, A7).
     unsaved: Vec<EventId>,
+    /// The last attempt to write anything failed.
+    failing: bool,
 }
 
 impl<S: LogStore> EventLog<S> {
@@ -90,6 +92,7 @@ impl<S: LogStore> EventLog<S> {
             records: BTreeMap::new(),
             extent: Extent::default(),
             unsaved: Vec::new(),
+            failing: false,
         };
         let mut records = stored.records;
         records.sort_by_key(LogRecord::event_id);
@@ -102,8 +105,30 @@ impl<S: LogStore> EventLog<S> {
         Ok((log, stored.tries))
     }
 
-    pub(crate) fn store(&self) -> &S {
-        &self.store
+    /// Did the last attempt to write to the disk fail?
+    pub(crate) fn failing(&self) -> bool {
+        self.failing
+    }
+
+    /// Notes that an event is about to be tried. Returns false if that cannot be saved.
+    pub(crate) fn trying(&mut self, id: EventId, attempt: u32) -> bool {
+        let saved = self.store.trying(id, attempt);
+        self.wrote(id, saved)
+    }
+
+    /// Notes that an event was processed. If that is not saved, it is processed again after
+    /// a restart.
+    pub(crate) fn processed(&mut self, id: EventId) {
+        let saved = self.store.processed(id);
+        self.wrote(id, saved);
+    }
+
+    fn wrote(&mut self, id: EventId, saved: Result<(), LogStoreError>) -> bool {
+        self.failing = saved.is_err();
+        if let Err(error) = &saved {
+            error!(%error, event = %id, "event log not written");
+        }
+        saved.is_ok()
     }
 
     pub(crate) fn extent(&self) -> &Extent {
@@ -147,13 +172,12 @@ impl<S: LogStore> EventLog<S> {
 
     /// Saves what is not on disk yet, in order.
     pub(crate) fn save(&mut self) {
-        while let Some(id) = self.unsaved.first() {
-            let saved = match self.records.get(id) {
+        while let Some(&id) = self.unsaved.first() {
+            let saved = match self.records.get(&id) {
                 Some(record) => self.store.append(record),
                 None => Ok(()),
             };
-            if let Err(error) = saved {
-                error!(%error, event = %id, "event not saved yet");
+            if !self.wrote(id, saved) {
                 return;
             }
             self.unsaved.remove(0);
@@ -166,8 +190,8 @@ impl<S: LogStore> EventLog<S> {
         if !self.is_next(record.event_id()) {
             return false;
         }
-        if let Err(error) = self.store.append(record) {
-            error!(%error, event = %record.event_id(), "event not accepted");
+        let saved = self.store.append(record);
+        if !self.wrote(record.event_id(), saved) {
             return false;
         }
         self.insert(record.clone());

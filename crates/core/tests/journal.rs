@@ -5,10 +5,12 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use caudalis_core::{Alarm, ClearError, Dispatch, ProposeError};
+use caudalis_core::{Alarm, ClearError, ConfirmError, Dispatch, ProposeError};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, OutputValue};
-use caudalis_proto::{DeviceId, PlanId};
+use caudalis_proto::log::event::Change;
+use caudalis_proto::log::{Deletion, Event, LogRecord};
+use caudalis_proto::{DeviceId, EventId, Message, PlanId};
 use common::{Bench, Disk, at, core, incident, up};
 
 fn kmh(value: u32) -> OutputValue {
@@ -146,12 +148,15 @@ fn adr_0008_claims_whose_events_were_lost_are_recorded() {
     assert_eq!(plans(&bench), []);
     bench.wait_and_report(2);
     assert_eq!(overrides(&bench), [Some(kmh(50))]);
+    assert!(bench.core.projection().plans()[&plan].recovered);
     let mut found = bench.core.projection().plans()[&plan].signs.clone();
     let mut claims = claims;
     claims.sort_by(|a, b| a.device_id.cmp(&b.device_id));
     found.sort_by(|a, b| a.device_id.cmp(&b.device_id));
     assert_eq!(found, claims);
-    assert_eq!(bench.core.take_alarms(), []);
+    let device = DeviceId::new("s1");
+    let alarm = Alarm::OverrideDiffers { device };
+    assert_eq!(bench.core.take_alarms(), [alarm]);
     // That was all there was to do.
     let events = bench.disk.stored.borrow().records.len();
     bench.wait_and_report(20);
@@ -163,14 +168,99 @@ fn adr_0008_claims_whose_events_were_lost_are_recorded() {
 fn adr_0008_what_no_sign_holds_is_dropped_from_the_log() {
     let mut bench = Bench::new();
     let (id, _) = bench.propose(incident("i1", 4_200, 3));
-    let (plan, _) = bench.confirm(id).unwrap();
+    let (plan, sent) = bench.confirm(id).unwrap();
     command(&mut bench, Some(kmh(50)));
     // Silence is no proof.
     bench.wait(20_000);
-    assert_eq!(plans(&bench), [plan]);
+    assert_eq!(plans(&bench), std::slice::from_ref(&plan));
+    // The operator was told when the plan timed out, and is not told again.
+    let devices = devices(&sent);
+    let not_acknowledged = Alarm::NotAcknowledged { plan, devices };
+    assert_eq!(bench.core.take_alarms(), [not_acknowledged]);
     bench.wait_and_report(6);
     assert_eq!(plans(&bench), []);
     assert_eq!(overrides(&bench), []);
+    let device = DeviceId::new("s1");
+    assert_eq!(
+        bench.core.take_alarms(),
+        [Alarm::OverrideDiffers { device }]
+    );
+}
+
+/// AC10: the same after a takeover. The node that would have said so is gone.
+#[test]
+fn inv_19_a_plan_is_not_dropped_without_a_word() {
+    let mut bench = Bench::new();
+    let (id, _) = bench.propose(incident("i1", 4_200, 3));
+    let (plan, sent) = bench.confirm(id).unwrap();
+    command(&mut bench, Some(kmh(50)));
+    let disk = bench.disk.clone();
+    bench.replace("a2", disk);
+    bench.wait_and_report(20);
+    assert_eq!(plans(&bench), []);
+    let devices = devices(&sent);
+    let device = DeviceId::new("s1");
+    let expected = [
+        Alarm::NotAcknowledged { plan, devices },
+        Alarm::OverrideDiffers { device },
+    ];
+    assert_eq!(bench.core.take_alarms(), expected);
+}
+
+/// AC10: commands of the last holder may land after the last report.
+#[test]
+fn adr_0008_an_old_report_does_not_remove_a_plan() {
+    let mut bench = Bench::new();
+    let (id, _) = bench.propose(incident("i1", 4_200, 3));
+    let (plan, sent) = bench.confirm(id).unwrap();
+    let set = command(&mut bench, Some(kmh(50)));
+    let disk = bench.disk.clone();
+    bench.replace("a2", disk);
+    bench.wait(1_000);
+    bench.report();
+    sent.iter().chain([&set]).for_each(|d| bench.road.apply(d));
+    // No report gets through for a while.
+    bench.wait(15_000);
+    bench.wait_and_report(20);
+    assert_eq!(plans(&bench), [plan]);
+    assert_eq!(overrides(&bench), [Some(kmh(50))]);
+}
+
+/// AC2: the proposal is older than the news.
+#[test]
+fn inv_22_no_plan_for_an_incident_closed_elsewhere() {
+    let mut bench = Bench::new();
+    let (id, _) = bench.propose(incident("i1", 4_200, 3));
+    let event = Event {
+        entity_id: "incident/i1".into(),
+        change: Some(Change::Deletion(Deletion::default())),
+        ..Event::default()
+    };
+    let record = LogRecord {
+        id: Some(EventId { epoch: 9, index: 1 }.into()),
+        event: event.encode_to_vec().into(),
+    };
+    let projection = bench.core.replica_mut().projection_mut();
+    projection.apply(&record).unwrap();
+    assert_eq!(bench.confirm(id).err(), Some(ConfirmError::Closed));
+}
+
+/// AC10: a standby works out a response, and then gets control.
+#[test]
+fn a_plan_never_refers_to_an_incident_that_is_not_in_the_log() {
+    let mut bench = Bench::new();
+    let mut standby = core("a2", 9, Disk::default());
+    standby.on_tick(at(bench.now));
+    standby.on_report(up(bench.now), &bench.road.report());
+    let (id, _) = standby
+        .propose(at(bench.now), incident("i1", 4_200, 3))
+        .unwrap();
+    std::mem::swap(&mut bench.core, &mut standby);
+    bench.now += 10_000;
+    bench.report();
+    bench.wait(5);
+    let (_, _) = bench.confirm(id).unwrap();
+    assert!(bench.core.projection().incident(&"i1".into()).is_some());
 }
 
 #[test]

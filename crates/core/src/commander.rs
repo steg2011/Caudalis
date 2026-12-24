@@ -45,6 +45,11 @@ impl Commander {
         }
     }
 
+    /// How long a command may still take effect after it was sent.
+    pub(crate) fn validity(&self) -> Duration {
+        self.validity
+    }
+
     /// The epoch this node may command under right now, if any.
     pub fn authority(&self, now: Uptime) -> Option<u64> {
         self.lease.authority(now)

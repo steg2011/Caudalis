@@ -49,6 +49,13 @@ impl ReplicaConfig {
 /// How long the last word from a node counts as news when control is about to go there.
 const RECENT: Duration = Duration::from_secs(1);
 
+/// How long a node may lack events that it knows of before it counts as one that has been
+/// away (INV-24).
+const MAX_LAG: Duration = Duration::from_secs(2);
+
+/// The most events to process at one tick, so that a long log does not hold up the rest.
+const PER_TICK: usize = 200;
+
 #[derive(Clone, Debug, Default)]
 struct Peer {
     heard_at: Option<Uptime>,
@@ -77,8 +84,12 @@ pub struct Replica<S> {
     /// Asked of every node on returning. New each time.
     question: u64,
     returned_at: Uptime,
-    /// When any other node was last heard.
-    heard_at: Uptime,
+    /// When each other site was last heard.
+    heard_at: BTreeMap<SiteId, Uptime>,
+    /// Since when this node has lacked something, and how far it must get.
+    behind: Option<(Uptime, Extent)>,
+    /// The operator knows that the disk fails.
+    disk_failed: bool,
     ready: bool,
     next_status: Uptime,
     next_compare: Uptime,
@@ -98,15 +109,18 @@ impl<S: LogStore> Replica<S> {
         let tried = |id: &EventId| (*id, tries.get(id).copied().unwrap_or_default());
         let queue = log.records().map(|(id, _)| tried(id)).collect();
         let peers = config.peers.keys();
+        let sites = config.peers.values();
         Ok(Self {
             peers: peers.map(|p| (p.clone(), Peer::default())).collect(),
+            heard_at: sites.map(|site| (site.clone(), now)).collect(),
+            behind: None,
+            disk_failed: false,
             log,
             projection: Projection::default(),
             queue,
             dead: BTreeSet::new(),
             question: boot.max(1),
             returned_at: now,
-            heard_at: now,
             ready: false,
             next_status: now,
             next_compare: now + config.compare_every,
@@ -202,14 +216,15 @@ impl<S: LogStore> Replica<S> {
     /// Takes a message from another node. `active` says whether this node holds the lease.
     pub fn on_message(&mut self, now: Uptime, message: &PeerMessage, active: bool) {
         let from = NodeId::new(&message.node_id);
-        if !self.peers.contains_key(&from) {
+        let Some(site) = self.config.peers.get(&from) else {
             warn!(node = %from, "message from an unknown node");
             return;
-        }
-        if now.since(self.heard_at) >= self.config.join_timeout {
+        };
+        let heard_at = self.heard_at.insert(site.clone(), now).unwrap_or(now);
+        if now.since(heard_at) >= self.config.join_timeout {
+            info!(node = %self.config.node, %site, "a site is back after silence");
             self.returning(now);
         }
-        self.heard_at = now;
         if let Some(peer) = self.peers.get_mut(&from) {
             peer.heard_at = Some(now);
         }
@@ -229,7 +244,8 @@ impl<S: LogStore> Replica<S> {
                 }
             }
             Some(Body::Hashes(hashes)) if !active => self.on_hashes(&from, hashes),
-            Some(Body::CorridorRequest(request)) if active => {
+            // While an event waits, the picture does not go as far as the log.
+            Some(Body::CorridorRequest(request)) if active && self.queue.is_empty() => {
                 self.rebuild(&request.corridor);
                 let corridor = Corridor {
                     corridor: request.corridor.clone(),
@@ -240,6 +256,10 @@ impl<S: LogStore> Replica<S> {
             }
             Some(Body::Corridor(corridor)) if !active && self.level_with(&corridor.last) => {
                 let (name, records) = (&corridor.corridor, &corridor.records);
+                // INV-25: what was set aside is never tried again.
+                if records.iter().any(|r| self.dead.contains(&r.event_id())) {
+                    return;
+                }
                 let changed = self.projection.replace_corridor(name, records);
                 info!(corridor = %name, changed, "corridor fetched from the active node");
             }
@@ -268,8 +288,9 @@ impl<S: LogStore> Replica<S> {
 
     /// Starts over as a node that has been away.
     fn returning(&mut self, now: Uptime) {
-        info!(node = %self.config.node, "back after silence, catching up");
+        info!(node = %self.config.node, "catching up");
         self.ready = false;
+        self.behind = None;
         self.returned_at = now;
         self.question = self.question.wrapping_add(1).max(1);
         self.next_status = now;
@@ -284,7 +305,9 @@ impl<S: LogStore> Replica<S> {
     }
 
     fn on_hashes(&mut self, from: &NodeId, hashes: &Hashes) {
-        if !self.level_with(&hashes.last) {
+        let set_aside: BTreeSet<EventId> = hashes.set_aside.iter().map(EventId::from).collect();
+        // The operator knows of what was set aside. It is not drift, and must not be fetched.
+        if !self.level_with(&hashes.last) || set_aside != self.dead {
             return;
         }
         let theirs = hashes.corridors.iter();
@@ -325,6 +348,7 @@ impl<S: LogStore> Replica<S> {
     pub fn on_tick(&mut self, now: Uptime, active: bool) {
         self.log.save();
         self.process();
+        self.watch_health(now);
         if !self.ready && self.caught_up(now) {
             info!(node = %self.config.node, extent = %self.log.extent(), "caught up");
             self.ready = true;
@@ -336,7 +360,7 @@ impl<S: LogStore> Replica<S> {
                 self.send_status(peer, 0);
             }
         }
-        if active && now >= self.next_compare {
+        if active && now >= self.next_compare && self.queue.is_empty() {
             self.next_compare = now + self.config.compare_every;
             let hashes = self.projection.hashes().into_iter();
             let hashes = Hashes {
@@ -344,6 +368,7 @@ impl<S: LogStore> Replica<S> {
                 corridors: hashes
                     .map(|(corridor, hash)| CorridorHash { corridor, hash })
                     .collect(),
+                set_aside: self.dead.iter().map(|id| (*id).into()).collect(),
             };
             for peer in &peers {
                 self.send(peer, Body::Hashes(hashes.clone()));
@@ -351,17 +376,41 @@ impl<S: LogStore> Replica<S> {
         }
     }
 
-    /// Tries every event that is waiting, once.
+    /// Notices that this node cannot keep up, or cannot save.
+    fn watch_health(&mut self, now: Uptime) {
+        let failing = self.log.failing();
+        if failing && !self.disk_failed {
+            self.alarms.push(Alarm::LogDiskFailed);
+        }
+        self.disk_failed = failing;
+        let ours = self.log.extent();
+        let there = |goal: &Extent| self.queue.is_empty() && ours.covers(goal);
+        let mut too_long = false;
+        if let Some((since, goal)) = self.behind.take_if(|(_, goal)| !there(goal)) {
+            too_long = self.ready && now.since(since) >= MAX_LAG;
+            self.behind = Some((since, goal));
+        } else {
+            let extents = self.peers.values().map(|peer| &peer.extent);
+            let goal = extents.chain([ours]).find(|goal| !there(goal));
+            self.behind = goal.map(|goal| (now, goal.clone()));
+        }
+        if too_long {
+            self.returning(now);
+        }
+    }
+
+    /// Tries the events that are waiting, once each.
     fn process(&mut self) {
-        for (id, tries) in self.queue.clone() {
+        let waiting: Vec<_> = self.queue.iter().take(PER_TICK).collect();
+        let waiting: Vec<_> = waiting.into_iter().map(|(id, n)| (*id, *n)).collect();
+        for (id, tries) in waiting {
             if tries >= self.config.max_tries {
                 self.set_aside(id, "it stopped the process every time");
                 continue;
             }
             // Saved first: this try may be the end of the process (INV-25).
             let tries = tries + 1;
-            if let Err(error) = self.log.store().trying(id, tries) {
-                error!(%error, event = %id, "event not tried");
+            if !self.log.trying(id, tries) {
                 return;
             }
             let result = match self.log.get(id) {
@@ -371,9 +420,7 @@ impl<S: LogStore> Replica<S> {
             match result {
                 Ok(()) => {
                     self.queue.remove(&id);
-                    if let Err(error) = self.log.store().processed(id) {
-                        error!(%error, event = %id, "event will be processed again");
-                    }
+                    self.log.processed(id);
                 }
                 Err(error) if tries >= self.config.max_tries => {
                     self.set_aside(id, &error.to_string());

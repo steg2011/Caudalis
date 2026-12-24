@@ -66,7 +66,13 @@ value it takes one from the configuration.
 - **Confirm:** 004 A5 (a deletion beats every later edit, and entity IDs are never reused),
   A7 (an operator's action waits for neither the disk nor another node, so losing a node can
   lose its last events), A8 (the road corrects the log), A9 (a node alone starts after 10 s),
-  A14 (a handover is called off after 500 ms).
+  A10 (what counts as returning: a node that hears a site again after 10 s, or cannot keep
+  up for 2 s, may not take the lease until it has caught up), A14 (a handover is called off
+  after 500 ms).
+- **Review found and fixed:** plans that never reached the road were dropped without an alarm;
+  a plan made up from the road beat the operator's own event when that came back; a node with
+  a full disk stayed ready; repairing a difference could bring back an event that had been set
+  aside. The simulator's checkers would not have noticed, and now do.
 - **Not met in full:** INV-29 asks for the previous release's binaries. There are none yet, so
   the harness changes messages on the wire (A16).
 - **Read first:** `crates/core/src/replica.rs`, `crates/core/src/projection.rs`, then

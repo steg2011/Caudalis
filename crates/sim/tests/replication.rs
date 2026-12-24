@@ -216,6 +216,30 @@ fn inv_25_an_event_that_kills_the_process() {
     finish(world);
 }
 
+/// AC7: only the release at site b has the bug, as after a standby-first upgrade. The active
+/// node must not hand the event back to those it kills.
+#[test]
+fn inv_25_an_event_that_kills_only_the_standby() {
+    let mut world = world();
+    for node in site("a") {
+        world.set_immune(&node);
+    }
+    world.inject(&"a1".into(), deadly_event());
+    world.run_for(seconds(40));
+    let plan = respond(&mut world, "i1");
+    world.run_for(seconds(1));
+    for node in NODES {
+        let killed = |entry: &&caudalis_sim::Entry| matches!(&entry.event, Event::NodeDown { node: n, killed_by: Some(_) } if n.as_str() == node);
+        let deaths = world.history().entries.iter().filter(killed).count();
+        let expected = if node.starts_with('b') { 3 } else { 0 };
+        assert_eq!(deaths, expected, "{node}");
+        assert!(ready(&world, node), "{node}");
+        assert!(has(&world, node, &format!("plan/{plan}")), "{node}");
+    }
+    let drift = |(_, alarm): &(&str, &Alarm)| matches!(alarm, Alarm::Drift { .. });
+    assert!(!alarms(&world).iter().any(drift));
+}
+
 /// AC8.
 #[test]
 fn inv_28_a_hundred_planned_handovers() {
@@ -357,11 +381,86 @@ fn inv_22_the_log_follows_the_road_after_a_site_is_lost() {
     world.set_cut(&nodes(), &fields, false);
     let holder = world.controller().unwrap();
     assert!(has(&world, holder.as_str(), &entity));
-    world.run_for(seconds(10));
+    world.run_for(seconds(16));
     assert!(!has(&world, holder.as_str(), &entity));
+    // Not without a word.
+    let told = |(node, alarm): &(&str, &Alarm)| {
+        *node == holder.as_str()
+            && matches!(alarm, Alarm::NotAcknowledged { plan: p, devices }
+                if *p == plan && devices.len() == 7)
+    };
+    assert!(alarms(&world).iter().any(told), "{:?}", alarms(&world));
     for node in site("a") {
         world.start_node(&node);
     }
+    world.run_for(seconds(25));
+    finish(world);
+}
+
+/// AC10: what the new holder made up from the road gives way when the lost site returns, and
+/// the operator learns what is missing from it.
+#[test]
+fn adr_0008_the_real_plan_comes_back_with_the_lost_site() {
+    let mut world = world();
+    world.set_dark(&"s7".into(), true);
+    world.run_for(seconds(1));
+    world.set_cut(&site("a"), &site("b"), true);
+    world.set_cut(&nodes(), &["fp4".into()], true);
+    let plan = respond(&mut world, "i1");
+    let at = |world: &World, node: &str| {
+        let core = world.core(&node.into()).unwrap();
+        core.projection().plans()[&plan].clone()
+    };
+    let original = at(&world, "a1");
+    world.run_for(seconds(1));
+    for node in site("a") {
+        world.crash_node(&node);
+    }
+    world.set_cut(&site("a"), &site("b"), false);
+    world.run_for(seconds(10));
+    world.set_cut(&nodes(), &["fp4".into()], false);
+    world.run_for(seconds(20));
+    assert!(at(&world, "b1").recovered);
+    for node in site("a") {
+        world.start_node(&node);
+    }
+    world.run_for(seconds(5));
+    assert_eq!(at(&world, "b1"), original);
+    world.set_dark(&"s7".into(), false);
+    world.run_for(seconds(20));
+    let lost = |sign: &str| {
+        let (plan, device) = (plan.clone(), sign.into());
+        Alarm::SignLost { plan, device }
+    };
+    let returned = Alarm::SkippedSignReturned {
+        plan: plan.clone(),
+        device: "s7".into(),
+    };
+    for expected in [lost("s8"), returned] {
+        let alarms = alarms(&world);
+        assert!(alarms.iter().any(|(_, a)| **a == expected), "{alarms:?}");
+    }
+    finish(world);
+}
+
+/// AC5: a peer whose disk takes nothing does not win the lease over nodes with everything.
+#[test]
+fn inv_24_a_node_that_cannot_save_does_not_take_over() {
+    let mut world = world();
+    let active = world.controller().unwrap();
+    let peer = if active.as_str() == "a1" { "a2" } else { "a1" };
+    world.set_log_disk_full(&peer.into(), true);
+    let plan = respond(&mut world, "i1");
+    world.run_for(seconds(4));
+    world.crash_node(&active);
+    world.run_for(seconds(5));
+    let holder = world.controller().unwrap();
+    assert!(holder.as_str().starts_with('b'), "{holder}");
+    assert!(has(&world, holder.as_str(), &format!("plan/{plan}")));
+    let failed = |(node, alarm): &(&str, &Alarm)| *node == peer && **alarm == Alarm::LogDiskFailed;
+    assert!(alarms(&world).iter().any(failed));
+    world.set_log_disk_full(&peer.into(), false);
+    world.start_node(&active);
     world.run_for(seconds(25));
     finish(world);
 }

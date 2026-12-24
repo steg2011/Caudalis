@@ -31,7 +31,8 @@ cannot stop a node, and control moves between sites on request in under a second
 - A4. An active node can die with events that nobody else has. When it returns they are
   replicated like any others. They may then arrive after events of later epochs, so the
   projection does not depend on the order of arrival. For each entity the event with the
-  highest name decides.
+  highest name decides. A plan that a new holder made up from the road (A8) is marked, and
+  gives way to the event of the operator who confirmed it.
 - A5. A deletion is final and beats every other event for that entity, later ones too.
   Otherwise an operator could see an incident reappear because somebody at the other site
   edited it without knowing. Entity IDs are therefore never used again. A detector that
@@ -43,20 +44,29 @@ cannot stop a node, and control moves between sites on request in under a second
 - A8. Twelve seconds after it takes control, and every five seconds from then on, the active
   node compares the log with the road, which is right by definition (ADR 0005):
   - A plan or override that no sign holds any more, though all its signs report, is deleted
-    from the log. A field processor that lost both sites for long enough does this.
+    from the log, with an alarm for whatever the operator has not been told yet. A field
+    processor that lost both sites for long enough does this. Only reports count that come
+    6 s or more after the last command that could change them.
   - A claim or override that the log does not know is added to the log. Its event was lost
-    with the node that wrote it.
+    with the node that wrote it. For an override there is an alarm, as somebody may have
+    released it.
   - After a takeover, the operator is told once which signs do not hold the plan they
     should, or still hold one that was cleared. This replaces spec 003, A19.
 - A9. "Caught up" means that the node has everything that each of the other nodes had when
   it was asked, and has processed it. A node that does not answer is waited for, for 10 s at
   most. After that there is nobody to catch up with, and a site that is alone must be able to
   start.
-- A10. A node counts as returning when it starts, and when it has heard from no other node for
-  10 s. The gate never takes the lease from a node that holds it.
+- A10. A node counts as returning when it starts, when it hears a site from which it has
+  heard nothing for 10 s, and when it has lacked events it knows of for 2 s, which happens
+  if its disk takes nothing. The gate never takes the lease from a node that holds it. If one
+  node of a returning site stays away, the others wait 10 s for it. A failure of the active
+  node in that time is a second failure, and control may take that much longer to return.
 - A11. An event is tried 3 times, then set aside with an alarm. The count is saved before
   each try, so that an event which kills the process is counted too. The event stays in the
   log and is still passed on.
+  What a node has set aside it never tries again, not even to repair a difference (A13).
+  Nodes that have set aside different events do not compare their projections: the alarm has
+  been raised already.
 - A12. An event of a kind that this release does not know is not a bad event. It is kept,
   takes part in the comparison and is understood after the upgrade.
 - A13. Every 5 s the active node sends a hash per corridor, with how far its log went. A node
@@ -67,7 +77,8 @@ cannot stop a node, and control moves between sites on request in under a second
 - A14. A planned handover names a site. The active node refuses unless a node there is ready.
   It then accepts no more commands, waits until that node has the whole log, and releases the
   lease. If that takes more than 500 ms it stays in control and says so. Nodes at
-  other sites leave the lease alone for 1 s, so that the chosen site gets it.
+  other sites leave the lease alone for 1 s, so that the chosen site gets it. If the chosen
+  site does not take it in that second, another one may, and there is no alarm for that.
 - A15. The release names the chosen site in the lease store, in the same transaction, so
   every node learns it from there.
 - A16. INV-29 asks for a run against the previous release's binaries. There is no previous
@@ -76,7 +87,10 @@ cannot stop a node, and control moves between sites on request in under a second
   from a node of the next release it adds fields that nobody knows. The frozen copy is an
   earlier state of this milestone's schema, which lacks four fields. A field processor of
   that release cannot report a refusal that comes after its answer, and the checker for
-  INV-14 allows for that. **INV-29 is met in part only**, until there are two releases.
+  INV-14 allows for that. The event log is new in this milestone, so its frozen schema is
+  the present one, and **no run mixes different releases of the log**. That a node keeps
+  fields and kinds of event it does not know is shown by unit tests only (AC1, A12).
+  **INV-29 is met in part only**, until there are two releases.
 - A17. A new kind of event may be written only by a release whose predecessor can carry it,
   as with database migrations: first expand, then contract.
 
@@ -109,14 +123,15 @@ cannot stop a node, and control moves between sites on request in under a second
   within 15 s, with an alarm. Without damage there is never such an alarm.
   Test: `sim inv_23_a_damaged_projection_is_repaired`, and the `INV-23` checker.
 - [x] AC5 (INV-24): a node restarted behind the log takes no lease and answers no operator
-  until it has what the others had when it started. A node alone starts after 10 s.
-  Test: `sim inv_24_*`, and the `INV-24` checker.
+  until it has what the others had when it started. The same goes for a node that hears
+  another site again, or cannot save events. A node alone starts after 10 s.
+  Test: `sim inv_24_*`, `core inv_24_*`, and the `INV-24` checker.
 - [x] AC6 (INV-25): a malformed event reaches all nodes. Each sets it aside after 3 tries,
   goes on with later events, and raises an alarm.
   Test: `sim inv_25_a_malformed_event_is_set_aside`.
 - [x] AC7 (INV-25): an event that kills the process does so 3 times at most on each node,
-  restarts included.
-  Test: `sim inv_25_an_event_that_kills_the_process`, and the `INV-25` checker.
+  restarts included, and also if it does no harm on the active node.
+  Test: `sim inv_25_an_event_that_kills_*`, `core inv_25_the_repair_does_not_bring_back_what_was_set_aside`, and the `INV-25` checker.
 - [x] AC8 (INV-28): in 100 handovers the time without control is under 1 s, and the new
   holder is at the chosen site.
   Test: `sim inv_28_a_hundred_planned_handovers`, `sim inv_28_the_new_holder_knows_everything_at_once`.
@@ -125,10 +140,11 @@ cannot stop a node, and control moves between sites on request in under a second
   Test: `sim inv_28_no_handover_to_a_site_that_is_gone_or_behind`, and the scenario `handover-called-off`.
 - [x] AC10 (INV-22, ADR 0008): after the loss of the active site the new holder shows the
   plans in force, tells which signs lack theirs, records claims whose events were lost, and
-  drops plans that never reached the road.
-  Test: `sim inv_22_the_next_site_knows_what_the_lost_site_wanted`, `sim inv_22_the_log_follows_the_road_after_a_site_is_lost`, and the `log-and-road` checker.
+  drops plans that never reached the road. No plan shrinks or disappears without an alarm.
+  Test: `sim inv_22_the_next_site_knows_what_the_lost_site_wanted`, `sim inv_22_the_log_follows_the_road_after_a_site_is_lost`, `sim adr_0008_the_real_plan_comes_back_with_the_lost_site`, and the `INV-19`, `event-log` and `log-and-road` checkers.
 - [x] AC11 (INV-29, in part): the scenario and random suites pass with each site, and the
-  field processors, at the previous or next release in turn.
+  field processors, at the previous or next release in turn. This covers the field protocol,
+  not the event log (A16).
   Test: `sim inv_29_every_mix_of_releases_works_together`, and `just sim`.
 - [x] AC12 (INV-29, in part): a test fails if a message in the frozen schema loses a field,
   or if a field changes number, type or meaning of its number.
@@ -150,7 +166,10 @@ cannot stop a node, and control moves between sites on request in under a second
 
 ## Handoff
 
-- **Done:** all plan steps. `just check` and `just sim` pass.
-- **Next:** review by a fresh agent, then milestone M5, spec 005.
+- **Done:** all plan steps, and the fixes from the review by a fresh agent. `just check` and
+  `just sim` pass.
+- **Next:** milestone M5, spec 005.
+- **Left open by the review:** every tick of the active node looks at all plans, deleted ones
+  included, and the log is never trimmed. Both are for the profiling after M17.
 - **Failing:** nothing.
 - **Blocked:** nothing. INV-29 can be met in part only (A16).
