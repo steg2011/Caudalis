@@ -42,6 +42,17 @@ message NodeStatus {
   bool lab = 9;
   // The version of the road that it runs.
   RoadStatus road = 10;
+  // How the history gets to its database. Absent if the node writes none.
+  HistoryStatus history = 11;
+}
+
+message HistoryStatus {
+  // Why the database does not take it. Empty if it does.
+  string problem = 1;
+  // Entries that wait. Operator events are not counted, because they are in the event log.
+  uint64 waiting = 2;
+  // Entries dropped since the node started.
+  uint64 lost = 3;
 }
 
 message RoadStatus {
