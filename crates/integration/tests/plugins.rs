@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use caudalis_host::{Incoming, Link, LinkConfig, subject};
-use caudalis_integration::{Lab, NODES, PLUGIN};
+use caudalis_integration::{Lab, NODES, PLUGIN, WITNESS};
 use caudalis_plugin_sdk::{Guard, IntegrationConfig, SingleActive, run_integration};
 use caudalis_proto::Message;
 use caudalis_proto::plugin::lease_request::Operation;
@@ -98,6 +98,21 @@ fn inv_01_04_one_integration_is_active() {
         taken,
     );
     assert_eq!(open(&active)[0].1, next + 1);
+
+    // The lease store has forgotten the epoch. A system outside that compares epochs must still take
+    // the next one for the newest.
+    let [(third, last)] = open(&active)[..] else {
+        panic!("not one");
+    };
+    lab.runtime.block_on(async {
+        let mut etcd = lab.etcd_client(WITNESS).await;
+        let epoch = format!("caudalis/lease/plugin-{PLUGIN}/last");
+        assert_eq!(etcd.delete(epoch, None).await.unwrap().deleted(), 1);
+    });
+    stops[third].notify_one();
+    let taken = || open(&active).iter().any(|(node, _)| *node != third);
+    lab.wait_until("the next is active", Duration::from_secs(5), taken);
+    assert_eq!(open(&active)[0].1, last + 1);
 
     // AC13: one that asks for more than is good for the lease store gets no answer.
     let (sender, mut inbox) = tokio::sync::mpsc::channel::<Incoming>(1_000);
