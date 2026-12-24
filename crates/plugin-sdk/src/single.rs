@@ -1,3 +1,4 @@
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -23,6 +24,7 @@ const TICK: Duration = Duration::from_millis(20);
 /// time.
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(300);
 const CAPACITY: usize = 256;
+const LEAVES_WITHIN: Duration = Duration::from_millis(200);
 
 /// An integration of which only one may act at a time: a session with a fixed name, a master
 /// on a bus with one master.
@@ -208,11 +210,13 @@ impl<P: SingleActive> Integration<P> {
     }
 }
 
-/// Runs an integration beside its node, for ever.
+/// Runs an integration beside its node, until `stop` is over. Then it goes to standby and
+/// gives the lease back, so that another instance need not wait for it to run out.
 pub async fn run_integration(
     config: IntegrationConfig,
     clock: Arc<dyn Clock>,
     plugin: impl SingleActive,
+    stop: impl Future<Output = ()>,
 ) -> Result<(), BadServer> {
     check_server(&config.server)?;
     let (sender, inbox) = mpsc::channel(CAPACITY);
@@ -224,14 +228,31 @@ pub async fn run_integration(
     };
     let link = Link::open(link, clock.clone(), sender);
     let mut wire = Wire::new(move |subject, bytes| link.send(subject, bytes), inbox);
+    let site = config.site.clone();
     let mut integration = Integration::new(&config.name, config.site, random(), clock, plugin);
+    let mut stop = pin!(stop);
+    let mut stopping = false;
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            () = &mut stop, if !stopping => {
+                stopping = true;
+                if !integration.is_active() {
+                    return Ok(());
+                }
+                integration.release(site.clone());
+            }
             _ = tick.tick() => {
-                if let Some(request) = integration.on_tick() {
-                    wire.send(subject::plugin_lease(&config.name), &request);
+                let request = integration.on_tick();
+                if let Some(request) = &request {
+                    wire.send(subject::plugin_lease(&config.name), request);
+                }
+                let operation = request.and_then(|request| request.operation);
+                if matches!(operation, Some(Operation::Release(_))) {
+                    // It needs a moment to leave. If it is lost, the lease runs out.
+                    tokio::time::sleep(LEAVES_WITHIN).await;
+                    return Ok(());
                 }
             }
             message = wire.inbox.recv() => match message.map(|m| LeaseAnswer::decode(m.payload)) {

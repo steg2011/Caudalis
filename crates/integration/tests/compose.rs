@@ -34,7 +34,9 @@ impl Lab {
 
     fn run(&self, program: &str, args: &[&str]) -> Result<String, String> {
         let mut command = Command::new(program);
-        command.args(args).env("COMPOSE_PROJECT_NAME", &self.project);
+        command
+            .args(args)
+            .env("COMPOSE_PROJECT_NAME", &self.project);
         command.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/lab"));
         for node in NODES {
             // Any free port, so that another lab can run beside this one.
@@ -136,7 +138,9 @@ fn inv_15_26_the_lab_plays_outages() {
             client.is_some_and(|(_, client)| lab.set(client, sign, value).is_ok())
         })
     };
-    lab.wait_until("a command is taken", 5, || set(&clients, "speed1", Value::SpeedKmh(60)));
+    lab.wait_until("a command is taken", 5, || {
+        set(&clients, "speed1", Value::SpeedKmh(60))
+    });
     lab.wait_until("the sign shows it", 5, || {
         lab.sign("fp1", "speed1").0 == "speed 60"
     });
@@ -174,7 +178,9 @@ fn inv_15_26_the_lab_plays_outages() {
     let (_, client) = clients.iter().find(|(node, _)| *node == first).unwrap();
     lab.wait_until("the node serves operators again", 60, || {
         let status = client.get::<NodeStatus>("/v1/status");
-        lab.runtime.block_on(status).is_ok_and(|status| status.ready)
+        lab.runtime
+            .block_on(status)
+            .is_ok_and(|status| status.ready)
     });
     let second = lab.in_control(&clients).unwrap();
     lab.play(&["cut", second]);

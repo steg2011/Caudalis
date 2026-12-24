@@ -7,8 +7,8 @@ use caudalis_proto::field::{
     SourceClass, StateReport,
 };
 use caudalis_proto::{
-    CommandHeader, DecodeError, DeviceId, FieldProcessorId, Instruction, Message, PlanId, SiteId,
-    Timestamp, Uptime,
+    CommandHeader, DecodeError, DeviceId, FieldProcessorId, Instruction, Message, Now, PlanId,
+    SiteId, Timestamp, Uptime,
 };
 use tracing::{debug, error, info, warn};
 
@@ -123,6 +123,9 @@ struct Device {
     shown: Option<OutputValue>,
     /// What its slots call for but the controller refuses, and why.
     refused: Option<(OutputValue, String)>,
+    /// The slots before the last command, if the agent has restarted and has not learnt yet
+    /// whether the controller accepted it. It may have been acknowledged as applied.
+    unsettled: Option<Slots>,
     faulty: bool,
 }
 
@@ -136,6 +139,7 @@ pub struct Agent<D, S> {
     revision: u64,
     /// Marks this start in reports.
     boot: u64,
+    started_at_ms: u64,
     devices: BTreeMap<DeviceId, Device>,
     /// Saved state of devices that are no longer in the configuration, kept as it was.
     strangers: Vec<DeviceState>,
@@ -150,6 +154,8 @@ pub struct Agent<D, S> {
     algorithm_timed_out: bool,
     hold_expired: bool,
     retry_at: Uptime,
+    /// The last device whose controller was asked again and refused.
+    retried: Option<DeviceId>,
     snapshot_at: Uptime,
     changed: BTreeSet<DeviceId>,
     /// How many reports this process has made.
@@ -164,8 +170,10 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         driver: D,
         store: S,
         boot: u64,
-        now: Uptime,
+        now: Now,
     ) -> Result<Self, StartError> {
+        let started_at_ms = now.wall.as_millis();
+        let now = now.uptime;
         let saved = match store.load()? {
             Some(bytes) => AgentState::decode(bytes)?,
             None => AgentState::default(),
@@ -177,6 +185,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             highest_epoch: saved.highest_epoch,
             revision: saved.revision,
             boot,
+            started_at_ms,
             devices: BTreeMap::new(),
             strangers: Vec::new(),
             unsaved: false,
@@ -186,6 +195,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             algorithm_timed_out: false,
             hold_expired: false,
             retry_at: now,
+            retried: None,
             snapshot_at: now,
             changed: BTreeSet::new(),
             reports: 0,
@@ -230,6 +240,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             slots: self.usable(&id, saved.slots),
             shown: saved.output,
             refused: None,
+            unsettled: None,
             faulty: false,
         };
         // Finish a command that was saved but perhaps not shown.
@@ -242,21 +253,26 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                     device.slots = pending;
                     device.shown = Some(value);
                 }
-                Err(rejection) => {
+                Err(rejection @ ControllerRejection::Refused(_)) => {
                     warn!(device = %id, %rejection, "controller refused the last command");
                     device.rejection = Some(rejection.to_string());
+                }
+                Err(rejection) => {
+                    warn!(device = %id, %rejection, "the last command is not settled yet");
+                    device.unsettled = Some(std::mem::replace(&mut device.slots, pending));
                 }
             }
         }
         let value = self.wanted(&id, &device.slots);
         match self.driver.show(&id, &value) {
-            Ok(()) => device.shown = Some(value),
+            Ok(()) => device.shown = Some(value.clone()),
             // Leave it for the retry. The controller holds its own frame meanwhile.
             Err(rejection) => {
                 warn!(device = %id, %rejection, "saved output refused at start");
-                device.refused = Some((value, rejection.to_string()));
+                device.refused = Some((value.clone(), rejection.to_string()));
             }
         }
+        self.driver.expect(&id, &value);
         self.devices.insert(id, device);
     }
 
@@ -328,6 +344,12 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                     self.highest_epoch = highest_before;
                     return command.ack(AckResult::StorageFailed, error.to_string());
                 }
+                if refusal == Refusal::AlreadyApplied
+                    && before.unsettled.is_some()
+                    && before.rejection.is_none()
+                {
+                    return command.ack(AckResult::StorageFailed, "not settled since the restart");
+                }
                 if let (Refusal::AlreadyApplied, Some(rejection)) = (refusal, before.rejection) {
                     if self.in_doubt(command) {
                         return command.ack(AckResult::StorageFailed, rejection);
@@ -353,6 +375,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             },
             shown: before.shown.clone(),
             refused: before.refused.clone(),
+            unsettled: None,
             faulty: before.faulty,
         };
         self.devices.insert(id.clone(), accepted);
@@ -375,6 +398,8 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             device.rejection = Some(rejection.to_string());
             if release {
                 device.refused = Some((value, rejection.to_string()));
+            } else {
+                device.unsettled = before.unsettled;
             }
             self.save_or_mark();
             if self.unsaved {
@@ -402,9 +427,16 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         let Some(device) = self.devices.get_mut(id).filter(|_| suitable) else {
             return Err(MaintenanceError::Unsuitable);
         };
+        // It stands whatever becomes of a command that is not settled.
+        if let Some(slots) = &mut device.unsettled {
+            slots.local_maintenance.clone_from(&value);
+        }
         let before = std::mem::replace(&mut device.slots.local_maintenance, value);
         if let Err(error) = self.save(None) {
             if let Some(device) = self.devices.get_mut(id) {
+                if let Some(slots) = &mut device.unsettled {
+                    slots.local_maintenance.clone_from(&before);
+                }
                 device.slots.local_maintenance = before;
             }
             return Err(error.into());
@@ -441,7 +473,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         let events = self.check_outage(now);
         if now >= self.retry_at {
             self.retry_at = now + RETRY_EVERY;
-            self.drive_all();
+            self.retry();
             for (id, device) in &mut self.devices {
                 let faulty = !self.driver.healthy(id);
                 if device.faulty != faulty {
@@ -467,6 +499,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             events.push(AgentEvent::AlgorithmTimedOut);
             for (id, device) in &mut self.devices {
                 if device.slots.algorithm.take().is_some() {
+                    device.unsettled = None;
                     let config = self.config.devices.get(id);
                     device.slots.local_fallback = config.and_then(|c| c.fallback.clone());
                     self.changed.insert(id.clone());
@@ -478,6 +511,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             events.push(AgentEvent::HoldExpired);
             for (id, device) in &mut self.devices {
                 let local_maintenance = device.slots.local_maintenance.take();
+                device.unsettled = None;
                 device.slots = Slots {
                     local_maintenance,
                     ..Slots::default()
@@ -534,6 +568,8 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         Some(StateReport {
             serial: self.reports,
             boot: self.boot,
+            started_at_ms: self.started_at_ms,
+            unsaved: self.unsaved,
             field_processor_id: self.config.id.as_str().to_owned(),
             revision: self.revision,
             snapshot,
@@ -584,9 +620,41 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         }
     }
 
+    /// The same, but at most one controller is asked that refuses. Each may take a while to
+    /// say no, and commands for the others wait meanwhile.
+    fn retry(&mut self) {
+        let ids: Vec<_> = self.devices.keys().cloned().collect();
+        let last = self.retried.take();
+        let from = ids.partition_point(|id| last.as_ref().is_some_and(|last| id <= last));
+        for id in ids.iter().skip(from).chain(ids.iter().take(from)) {
+            let Some(device) = self.devices.get(id) else {
+                continue;
+            };
+            let value = self.wanted(id, &device.slots);
+            if self.retried.is_some() && device.shown.as_ref() != Some(&value) {
+                continue;
+            }
+            if let Err(rejection) = self.drive(id, &value) {
+                debug!(device = %id, %rejection, "controller refuses still");
+                if matches!(rejection, ControllerRejection::Refused(_)) {
+                    self.retried = Some(id.clone());
+                }
+            }
+        }
+    }
+
     /// Has a device show what its slots call for. A change is reported, and so is a refusal.
     fn drive(&mut self, id: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection> {
         let result = self.show_if_new(id, value);
+        if self.settle(id, &result) {
+            // Back to what it was to show before the command that has turned out refused.
+            let slots = self.devices.get(id).map(|device| &device.slots);
+            let value = slots
+                .map(|slots| self.wanted(id, slots))
+                .unwrap_or_default();
+            self.driver.expect(id, &value);
+            return self.drive(id, &value);
+        }
         let refused = result.as_ref().err();
         let refused = refused.map(|rejection| (value.clone(), rejection.to_string()));
         if let Some(device) = self.devices.get_mut(id)
@@ -596,6 +664,32 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             self.changed.insert(id.clone());
         }
         result.map(drop)
+    }
+
+    /// Learns how a command from before the restart ended. Returns true if it was refused.
+    fn settle(&mut self, id: &DeviceId, result: &Result<bool, ControllerRejection>) -> bool {
+        let Some(device) = self.devices.get_mut(id) else {
+            return false;
+        };
+        let refusal = match result {
+            Err(ControllerRejection::Unreachable(_)) => return false,
+            Err(refusal) => Some(refusal.to_string()),
+            Ok(_) => None,
+        };
+        let Some(before) = device.unsettled.take() else {
+            return false;
+        };
+        let refused = refusal.is_some();
+        info!(device = %id, refused, "the last command before the restart is settled");
+        if refused {
+            device.rejection = refusal;
+            device.slots = before;
+            // What it shows now was never learnt after the restart.
+            device.shown = None;
+        }
+        self.changed.insert(id.clone());
+        self.save_or_mark();
+        refused
     }
 
     /// Has the device show a value, unless it does already. Returns whether it changed.
@@ -632,11 +726,19 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             applied_sequence: device.applied.map(|a| a.sequence),
             output: device.shown.clone(),
             controller_rejection: device.rejection.clone(),
-            slots: Some(device.slots.to_proto()),
+            slots: Some(
+                device
+                    .unsettled
+                    .as_ref()
+                    .unwrap_or(&device.slots)
+                    .to_proto(),
+            ),
             pending_output: None,
             pending_slots: pending
                 .filter(|(p, _)| *p == id)
-                .map(|(_, slots)| slots.to_proto()),
+                .map(|(_, slots)| slots)
+                .or(device.unsettled.as_ref().map(|_| &device.slots))
+                .map(Slots::to_proto),
         });
         let state = AgentState {
             highest_epoch: self.highest_epoch,

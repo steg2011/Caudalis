@@ -1504,7 +1504,7 @@ impl World {
         let Some(node) = self.fields.get_mut(field) else {
             return;
         };
-        let clock = node.clock.uptime(self.start, self.now);
+        let clock = node.clock.now(self.start, self.now);
         let boot = self.now.as_millis();
         let (config, signs, disk) = (node.config.clone(), node.signs.clone(), node.disk.clone());
         match Agent::start(config, signs, disk, boot, clock) {

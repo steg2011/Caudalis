@@ -13,9 +13,11 @@ import "caudalis/field/v1/field.proto";
 //
 // The driver answers with `Shown` on `driver.<driver>.<device>.shown`, once the controller
 // has done it or refused, and within 300 ms. A value that the sign shows already must not
-// blank it. Requests are carried out in the order in which they arrive.
+// blank it. Requests are carried out in the order in which they arrive. One for a device that
+// the driver does not have, or for a value that the sign cannot show, is refused.
 message Show {
-  // Rises by one with each request of one run of the field processor agent.
+  // Rises by one with each request of one run of the field processor agent, from 1. After a
+  // restart of the agent it starts again, so nothing may be dropped for having a low number.
   uint64 request = 1;
   // Tells runs of the agent apart.
   uint64 agent = 2;
@@ -35,7 +37,7 @@ message Shown {
 // Driver to field processor, twice a second on `driver.<driver>.status`. It has every device
 // of the driver.
 message DriverStatus {
-  // The last request carried out. Zero for none.
+  // The last request carried out or refused. Zero for none.
   uint64 request = 1;
   uint64 agent = 2;
   repeated SignStatus signs = 3;
@@ -43,7 +45,11 @@ message DriverStatus {
 
 message SignStatus {
   string device_id = 1;
-  // What the sign shows, as the controller says. Absent if it is dark or unknown.
+  // What the sign shows, as the controller says. Absent if it is dark or unknown. If it shows
+  // what was last asked for, this must be exactly that value: a text in the same spelling, not
+  // as the sign draws it. A sign that shows something else is asked again.
+  //
+  // For a controller that cannot be read back, give what it last accepted.
   caudalis.field.v1.OutputValue shows = 2;
   // The controller answers and reports no fault.
   bool healthy = 3;
@@ -51,6 +57,10 @@ message SignStatus {
 
 // An integration that may run only once, to its node, on `plugin.<plugin>.lease`. The node
 // carries it out on the lease of that plugin and no other.
+//
+// Stop acting well before `remaining_ms` is over: 500 ms before the end leaves room for clocks
+// that run at different speeds. Acquires and releases together are limited to 10 at once and
+// one a second after that; any more get no answer.
 message LeaseRequest {
   // Comes back in the answer.
   uint64 request = 1;
@@ -82,7 +92,7 @@ message LeaseRenew {
 
 message LeaseRelease {
   uint64 epoch = 1;
-  // The site that should take over.
+  // The site that should take over. One of the installation.
   string to_site = 2;
 }
 

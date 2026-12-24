@@ -2,8 +2,9 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
 
-use caudalis_fp_agent::{DriverLink, DriverStep};
+use caudalis_fp_agent::{Answered, ControllerRejection, DriverLink, DriverStep};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::plugin::{DriverStatus, Show, Shown, SignStatus};
@@ -16,21 +17,31 @@ fn speed(kmh: u32) -> OutputValue {
     Value::SpeedKmh(kmh).into()
 }
 
-/// A driver process, its signs, and the bus in both directions.
+enum Said {
+    Shown(Shown),
+    Status(DriverStatus),
+}
+
+/// A driver process, its signs, and the bus in both directions. Requests and what the driver
+/// says are carried apart, so that anything can happen between them.
 struct Rig {
     now: Uptime,
     link: DriverLink,
     signs: BTreeMap<DeviceId, Option<OutputValue>>,
-    requests: VecDeque<(DeviceId, Show)>,
+    to_driver: VecDeque<(DeviceId, Show)>,
+    to_agent: VecDeque<Said>,
     /// The last request the driver process carried out, and whether it runs.
     done: (u64, u64),
     running: bool,
     /// The driver is stuck, and requests wait.
     stuck: bool,
-    /// What the agent was told.
+    /// What the agent believes, and the request it waits for.
     believed: BTreeMap<DeviceId, OutputValue>,
+    asked: Option<(DeviceId, OutputValue, Uptime, Option<Shown>)>,
     /// How often the agent had to wait for nothing.
     waits: u32,
+    /// How many requests the driver has had.
+    requests: u32,
 }
 
 impl Rig {
@@ -40,63 +51,45 @@ impl Rig {
             now: Uptime::from_millis(10_000),
             link: DriverLink::new(9, ids.clone()),
             signs: ids.map(|id| (id, None)).into(),
-            requests: VecDeque::new(),
+            to_driver: VecDeque::new(),
+            to_agent: VecDeque::new(),
             done: (0, 0),
             running: true,
             stuck: false,
             believed: BTreeMap::new(),
+            asked: None,
             waits: 0,
+            requests: 0,
         }
     }
 
-    /// The driver carries out what has come. Returns its answers.
-    fn work(&mut self) -> Vec<Shown> {
-        if self.stuck || !self.running {
-            if !self.running {
-                self.requests.clear();
-            }
-            return Vec::new();
+    /// The driver carries out one request.
+    fn work(&mut self) {
+        if !self.running {
+            self.to_driver.clear();
         }
-        let requests = std::mem::take(&mut self.requests);
-        let shown = requests.into_iter().map(|(device, show)| {
-            self.done = (show.agent, show.request);
-            // 55 has no face.
-            let refused = show.value == Some(speed(55));
-            if !refused {
-                self.signs.insert(device, show.value);
-            }
-            Shown {
-                request: show.request,
-                agent: show.agent,
-                refusal: if refused { "no face" } else { "" }.into(),
-            }
-        });
-        shown.collect()
-    }
-
-    fn show(&mut self, sign: usize, kmh: u32, request_lost: bool, answer_lost: bool) {
-        let (device, value) = (DeviceId::new(SIGNS[sign]), speed(kmh));
-        let result = match self.link.show(self.now, &device, &value) {
-            DriverStep::Shown => Ok(()),
-            DriverStep::Refuse(reason) => Err(reason.to_owned()),
-            DriverStep::Ask(request) => {
-                if !request_lost {
-                    self.requests.push_back((device.clone(), request.clone()));
-                }
-                let mut answers = self.work().into_iter();
-                let answer = answers.find(|a| DriverLink::matches(&request, a) && !answer_lost);
-                self.waits += u32::from(answer.is_none());
-                self.link.answered(&device, &value, answer.as_ref())
-            }
+        if self.stuck {
+            return;
+        }
+        let Some((device, show)) = self.to_driver.pop_front() else {
+            return;
         };
-        if result.is_ok() {
-            self.believed.insert(device, value);
+        self.requests += 1;
+        self.done = (show.agent, show.request);
+        // 55 has no face.
+        let refused = show.value == Some(speed(55));
+        if !refused {
+            self.signs.insert(device, show.value);
         }
+        self.to_agent.push_back(Said::Shown(Shown {
+            request: show.request,
+            agent: show.agent,
+            refusal: if refused { "no face" } else { "" }.into(),
+        }));
     }
 
-    fn status(&mut self, lost: bool) {
-        self.work();
-        if self.stuck || !self.running || lost {
+    fn say_status(&mut self) {
+        if self.stuck || !self.running {
             return;
         }
         let signs = self.signs.iter().map(|(device, shows)| SignStatus {
@@ -104,26 +97,112 @@ impl Rig {
             shows: shows.clone(),
             healthy: true,
         });
-        let status = DriverStatus {
+        self.to_agent.push_back(Said::Status(DriverStatus {
             agent: self.done.0,
             request: self.done.1,
             signs: signs.collect(),
+        }));
+    }
+
+    /// The agent's listener takes one message from the driver.
+    fn listen(&mut self) {
+        let next = match self.to_agent.pop_front() {
+            None => return,
+            Some(Said::Status(status)) => self.link.on_status(self.now, &status),
+            Some(Said::Shown(shown)) => match self.link.on_answer(self.now, &shown) {
+                Answered::Asked => {
+                    // The agent has not looked yet.
+                    self.asked.as_mut().unwrap().3 = Some(shown);
+                    None
+                }
+                Answered::Correction(next) => next,
+                Answered::Nothing => None,
+            },
         };
-        self.requests.extend(self.link.on_status(self.now, &status));
+        self.to_driver.extend(next);
+    }
+
+    /// The agent asks. It goes on when it is told to [`Rig::finish`].
+    fn ask(&mut self, sign: usize, kmh: u32) {
+        self.finish();
+        let (device, value) = (DeviceId::new(SIGNS[sign]), speed(kmh));
+        if self.believed.get(&device) == Some(&value) {
+            return;
+        }
+        match self.link.show(self.now, &device, &value) {
+            DriverStep::Shown => drop(self.believed.insert(device, value)),
+            DriverStep::Unreachable(_) => {}
+            DriverStep::Ask(request, within) => {
+                self.to_driver.push_back((device.clone(), request));
+                self.asked = Some((device, value, self.now + within, None));
+            }
+        }
+    }
+
+    /// The agent looks for the answer, or gives up.
+    fn finish(&mut self) {
+        let Some((device, value, until, answer)) = self.asked.take() else {
+            return;
+        };
+        if answer.is_none() {
+            self.waits += 1;
+            self.now = self.now.max(until);
+        }
+        let result = self.link.finish(&value, answer.as_ref());
+        if result.is_ok() {
+            self.believed.insert(device, value);
+        }
+    }
+
+    /// Everything arrives, and the agent waits for its answer.
+    fn settle(&mut self) {
+        while !(self.to_driver.is_empty() || self.stuck) || !self.to_agent.is_empty() {
+            self.work();
+            self.listen();
+        }
+        self.finish();
+    }
+
+    fn show(&mut self, sign: usize, kmh: u32) {
+        self.ask(sign, kmh);
+        self.settle();
+    }
+
+    fn status(&mut self) {
+        self.say_status();
+        self.settle();
     }
 
     fn pass(&mut self, millis: u64) {
-        self.now = Uptime::from_millis(self.now.as_millis() + millis);
+        self.now = self.now + Duration::from_millis(millis);
+    }
+
+    /// The agent starts again. It believes what is on its disk.
+    fn restart_agent(&mut self, agent: u64) {
+        self.asked = None;
+        self.link = DriverLink::new(agent, SIGNS.map(DeviceId::new));
+        for (device, value) in &self.believed {
+            self.link.expect(device, value);
+        }
+    }
+
+    fn healthy(&self) -> [bool; 3] {
+        SIGNS.map(|sign| self.link.healthy(self.now, &sign.into()))
     }
 }
 
 #[derive(Clone, Debug)]
 enum Step {
-    Show(usize, u32, bool, bool),
-    Status(bool),
-    LoseCorrections,
-    Restart,
-    Stop,
+    Ask(usize, u32),
+    Finish,
+    Work,
+    SayStatus,
+    Listen,
+    LoseRequest,
+    LoseAnswer,
+    RestartDriver,
+    StopDriver,
+    RestartAgent,
     Stuck(bool),
     /// Somebody pulls the plug of a sign, or it shows something of its own.
     Changes(usize, Option<u32>),
@@ -133,34 +212,55 @@ enum Step {
 fn step() -> impl Strategy<Value = Step> {
     let kmh = prop::sample::select(vec![50, 55, 60, 80]);
     prop_oneof![
-        5 => (0..3usize, kmh, prop::bool::weighted(0.2), prop::bool::weighted(0.2))
-            .prop_map(|(sign, kmh, a, b)| Step::Show(sign, kmh, a, b)),
-        4 => prop::bool::weighted(0.2).prop_map(Step::Status),
-        1 => Just(Step::LoseCorrections),
-        1 => Just(Step::Restart),
-        1 => Just(Step::Stop),
+        5 => (0..3usize, kmh).prop_map(|(sign, kmh)| Step::Ask(sign, kmh)),
+        5 => Just(Step::Finish),
+        6 => Just(Step::Work),
+        5 => Just(Step::SayStatus),
+        9 => Just(Step::Listen),
+        1 => Just(Step::LoseRequest),
+        1 => Just(Step::LoseAnswer),
+        1 => Just(Step::RestartDriver),
+        1 => Just(Step::StopDriver),
+        1 => Just(Step::RestartAgent),
         1 => any::<bool>().prop_map(Step::Stuck),
         1 => (0..3usize, prop::option::of(prop::sample::select(vec![50, 60, 80])))
             .prop_map(|(sign, kmh)| Step::Changes(sign, kmh)),
-        3 => (0..1_200u64).prop_map(Step::Pass),
+        3 => (0..700u64).prop_map(Step::Pass),
     ]
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2_000))]
+
     /// AC1.
     #[test]
     fn inv_10_every_sign_comes_to_show_what_the_agent_believes(
-        steps in prop::collection::vec(step(), 0..60),
+        starts_late in any::<bool>(),
+        steps in prop::collection::vec(step(), 0..80),
     ) {
         let mut rig = Rig::new();
-        rig.status(false);
+        for sign in SIGNS {
+            rig.believed.insert(sign.into(), speed(100));
+        }
+        rig.running = !starts_late;
+        rig.restart_agent(9);
+        let mut agents = 9;
+        rig.status();
         for step in steps {
             match step {
-                Step::Show(sign, kmh, a, b) => rig.show(sign, kmh, a, b),
-                Step::Status(lost) => rig.status(lost),
-                Step::LoseCorrections => rig.requests.clear(),
-                Step::Restart => (rig.running, rig.done) = (true, (0, 0)),
-                Step::Stop => rig.running = false,
+                Step::Ask(sign, kmh) => rig.ask(sign, kmh),
+                Step::Finish => rig.finish(),
+                Step::Work => rig.work(),
+                Step::SayStatus => rig.say_status(),
+                Step::Listen => rig.listen(),
+                Step::LoseRequest => drop(rig.to_driver.pop_front()),
+                Step::LoseAnswer => drop(rig.to_agent.pop_front()),
+                Step::RestartDriver => (rig.running, rig.done) = (true, (0, 0)),
+                Step::StopDriver => rig.running = false,
+                Step::RestartAgent => {
+                    agents += 1;
+                    rig.restart_agent(agents);
+                }
                 Step::Stuck(stuck) => rig.stuck = stuck,
                 Step::Changes(sign, kmh) => {
                     rig.signs.insert(SIGNS[sign].into(), kmh.map(speed));
@@ -169,14 +269,21 @@ proptest! {
             }
         }
         (rig.stuck, rig.running) = (false, true);
-        for _ in 0..5 {
+        rig.settle();
+        // The longest pause after a correction that failed is 30 s.
+        for _ in 0..70 {
             rig.pass(500);
-            rig.status(false);
+            rig.status();
         }
         for (device, value) in &rig.believed {
             prop_assert_eq!(rig.signs[device].as_ref(), Some(value));
             prop_assert!(rig.link.healthy(rig.now, device));
         }
+        // And there it stays.
+        let requests = rig.requests;
+        rig.pass(500);
+        rig.status();
+        prop_assert_eq!(rig.requests, requests);
     }
 }
 
@@ -184,11 +291,11 @@ proptest! {
 #[test]
 fn a_driver_that_hangs_costs_one_wait() {
     let mut rig = Rig::new();
-    rig.status(false);
+    rig.status();
     rig.stuck = true;
     for _ in 0..10 {
         for sign in 0..3 {
-            rig.show(sign, 60, false, false);
+            rig.show(sign, 60);
         }
         rig.pass(100);
     }
@@ -199,31 +306,150 @@ fn a_driver_that_hangs_costs_one_wait() {
 #[test]
 fn inv_15_a_restarted_driver_is_told_only_what_is_not_so() {
     let mut rig = Rig::new();
-    rig.status(false);
+    rig.status();
     for sign in 0..3 {
-        rig.show(sign, 60, false, false);
+        rig.show(sign, 60);
     }
     rig.running = false;
     rig.pass(2_000);
-    let healthy = |rig: &Rig| SIGNS.map(|sign| rig.link.healthy(rig.now, &sign.into()));
-    assert_eq!(healthy(&rig), [false; 3]);
+    assert_eq!(rig.healthy(), [false; 3]);
     // Meanwhile one sign lost its power.
     rig.signs.insert("s2".into(), None);
-    (rig.running, rig.done) = (true, (0, 0));
-    rig.status(false);
-    let asked: Vec<_> = rig
-        .requests
-        .iter()
-        .map(|(device, _)| device.as_str())
-        .collect();
-    assert_eq!(asked, ["s2"]);
-    assert_eq!(healthy(&rig), [true, false, true]);
-    rig.pass(500);
-    rig.status(false);
-    rig.pass(500);
-    rig.status(false);
-    assert_eq!(healthy(&rig), [true; 3]);
+    (rig.running, rig.done, rig.requests) = (true, (0, 0), 0);
+    rig.say_status();
+    rig.listen();
+    assert_eq!(rig.healthy(), [true, false, true]);
+    assert_eq!(rig.to_driver[0].0, "s2".into());
+    rig.settle();
+    assert_eq!((rig.requests, rig.healthy()), (1, [true; 3]));
     // Nor is it asked for what it shows already.
-    rig.show(0, 60, true, true);
-    assert_eq!(rig.waits, 0);
+    rig.show(0, 60);
+    assert_eq!((rig.requests, rig.waits), (1, 0));
+}
+
+/// AC9: the agent starts before the driver.
+#[test]
+fn inv_15_a_driver_that_comes_late_is_told_what_was_saved() {
+    let mut rig = Rig::new();
+    rig.believed = SIGNS.map(|sign| (sign.into(), speed(60))).into();
+    rig.signs.insert("s1".into(), Some(speed(60)));
+    rig.running = false;
+    rig.restart_agent(10);
+    let step = rig.link.show(rig.now, &"s1".into(), &speed(60));
+    assert!(matches!(step, DriverStep::Unreachable(_)));
+    rig.pass(4_000);
+    rig.running = true;
+    assert_eq!(rig.healthy(), [false; 3]);
+    rig.status();
+    // The one that shows it already is left alone.
+    assert_eq!((rig.requests, rig.healthy()), (2, [true; 3]));
+}
+
+/// AC10: the driver's status comes right behind its answer, and is read first.
+#[test]
+fn inv_10_a_status_behind_an_answer_undoes_nothing() {
+    let mut rig = Rig::new();
+    rig.status();
+    rig.show(0, 60);
+    rig.ask(0, 80);
+    rig.work();
+    rig.say_status();
+    rig.listen();
+    rig.listen();
+    assert!(rig.to_driver.is_empty());
+    rig.finish();
+    rig.status();
+    assert_eq!(rig.signs["s1"], Some(speed(80)));
+    // Two for the commands, and none to correct anything.
+    assert_eq!(rig.requests, 2);
+}
+
+/// AC10: a sign shows by itself what an operator then asks for, but it is being corrected.
+#[test]
+fn inv_10_a_correction_under_way_does_not_undo_a_command() {
+    let mut rig = Rig::new();
+    rig.status();
+    rig.show(0, 60);
+    rig.signs.insert("s1".into(), Some(speed(80)));
+    rig.pass(500);
+    rig.say_status();
+    rig.listen();
+    assert_eq!(rig.to_driver.len(), 1);
+    // It has to wait behind the correction, and may take as long for that.
+    let asked = rig.now;
+    rig.ask(0, 80);
+    assert_eq!(
+        rig.asked.as_ref().unwrap().2,
+        asked + Duration::from_millis(600)
+    );
+    rig.settle();
+    assert_eq!(rig.believed["s1"], speed(80));
+    assert_eq!(rig.signs["s1"], Some(speed(80)));
+}
+
+/// AC11: a sign that cannot be corrected does not keep the driver busy.
+#[test]
+fn a_sign_that_cannot_be_corrected_is_left_alone_for_a_while() {
+    let mut rig = Rig::new();
+    // Its disk says 55, which this driver refuses.
+    rig.believed.insert("s1".into(), speed(55));
+    rig.restart_agent(10);
+    for _ in 0..240 {
+        rig.pass(500);
+        rig.status();
+    }
+    // After 0, 1, 3, 7, 15, 31, 61, 91 and 121 s.
+    assert!((7..=9).contains(&rig.requests), "{}", rig.requests);
+    assert_eq!(rig.healthy(), [false; 3]);
+}
+
+#[test]
+fn only_its_own_answers_count() {
+    let mut rig = Rig::new();
+    rig.status();
+    rig.ask(0, 60);
+    let request = rig.to_driver[0].1.request;
+    let answer = |agent, request| Shown {
+        request,
+        agent,
+        refusal: String::new(),
+    };
+    // Of an earlier agent, of another request, and the right one.
+    for (agent, request, expected) in [
+        (8, request, Answered::Nothing),
+        (9, request + 1, Answered::Nothing),
+        (9, request, Answered::Asked),
+    ] {
+        let answered = rig.link.on_answer(rig.now, &answer(agent, request));
+        assert_eq!(answered, expected);
+    }
+    let refused = Shown {
+        refusal: "no face".into(),
+        ..answer(9, request)
+    };
+    let result = rig.link.finish(&speed(60), Some(&refused));
+    assert_eq!(result, Err(ControllerRejection::Refused("no face".into())));
+    let unheard = rig.link.show(rig.now, &"s9".into(), &speed(60));
+    assert!(matches!(unheard, DriverStep::Unreachable(_)));
+}
+
+/// What the driver says about a sign's health is believed.
+#[test]
+fn a_faulty_sign_is_not_healthy() {
+    let mut rig = Rig::new();
+    rig.status();
+    rig.show(0, 60);
+    let status = |healthy| DriverStatus {
+        agent: 9,
+        request: 1,
+        signs: vec![SignStatus {
+            device_id: "s1".into(),
+            shows: Some(speed(60)),
+            healthy,
+        }],
+    };
+    rig.link.on_status(rig.now, &status(false));
+    assert!(!rig.healthy()[0]);
+    rig.link.on_status(rig.now, &status(true));
+    assert!(rig.healthy()[0]);
 }

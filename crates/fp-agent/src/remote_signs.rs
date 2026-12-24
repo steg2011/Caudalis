@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -12,12 +12,10 @@ use caudalis_proto::field::OutputValue;
 use caudalis_proto::plugin::{DriverStatus, Show, Shown};
 use caudalis_proto::{DeviceId, Message};
 use tokio::sync::{mpsc, oneshot};
-use tracing::warn;
+use tracing::{debug, warn};
 
-use crate::{ControllerRejection, DriverLink, DriverStep, SignDriver};
+use crate::{Answered, ControllerRejection, DriverLink, DriverStep, SignDriver};
 
-/// How long the agent waits for a driver (spec 007, A3).
-const ANSWER_WITHIN: Duration = Duration::from_millis(300);
 /// How long the agent waits for its drivers when it starts (spec 007, A6).
 const DRIVERS_WITHIN: Duration = Duration::from_secs(3);
 const CAPACITY: usize = 256;
@@ -71,7 +69,6 @@ impl RemoteSigns {
     /// Connects, and waits a little for the drivers to be there.
     pub fn start(config: DriversConfig, clock: Arc<dyn Clock>) -> Result<Self, DriversError> {
         check_server(&config.server)?;
-        let agent = random();
         let mut driver_of = BTreeMap::new();
         let mut links = BTreeMap::new();
         let mut subjects = Vec::new();
@@ -85,7 +82,7 @@ impl RemoteSigns {
             }
             subjects.push(subject::shown(&driver, "*"));
             subjects.push(subject::driver_status(&driver));
-            links.insert(driver, DriverLink::new(agent, devices));
+            links.insert(driver, DriverLink::new(random(), devices));
         }
         let links = Arc::new(Mutex::new(links));
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -102,7 +99,7 @@ impl RemoteSigns {
             let _context = runtime.enter();
             Arc::new(Link::open(bus, clock.clone(), inbox_sender))
         };
-        let (answer_sender, answers) = channel();
+        let (answer_sender, answers) = sync_channel(1);
         let (all_up, up) = channel();
         let (stop, stopped) = oneshot::channel();
         let listener = Listener {
@@ -128,46 +125,45 @@ impl RemoteSigns {
             thread: Some(thread),
         })
     }
-
-    fn ask(&self, driver: &str, device: &DeviceId, request: &Show) -> Option<Shown> {
-        // What is left from requests that were given up.
-        while self.answers.try_recv().is_ok() {}
-        self.link
-            .send(subject::show(driver, device), request.encode_to_vec());
-        let end = self.clock.now().uptime + ANSWER_WITHIN;
-        loop {
-            let left = end.since(self.clock.now().uptime);
-            match self.answers.recv_timeout(left) {
-                Ok(answer) if DriverLink::matches(request, &answer) => return Some(answer),
-                Ok(_) => {}
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
-            }
-        }
-    }
 }
 
 impl SignDriver for RemoteSigns {
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection> {
-        let refused = |reason: &str| ControllerRejection(reason.to_owned());
-        let Some(driver) = self.driver_of.get(device) else {
-            return Err(refused("no driver has this device"));
-        };
+        let unreachable = |reason: &str| ControllerRejection::Unreachable(reason.to_owned());
+        let nobody = || unreachable("no driver has this device");
+        let driver = self.driver_of.get(device).ok_or_else(nobody)?;
         let now = self.clock.now().uptime;
-        let step = lock(&self.links)
-            .get_mut(driver)
-            .map(|link| link.show(now, device, value));
-        let request = match step {
-            Some(DriverStep::Shown) => return Ok(()),
-            Some(DriverStep::Ask(request)) => request,
-            Some(DriverStep::Refuse(reason)) => return Err(refused(reason)),
-            None => return Err(refused("no driver has this device")),
+        let within = {
+            let mut links = lock(&self.links);
+            // One that came too late for the last request.
+            while self.answers.try_recv().is_ok() {}
+            let link = links.get_mut(driver).ok_or_else(nobody)?;
+            match link.show(now, device, value) {
+                DriverStep::Shown => return Ok(()),
+                DriverStep::Unreachable(reason) => return Err(unreachable(reason)),
+                DriverStep::Ask(request, within) => {
+                    // Sent while locked, so that a correction with a higher number cannot
+                    // overtake it.
+                    let subject = subject::show(driver, device);
+                    self.link.send(subject, request.encode_to_vec());
+                    within
+                }
+            }
         };
-        // Not locked meanwhile, or no answer could be received.
-        let answer = self.ask(driver, device, &request);
+        // Not locked meanwhile, or no answer could be received. Only the one to this request
+        // is passed on.
+        let answer = self.answers.recv_timeout(within).ok();
         let mut links = lock(&self.links);
-        let link = links.get_mut(driver);
-        link.map_or(Ok(()), |link| link.answered(device, value, answer.as_ref()))
-            .map_err(ControllerRejection)
+        let link = links.get_mut(driver).ok_or_else(nobody)?;
+        link.finish(value, answer.as_ref())
+    }
+
+    fn expect(&mut self, device: &DeviceId, value: &OutputValue) {
+        let mut links = lock(&self.links);
+        let driver = self.driver_of.get(device);
+        if let Some(link) = driver.and_then(|driver| links.get_mut(driver)) {
+            link.expect(device, value);
+        }
     }
 
     fn healthy(&self, device: &DeviceId) -> bool {
@@ -191,7 +187,7 @@ struct Listener {
     clock: Arc<dyn Clock>,
     links: Links,
     link: Arc<Link>,
-    answers: Sender<Shown>,
+    answers: SyncSender<Shown>,
     /// Told once every driver has been heard.
     all_up: Option<Sender<()>>,
 }
@@ -222,8 +218,8 @@ impl Listener {
 
     fn on_message(&self, message: Incoming) {
         let subject = message.subject;
-        let decoded = if subject::driver_and_device(&subject).is_some() {
-            Shown::decode(message.payload).map(|shown| drop(self.answers.send(shown)))
+        let decoded = if let Some((driver, _)) = subject::driver_and_device(&subject) {
+            Shown::decode(message.payload).map(|shown| self.on_answer(driver, shown))
         } else {
             let driver = subject::driver(&subject).unwrap_or_default();
             DriverStatus::decode(message.payload).map(|status| self.on_status(driver, &status))
@@ -233,14 +229,32 @@ impl Listener {
         }
     }
 
+    fn on_answer(&self, driver: &str, answer: Shown) {
+        let now = self.clock.now().uptime;
+        let mut links = lock(&self.links);
+        let Some(link) = links.get_mut(driver) else {
+            return;
+        };
+        match link.on_answer(now, &answer) {
+            // If there is no room, the agent has one already.
+            Answered::Asked => drop(self.answers.try_send(answer)),
+            Answered::Correction(next) => self.correct(driver, next),
+            Answered::Nothing => debug!(driver, "an answer that nobody waits for"),
+        }
+    }
+
     fn on_status(&self, driver: &str, status: &DriverStatus) {
         let now = self.clock.now().uptime;
         let mut links = lock(&self.links);
         let Some(link) = links.get_mut(driver) else {
             return;
         };
-        for (device, request) in link.on_status(now, status) {
-            // Sent while locked, so that a request with a higher number cannot overtake it.
+        self.correct(driver, link.on_status(now, status));
+    }
+
+    /// Call it while the links are locked, so that no request with a higher number overtakes.
+    fn correct(&self, driver: &str, correction: Option<(DeviceId, Show)>) {
+        if let Some((device, request)) = correction {
             self.link
                 .send(subject::show(driver, &device), request.encode_to_vec());
         }

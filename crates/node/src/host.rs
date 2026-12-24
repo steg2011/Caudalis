@@ -25,7 +25,8 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 
-use crate::{LogFile, plugin_lease};
+use crate::LogFile;
+use crate::plugin_lease::{self, WriteLimit};
 
 /// The core of a node that keeps its log in a file.
 pub type Core = SiteCore<LogFile>;
@@ -271,6 +272,7 @@ pub async fn start(
         gateway: Gateway::new(config.routes),
         id: config.id,
         site,
+        sites: config.nodes.values().map(|n| n.site.clone()).collect(),
         nodes: config.nodes,
         clock,
         core,
@@ -280,7 +282,10 @@ pub async fn start(
         plugins: config
             .plugins
             .into_iter()
-            .map(|name| (name, Arc::new(Semaphore::new(PLUGIN_REQUESTS))))
+            .map(|name| {
+                let limit = Arc::new(Semaphore::new(PLUGIN_REQUESTS));
+                (name, (limit, WriteLimit::default()))
+            })
             .collect(),
         plugin_answers,
         member: Arc::default(),
@@ -336,6 +341,7 @@ struct Session {
 struct Node {
     id: NodeId,
     site: SiteId,
+    sites: BTreeSet<SiteId>,
     nodes: BTreeMap<NodeId, NodeAddress>,
     fields: BTreeSet<FieldProcessorId>,
     clock: Arc<dyn Clock>,
@@ -347,7 +353,7 @@ struct Node {
     links: BTreeMap<NodeId, Link>,
     sessions: BTreeMap<FieldProcessorId, Session>,
     /// Limits how much each integration may ask at once.
-    plugins: BTreeMap<String, Arc<Semaphore>>,
+    plugins: BTreeMap<String, (Arc<Semaphore>, WriteLimit)>,
     plugin_answers: mpsc::Sender<PluginAnswer>,
     /// The etcd member to ask for plugins. Moves on when one does not answer.
     member: Arc<AtomicUsize>,
@@ -384,17 +390,21 @@ impl Node {
     }
 
     /// Asks the lease store for an integration.
-    fn lease_for_plugin(&self, plugin: &str, asked: LeaseRequest) {
-        let Some(limit) = self.plugins.get(plugin) else {
+    fn lease_for_plugin(&mut self, plugin: &str, asked: LeaseRequest) {
+        let now = self.clock.now().uptime;
+        let Some((limit, writes)) = self.plugins.get_mut(plugin) else {
             return warn!(plugin, "a plugin that is not configured asks for a lease");
         };
-        let request = plugin_lease::to_store(plugin, &self.id, &self.site, &asked);
+        let request = plugin_lease::to_store(plugin, &self.id, &self.site, &self.sites, &asked);
         let Some(mut request) = request else {
             return warn!(plugin, "a lease request that makes no sense");
         };
         let Ok(permit) = limit.clone().try_acquire_owned() else {
             return debug!(plugin, "too many lease requests at once");
         };
+        if !writes.allows(now, &request) {
+            return warn!(plugin, "it takes and releases its lease too often");
+        }
         let (store, answers) = (self.store.clone(), self.plugin_answers.clone());
         let (member, plugin) = (self.member.clone(), plugin.to_owned());
         tokio::spawn(async move {

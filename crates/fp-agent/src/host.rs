@@ -1,16 +1,19 @@
 //! Runs an agent on a real machine: clocks, a file for its state, and a connection to each
 //! site.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use caudalis_host::{
     BadServer, Clock, END_OF_TIME, Incoming, Link, LinkConfig, NotAToken, check_server, random,
     subject, token,
 };
-use caudalis_proto::field::{AckResult, Command, Hello, Welcome};
+use caudalis_proto::field::{AckResult, Command, CommandAck, Hello, StateReport, Welcome};
 use caudalis_proto::{DeviceId, FieldProcessorId, Message, SiteId, Uptime};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
@@ -134,13 +137,14 @@ pub fn start<D: SignDriver>(
     for server in config.sites.values().flatten() {
         check_server(server)?;
     }
-    let now = clock.now().uptime;
+    let started = clock.now();
+    let now = started.uptime;
     let agent = Agent::start(
         config.agent,
         driver,
         StateFile(config.state),
         caudalis_host::random(),
-        now,
+        started,
     )?;
     let sites = config.sites.into_iter().map(|(id, servers)| Site {
         id,
@@ -171,36 +175,206 @@ pub fn start<D: SignDriver>(
     Ok((handle, runner))
 }
 
-impl<D: SignDriver> FieldRunner<D> {
-    /// Runs until every handle is gone.
-    pub async fn run(mut self) {
-        info!(field_processor = %self.id, "agent started");
+impl<D: SignDriver + Send + 'static> FieldRunner<D> {
+    /// Runs until every handle is gone. The agent runs on a thread of its own, because it
+    /// waits for its signs, and the sessions with the sites must not wait with it.
+    pub async fn run(self) {
+        let id = self.id;
+        info!(field_processor = %id, "agent started");
+        let (done_sender, mut done) = mpsc::unbounded_channel();
+        let worker = Worker {
+            agent: self.agent,
+            clock: self.clock.clone(),
+            commands: VecDeque::new(),
+            done: done_sender,
+        };
+        let worker = match WorkerThread::start(worker) {
+            Ok(worker) => worker,
+            Err(error) => return error!(field_processor = %id, %error, "no thread for the agent"),
+        };
+        let mut requests = self.requests;
+        let mut inbox = self.inbox;
+        let mut sessions = Sessions {
+            id,
+            stations: self.stations,
+            clock: self.clock,
+            sites: self.sites,
+            last_id: self.sessions,
+            inbox: self.inbox_sender,
+            events: self.events,
+            worker,
+        };
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = tick.tick() => self.on_tick(),
-                Some(message) = self.inbox.recv() => self.on_message(message),
-                request = self.requests.recv() => match request {
-                    Some(request) => request(&mut self.agent, self.clock.now().uptime),
+                _ = tick.tick() => sessions.on_tick(),
+                Some(message) = inbox.recv() => sessions.on_message(message),
+                done = done.recv() => match done {
+                    Some(done) => sessions.on_done(done),
+                    None => break,
+                },
+                request = requests.recv() => match request {
+                    Some(request) => sessions.worker.send(Work::Ask(request)),
                     None => break,
                 },
             }
-            self.report();
-            if self.clock.now().uptime == END_OF_TIME {
-                error!(field_processor = %self.id, "no clock, so the agent stops");
+            if sessions.clock.now().uptime == END_OF_TIME {
+                error!(field_processor = %sessions.id, "no clock, so the agent stops");
                 break;
             }
         }
-        info!(field_processor = %self.id, "agent stopped");
+        info!(field_processor = %sessions.id, "agent stopped");
+    }
+}
+
+/// What the sessions tell the agent.
+enum Work<D> {
+    /// A command, and the connection on which it came.
+    Command(u64, Command),
+    Connected(Uptime, SiteId),
+    Disconnected(Uptime, SiteId),
+    Ask(Request<D>),
+}
+
+/// What the agent tells the sessions.
+enum Done {
+    /// It has decided on a command that came on this connection.
+    Decided(u64, Command, CommandAck),
+    Report(StateReport),
+    GaveUp(AgentEvent),
+}
+
+/// The agent on its thread.
+struct Worker<D> {
+    agent: Agent<D, StateFile>,
+    clock: Arc<dyn Clock>,
+    /// Those that wait, because the signs take their time.
+    commands: VecDeque<(u64, Command)>,
+    done: mpsc::UnboundedSender<Done>,
+}
+
+impl<D: SignDriver> Worker<D> {
+    fn run(mut self, work: &Receiver<Work<D>>) {
+        let mut tick_at = self.clock.now().uptime;
+        loop {
+            let wait = if self.commands.is_empty() {
+                tick_at.since(self.clock.now().uptime)
+            } else {
+                Duration::ZERO
+            };
+            match work.recv_timeout(wait) {
+                Ok(work) => self.take(work),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            // All that has come, so that nobody who asks, and no session, waits for more
+            // than one command.
+            loop {
+                match work.try_recv() {
+                    Ok(work) => self.take(work),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+            if let Some((link, command)) = self.commands.pop_front() {
+                // The clock as it is now: the command may have expired while it waited.
+                let ack = self.agent.on_command(self.clock.now().wall, &command);
+                self.tell(Done::Decided(link, command, ack));
+            }
+            let now = self.clock.now().uptime;
+            if now == END_OF_TIME {
+                return;
+            }
+            if now >= tick_at {
+                tick_at = now + TICK;
+                for event in self.agent.on_tick(now) {
+                    self.tell(Done::GaveUp(event));
+                }
+            }
+            if let Some(report) = self.agent.take_report(self.clock.now().uptime) {
+                self.tell(Done::Report(report));
+            }
+        }
     }
 
+    fn take(&mut self, work: Work<D>) {
+        match work {
+            Work::Command(_, command) if self.commands.len() >= CAPACITY => {
+                warn!(
+                    device = command.device_id,
+                    "too many commands wait; one is dropped"
+                );
+            }
+            Work::Command(link, command) => self.commands.push_back((link, command)),
+            Work::Connected(at, site) => self.agent.on_connect(at, site),
+            Work::Disconnected(at, site) => self.agent.on_disconnect(at, &site),
+            Work::Ask(request) => request(&mut self.agent, self.clock.now().uptime),
+        }
+    }
+
+    fn tell(&self, done: Done) {
+        // If nobody listens, the program ends.
+        let _ = self.done.send(done);
+    }
+}
+
+/// The agent's thread. It ends with this, after the command in hand.
+struct WorkerThread<D> {
+    work: Option<Sender<Work<D>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl<D: SignDriver + Send + 'static> WorkerThread<D> {
+    fn start(worker: Worker<D>) -> io::Result<Self> {
+        let (sender, work) = channel();
+        let thread = std::thread::Builder::new().name("agent".into());
+        Ok(Self {
+            work: Some(sender),
+            thread: Some(thread.spawn(move || worker.run(&work))?),
+        })
+    }
+}
+
+impl<D> WorkerThread<D> {
+    fn send(&self, work: Work<D>) {
+        if let Some(sender) = &self.work {
+            // If it has ended, the program does too.
+            let _ = sender.send(work);
+        }
+    }
+}
+
+impl<D> Drop for WorkerThread<D> {
+    fn drop(&mut self) {
+        self.work.take();
+        // Whoever starts the agent again from the same file must not find two at work.
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The connections to the sites.
+struct Sessions<D> {
+    id: FieldProcessorId,
+    stations: Stations<Box<dyn Detectors + Send>>,
+    clock: Arc<dyn Clock>,
+    sites: Vec<Site>,
+    last_id: u64,
+    /// For new links.
+    inbox: mpsc::Sender<Incoming>,
+    events: broadcast::Sender<FieldEvent>,
+    worker: WorkerThread<D>,
+}
+
+impl<D> Sessions<D> {
     fn on_tick(&mut self) {
         let now = self.clock.now().uptime;
         for site in &mut self.sites {
             let next_id = || {
-                self.sessions += 1;
-                self.sessions
+                self.last_id += 1;
+                self.last_id
             };
             for step in site.session.on_tick(now, random(), next_id) {
                 match step {
@@ -214,7 +388,7 @@ impl<D: SignDriver> FieldRunner<D> {
                             name: format!("field processor {}", self.id),
                             subjects: vec![subject::command(&self.id), subject::welcome(&self.id)],
                         };
-                        let inbox = self.inbox_sender.clone();
+                        let inbox = self.inbox.clone();
                         site.link = Some(Link::open(link, self.clock.clone(), inbox));
                     }
                     SessionStep::Hello(session) => {
@@ -225,7 +399,7 @@ impl<D: SignDriver> FieldRunner<D> {
                     }
                     SessionStep::Down => {
                         info!(field_processor = %self.id, site = %site.id, "site lost");
-                        self.agent.on_disconnect(now, &site.id);
+                        self.worker.send(Work::Disconnected(now, site.id.clone()));
                         let _ = self
                             .events
                             .send(FieldEvent::Session(site.id.clone(), false));
@@ -236,10 +410,6 @@ impl<D: SignDriver> FieldRunner<D> {
         }
         if let Some(telemetry) = self.stations.take(self.clock.now().wall) {
             self.send_to_sites(&subject::telemetry(&self.id), &telemetry);
-        }
-        for event in self.agent.on_tick(now) {
-            warn!(field_processor = %self.id, ?event, "no site can be reached");
-            let _ = self.events.send(FieldEvent::GaveUp(event));
         }
     }
 
@@ -253,7 +423,8 @@ impl<D: SignDriver> FieldRunner<D> {
             for site in &mut self.sites {
                 if site.session.on_welcome(now.uptime, welcome.session) {
                     info!(field_processor = %self.id, site = %site.id, node = welcome.node_id, "connected");
-                    self.agent.on_connect(now.uptime, site.id.clone());
+                    self.worker
+                        .send(Work::Connected(now.uptime, site.id.clone()));
                     let _ = self.events.send(FieldEvent::Session(site.id.clone(), true));
                 }
             }
@@ -261,27 +432,35 @@ impl<D: SignDriver> FieldRunner<D> {
         }
         // The only other subject it listens to. A command on a connection that has been
         // given up is no longer answered, as nobody would hear it.
-        let up = |site: &&Site| site.session.up().is_some_and(|(_, id)| id == link);
-        let Some(site) = self.sites.iter().find(up) else {
+        if self.site(link).is_none() {
             return;
-        };
+        }
         match Command::decode(message.payload) {
-            Ok(command) => {
-                let ack = self.agent.on_command(now.wall, &command);
-                if let Some(link) = &site.link {
+            Ok(command) => self.worker.send(Work::Command(link, command)),
+            Err(error) => warn!(subject, %error, "undecodable message"),
+        }
+    }
+
+    /// The site that can be reached over this connection.
+    fn site(&self, link: u64) -> Option<&Site> {
+        let up = |site: &&Site| site.session.up().is_some_and(|(_, id)| id == link);
+        self.sites.iter().find(up)
+    }
+
+    fn on_done(&mut self, done: Done) {
+        match done {
+            Done::Decided(link, command, ack) => {
+                if let Some(link) = self.site(link).and_then(|site| site.link.as_ref()) {
                     link.send(subject::ack(&self.id), ack.encode_to_vec());
                 }
                 let decided = FieldEvent::Decided(command, ack.result());
                 let _ = self.events.send(decided);
             }
-            Err(error) => warn!(subject, %error, "undecodable message"),
-        }
-    }
-
-    /// Sends the report that is due, if any, to every site.
-    fn report(&mut self) {
-        if let Some(report) = self.agent.take_report(self.clock.now().uptime) {
-            self.send_to_sites(&subject::report(&self.id), &report);
+            Done::Report(report) => self.send_to_sites(&subject::report(&self.id), &report),
+            Done::GaveUp(event) => {
+                warn!(field_processor = %self.id, ?event, "no site can be reached");
+                let _ = self.events.send(FieldEvent::GaveUp(event));
+            }
         }
     }
 
