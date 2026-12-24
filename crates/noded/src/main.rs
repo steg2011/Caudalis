@@ -15,6 +15,7 @@ use caudalis_host::{
 };
 use caudalis_node::{NodeHandle, bus_users, check, start};
 use caudalis_noded::{AuditFile, Follower, Recorder, Versions, read_config};
+use caudalis_proto::api::HistoryStatus;
 use caudalis_proto::log::Started;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
