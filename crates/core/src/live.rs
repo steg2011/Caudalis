@@ -24,6 +24,8 @@ struct Live {
     unsaved: bool,
     heard_at: Uptime,
     report: DeviceReport,
+    /// The count of changes when the report last said something new.
+    changed: u64,
 }
 
 /// What this site knows about the devices on the road.
@@ -33,6 +35,8 @@ struct Live {
 #[derive(Clone, Debug, Default)]
 pub struct LiveState {
     devices: BTreeMap<DeviceId, Live>,
+    /// Counts the times that something changed.
+    changes: u64,
 }
 
 impl LiveState {
@@ -57,7 +61,18 @@ impl LiveState {
                 earlier && now.since(live.heard_at) < FORGET_AFTER
             });
             if !old {
+                let same = self.devices.get(&id).filter(|live| {
+                    live.report == *device && now.since(live.heard_at) < STALE_AFTER
+                });
+                let changed = same.map_or_else(
+                    || {
+                        self.changes += 1;
+                        self.changes
+                    },
+                    |live| live.changed,
+                );
                 let live = Live {
+                    changed,
                     version,
                     boot: report.boot,
                     started_at_ms: report.started_at_ms,
@@ -68,6 +83,26 @@ impl LiveState {
                 self.devices.insert(id, live);
             }
         }
+    }
+
+    /// How often something has changed. See [`changed_since`](Self::changed_since).
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// The devices that have changed since somebody last looked, and whether they are silent
+    /// now. `changes` and `then` say when that was: the count and the time.
+    pub fn changed_since(
+        &self,
+        changes: u64,
+        then: Uptime,
+        now: Uptime,
+    ) -> impl Iterator<Item = (&DeviceReport, bool)> {
+        self.devices.values().filter_map(move |live| {
+            let silent = |at: Uptime| at.since(live.heard_at) >= STALE_AFTER;
+            let changed = live.changed > changes || silent(now) != silent(then);
+            changed.then(|| (&live.report, silent(now)))
+        })
     }
 
     /// The last report on a device, however old.
@@ -243,6 +278,41 @@ mod tests {
         assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(80)));
         live.on_report(at(60_000), &report(2, vec![device("s1", 100)]));
         assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(100)));
+    }
+
+    /// Whoever looks now and then sees every change, silence and end of silence included.
+    #[test]
+    fn nothing_that_changes_is_missed() {
+        let mut live = LiveState::default();
+        let mut copy: BTreeMap<String, (DeviceReport, bool)> = BTreeMap::new();
+        let (mut changes, mut then) = (0, at(0));
+        let mut random = 7_u64;
+        let mut told = 0;
+        for millis in (0..400_000).step_by(1_000) {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let (id, kmh) = ((random >> 40) % 4, (random >> 50) % 3);
+            // s3 goes silent for long.
+            if id < 3 || millis % 100_000 < 20_000 {
+                let kmh = u32::try_from(kmh).unwrap();
+                let devices = vec![device(&format!("s{id}"), kmh)];
+                live.on_report(at(millis), &report(millis + 1, devices));
+            }
+            if (random >> 33).is_multiple_of(3) {
+                for (report, silent) in live.changed_since(changes, then, at(millis)) {
+                    told += 1;
+                    copy.insert(report.device_id.clone(), (report.clone(), silent));
+                }
+                (changes, then) = (live.changes(), at(millis));
+                let all = live.devices().map(|(id, report)| {
+                    let silent = !live.heard(at(millis), id);
+                    (report.device_id.clone(), (report.clone(), silent))
+                });
+                assert_eq!(copy, all.collect());
+            }
+        }
+        assert!(told < 300, "{told}");
     }
 
     #[test]

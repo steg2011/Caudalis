@@ -1,0 +1,226 @@
+syntax = "proto3";
+
+// The operator API, version 1 (spec 008). Messages travel as protobuf JSON.
+//
+// Fields are only ever added. Never renumber, reuse or rename one.
+package caudalis.api.v1;
+
+import "caudalis/field/v1/field.proto";
+import "caudalis/log/v1/log.proto";
+
+// Why a request was not carried out. Comes with every status from 400.
+message Error {
+  // For programs: `unauthenticated`, `forbidden`, `not_ready`, `not_in_control`, `not_found`,
+  // `invalid`, `outdated`, `closed`, `conflicts`, `empty`, `no_successor`, `timeout`,
+  // `internal`. After `timeout` it may still be carried out.
+  string code = 1;
+  // For people.
+  string message = 2;
+  // With `not_in_control`: the site that has control, if this node knows it.
+  string site_in_control = 3;
+  // With `conflicts`.
+  repeated Conflict conflicts = 4;
+}
+
+// GET /v1/status
+message NodeStatus {
+  string node_id = 1;
+  string site_id = 2;
+  string release = 3;
+  // It has caught up and serves operators.
+  bool ready = 4;
+  // Send commands here.
+  bool in_control = 5;
+  // The epoch it commands under. Zero if it is not in control.
+  uint64 epoch = 6;
+  // The site that has control, if this node knows it.
+  string site_in_control = 7;
+  // How this node's algorithms compare with those of each release that was in control
+  // (ADR 0011).
+  repeated ShadowCount shadow = 8;
+}
+
+message ShadowCount {
+  // The release compared with.
+  string release = 1;
+  // Steps repeated, in the corridor that has the fewest.
+  uint64 compared = 2;
+  // Those that gave another result.
+  uint64 mismatched = 3;
+  // Steps for which this node measured the same and set the same limits by itself.
+  uint64 agreed = 4;
+  // Taking control now would change what the algorithms set, or this node has no measurements.
+  bool apart = 5;
+}
+
+// GET /v1/view: everything there is to see.
+message View {
+  NodeStatus status = 1;
+  repeated Device devices = 2;
+  repeated Incident incidents = 3;
+  repeated Plan plans = 4;
+  // The last 1 000 alarms of this node, oldest first.
+  repeated Alarm alarms = 5;
+}
+
+message Device {
+  // As its field processor last reported it.
+  caudalis.field.v1.DeviceReport report = 1;
+  // Nothing has been heard of it lately, so the report may no longer be true.
+  bool silent = 2;
+}
+
+message Incident {
+  string corridor = 1;
+  caudalis.log.v1.Incident incident = 2;
+}
+
+enum PlanProgress {
+  PLAN_PROGRESS_UNSPECIFIED = 0;
+  // Some signs have not answered yet.
+  PLAN_PROGRESS_SENDING = 1;
+  // Every sign has confirmed it.
+  PLAN_PROGRESS_APPLIED = 2;
+  // Some signs do not follow it.
+  PLAN_PROGRESS_PARTIAL = 3;
+  // It was sent before this node took control. The devices tell what they show.
+  PLAN_PROGRESS_UNKNOWN = 4;
+}
+
+message Plan {
+  caudalis.log.v1.Plan plan = 1;
+  PlanProgress progress = 2;
+  // With PARTIAL: the signs that do not follow it.
+  repeated string missing = 3;
+}
+
+message Alarm {
+  // Counts from 1 at each start of the node.
+  uint64 number = 1;
+  uint64 at_ms = 2;
+  // For programs, for example `sign_lost`.
+  string kind = 3;
+  string plan_id = 4;
+  repeated string devices = 5;
+  // For people.
+  string detail = 6;
+}
+
+// GET /v1/watch, a WebSocket. Each text message is one of these. The first is a snapshot.
+message WatchMessage {
+  oneof message {
+    // Replaces everything known so far.
+    View snapshot = 1;
+    Update update = 2;
+  }
+}
+
+// What has changed.
+message Update {
+  // Absent if it is as before.
+  NodeStatus status = 1;
+  // Those that changed.
+  repeated Device devices = 2;
+  // All of them, if any changed.
+  Incidents incidents = 3;
+  Plans plans = 4;
+  // New ones. Drop the oldest when there are more than 1 000.
+  repeated Alarm alarms = 5;
+}
+
+message Incidents {
+  repeated Incident incidents = 1;
+}
+
+message Plans {
+  repeated Plan plans = 1;
+}
+
+// POST /v1/incidents. Answers with a `Proposal`. Nothing reaches the road.
+message ReportIncident {
+  // Leave empty for a new one. Repeat it to get a new proposal for the same incident.
+  string incident_id = 1;
+  string corridor = 2;
+  caudalis.log.v1.IncidentKind kind = 3;
+  // Metres from the start of the corridor.
+  uint32 position_m = 4;
+  // Lane 1 is the leftmost.
+  repeated uint32 blocked_lanes = 5;
+}
+
+// What each sign will show, for an operator to confirm.
+message Proposal {
+  string proposal_id = 1;
+  Incident incident = 2;
+  uint64 road_version = 3;
+  repeated ProposedSign signs = 4;
+  // Signs that would have been used if they worked.
+  repeated string skipped = 5;
+  repeated Conflict conflicts = 6;
+}
+
+message ProposedSign {
+  string device_id = 1;
+  caudalis.field.v1.OutputValue value = 2;
+  // From the incident.
+  uint32 distance_m = 3;
+}
+
+message Conflict {
+  // `opposing_arrows` or `arrow_into_closed_lane`.
+  string kind = 1;
+  // The sign that the proposal would change.
+  string sign = 2;
+  // The sign it contradicts.
+  string other = 3;
+  // The plan that has that sign. Empty if it is the proposal itself.
+  string plan_id = 4;
+}
+
+// POST /v1/proposals/{proposal}/confirm. Answers with a `Confirmed`.
+message Confirm {
+  // The operator has seen the conflicts and wants it all the same.
+  bool accept_conflicts = 1;
+}
+
+message Confirmed {
+  string plan_id = 1;
+}
+
+// PUT /v1/devices/{device}/override. DELETE takes it back. Both answer with a `CommandSent`.
+message SetOverride {
+  caudalis.field.v1.OutputValue value = 1;
+}
+
+// Ask what became of it at GET /v1/devices/{device}/commands/{epoch}/{sequence}.
+message CommandSent {
+  string device_id = 1;
+  uint64 epoch = 2;
+  uint64 sequence = 3;
+  // After that it will not be carried out any more.
+  uint64 expires_at_ms = 4;
+}
+
+enum CommandProgress {
+  COMMAND_PROGRESS_UNSPECIFIED = 0;
+  COMMAND_PROGRESS_PENDING = 1;
+  COMMAND_PROGRESS_APPLIED = 2;
+  COMMAND_PROGRESS_REFUSED = 3;
+  // It expired without an answer. The sign may or may not have applied it.
+  COMMAND_PROGRESS_UNCONFIRMED = 4;
+}
+
+message CommandState {
+  CommandProgress progress = 1;
+  // With REFUSED.
+  caudalis.field.v1.AckResult result = 2;
+}
+
+// POST /v1/handover. Watch the status to see it happen.
+message HandOver {
+  string to_site = 1;
+}
+
+// DELETE /v1/plans/{plan}, DELETE /v1/incidents/{incident} and POST /v1/handover answer with
+// this.
+message Done {}

@@ -148,6 +148,11 @@ impl LeaseManager {
         &self.config.site
     }
 
+    /// The site that last held the lease, as far as this node knows.
+    pub fn last_site(&self) -> Option<&SiteId> {
+        self.last_site.as_ref()
+    }
+
     /// When this node's authority ends unless it is renewed.
     pub fn fence_at(&self) -> Option<Uptime> {
         match self.role {

@@ -19,7 +19,7 @@ value it takes one from the configuration.
 | Plan acknowledgement timeout | `plan_timeout` in `SiteConfig`. Provisional default 3 s, `PROVISIONAL_PLAN_TIMEOUT`. |
 | How long the algorithm slot is kept then (not listed in `docs/architecture.md`, but no document gives it) | `algorithm_timeout` in `AgentConfig`. Provisional default 20 s, `PROVISIONAL_ALGORITHM_TIMEOUT`. |
 | Who may sign plugins | Not reached yet. Plugins exist since M7 and are not signed. |
-| Operator identity and sessions | Not reached yet. |
+| Operator identity and sessions | A list of names, roles and token hashes in each node's configuration (spec 008, A5). No sessions, no local break-glass accounts. |
 | Operator UI stack | Out of scope of this run. |
 
 ## M0 Scaffold: pull request 1, merged 2026-12-24 as f8f53a1
@@ -118,7 +118,7 @@ value it takes one from the configuration.
   because ADR 0011 allows no override. That needs a decision before the first such release.
 - **Read first:** `crates/control/src/speed.rs`, `crates/core/src/shadow.rs`.
 
-## M7 Plugin SDK and a sample driver
+## M7 Plugin SDK and a sample driver: pull request 8, merged 2026-12-24 as 9512318
 
 - **Added:** the public contract `caudalis/plugin/v1`, `crates/plugin-sdk` for drivers and for
   integrations that may run only once, `caudalis-conformance` to check a driver in any
@@ -136,3 +136,14 @@ value it takes one from the configuration.
 - **Not decided here:** who may sign plugins. Nothing is signed yet.
 - **Read first:** `crates/proto/proto/caudalis/plugin/v1/plugin.proto`, then
   `crates/fp-agent/src/driver_link.rs` and `crates/plugin-sdk/src/single.rs`.
+
+## M8 Operator API
+
+- **Added:** `crates/api`: HTTP with JSON made from protobuf messages, a WebSocket that sends
+  a snapshot and then every change, three roles, and a client. Events now name the operator.
+- **Confirm:** 008 A2 (a node not in control refuses and names the site that is, it does not
+  pass requests on), A5 (PROVISIONAL identity: a list of names, roles and token hashes in each
+  node's configuration), A6 (a new field in the event log), A13 (a browser cannot sign in to
+  the WebSocket yet), A16 (limits on what an override may be, for example 200 km/h), A17.
+- **Read first:** `crates/proto/proto/caudalis/api/v1/api.proto`, then
+  `crates/api/src/routes.rs`.

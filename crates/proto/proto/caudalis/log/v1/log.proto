@@ -41,6 +41,8 @@ message Event {
     Plan plan = 7;
     Override override = 8;
   }
+  // The operator who caused it, by the name in the configuration. Empty if nobody did.
+  string operator = 9;
 }
 
 // The entity is gone for good. Its last event stays in the log as a tombstone.

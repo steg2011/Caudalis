@@ -44,6 +44,7 @@ Run `scripts/setup.sh` first if a tool is missing.
 - `crates/integration` the slow test tier: real etcd and NATS in Docker.
 - `crates/sim` simulated controllers, field processors, network and clock.
 - `crates/plugin-sdk` for writing plugins, and the conformance check.
+- `crates/api` the operator API and its client.
 - `plugins/` drivers and integrations, each its own process.
 - `deploy/` systemd units, Quadlet files, appliance image build.
 - `specs/` one spec per feature.

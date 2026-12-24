@@ -19,6 +19,7 @@ mod site;
 
 pub use commander::{Commander, Dispatch, NotInControl};
 pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order};
+pub use journal::incident_event;
 pub use live::{LiveState, STALE_AFTER};
 pub use log::{Extent, LogStore, LogStoreError, StoredLog};
 pub use projection::Projection;

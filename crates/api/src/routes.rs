@@ -1,0 +1,695 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::ws::{CloseFrame, Message as Frame, WebSocket, WebSocketUpgrade, close_code};
+use axum::extract::{FromRequest, FromRequestParts, Path, Request, State};
+use axum::http::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE};
+use axum::http::{Method, StatusCode};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodFilter, MethodRouter, on};
+use caudalis_control::{Conflict, ConflictingSigns, Incident, IncidentKind, Proposal};
+use caudalis_core::{
+    ClearError, CommandId, CommandStatus, ConfirmError, Dispatch, HandoverError, LogStore,
+    NotInControl, ProposalId, ProposeError, SiteCore, incident_event,
+};
+use caudalis_host::random;
+use caudalis_proto::field::OutputValue;
+use caudalis_proto::{DeviceId, IncidentId, Now, PlanId, api, log};
+use prost::{Message, Name};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tracing::{info, warn};
+
+use crate::server::{App, Site};
+use crate::visitors::Visitor;
+use crate::{Operator, Role, from_json, to_json};
+
+/// The largest request body.
+const LARGEST: usize = 16 * 1024;
+/// How long a request may take, from its head to the answer.
+const ANSWER: Duration = Duration::from_secs(5);
+/// How long a request to the core may wait there. After that it is not carried out any more: its
+/// sender has given up, or soon will, and may do something else.
+const LATE: Duration = Duration::from_secs(2);
+/// How many may watch at once.
+const WATCHERS: usize = 256;
+/// How often to see whether a watcher is still there, and when to give it up.
+const PING: Duration = Duration::from_secs(10);
+const GONE: Duration = Duration::from_secs(30);
+/// The one route that a node serves that is not ready (INV-24).
+const STATUS: &str = "/v1/status";
+
+type Handler<S> = MethodRouter<Shared<S>>;
+
+/// What every handler gets.
+struct Shared<S> {
+    app: Arc<App<S>>,
+    watchers: Arc<Semaphore>,
+}
+
+impl<S> Clone for Shared<S> {
+    fn clone(&self) -> Self {
+        Self {
+            app: self.app.clone(),
+            watchers: self.watchers.clone(),
+        }
+    }
+}
+
+/// Every route there is, and who may use it.
+fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
+    use Role::{Operator, Supervisor, Viewer};
+    vec![
+        (Method::GET, STATUS, Viewer, on(MethodFilter::GET, status)),
+        (Method::GET, "/v1/view", Viewer, on(MethodFilter::GET, view)),
+        (
+            Method::GET,
+            "/v1/watch",
+            Viewer,
+            on(MethodFilter::GET, watch),
+        ),
+        (
+            Method::GET,
+            "/v1/devices/{device}/commands/{epoch}/{sequence}",
+            Viewer,
+            on(MethodFilter::GET, command_state),
+        ),
+        (
+            Method::POST,
+            "/v1/incidents",
+            Operator,
+            on(MethodFilter::POST, report_incident),
+        ),
+        (
+            Method::DELETE,
+            "/v1/incidents/{incident}",
+            Operator,
+            on(MethodFilter::DELETE, close_incident),
+        ),
+        (
+            Method::POST,
+            "/v1/proposals/{proposal}/confirm",
+            Operator,
+            on(MethodFilter::POST, confirm),
+        ),
+        (
+            Method::DELETE,
+            "/v1/plans/{plan}",
+            Operator,
+            on(MethodFilter::DELETE, clear_plan),
+        ),
+        (
+            Method::PUT,
+            "/v1/devices/{device}/override",
+            Operator,
+            on(MethodFilter::PUT, set_override),
+        ),
+        (
+            Method::DELETE,
+            "/v1/devices/{device}/override",
+            Operator,
+            on(MethodFilter::DELETE, release_override),
+        ),
+        (
+            Method::POST,
+            "/v1/handover",
+            Supervisor,
+            on(MethodFilter::POST, hand_over),
+        ),
+    ]
+}
+
+/// Method, path and least role of every route.
+pub fn route_list() -> Vec<(Method, &'static str, Role)> {
+    let routes = routes::<caudalis_node::NodeHandle>().into_iter();
+    routes
+        .map(|(method, path, role, _)| (method, path, role))
+        .collect()
+}
+
+pub(crate) fn router<S: Site>(app: Arc<App<S>>) -> Router {
+    let shared = Shared {
+        app,
+        watchers: Arc::new(Semaphore::new(WATCHERS)),
+    };
+    let mut router = Router::new();
+    for (_, path, role, handler) in routes::<S>() {
+        let may = from_fn(move |request: Request, next: Next| async move {
+            match request.extensions().get::<Operator>() {
+                Some(operator) if operator.role >= role => next.run(request).await,
+                _ => Failure::new(StatusCode::FORBIDDEN, "forbidden", "not with this role")
+                    .into_response(),
+            }
+        });
+        router = router.route(path, handler.route_layer(may));
+    }
+    // Around everything, so that there is no path or method that it does not cover.
+    router
+        .layer(from_fn_with_state(shared.clone(), guard::<S>))
+        .with_state(shared)
+}
+
+/// Lets in who is known, if the node is ready. Sees to it that every answer is JSON.
+async fn guard<S: Site>(
+    State(shared): State<Shared<S>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let header = request.headers().get(AUTHORIZATION);
+    let token = header
+        .and_then(|header| header.to_str().ok())
+        .and_then(|header| header.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim());
+    let Some(operator) = token.and_then(|token| shared.app.operators.find(token)) else {
+        let message = "a valid bearer token is needed";
+        let failure = Failure::new(StatusCode::UNAUTHORIZED, "unauthenticated", message);
+        // Whoever it is has to come again.
+        return ([(CONNECTION, "close")], failure).into_response();
+    };
+    let visitor = request.extensions().get::<Arc<Visitor>>();
+    if visitor.is_none_or(|visitor| visitor.is_known().is_err()) {
+        let message = "too many are connected";
+        let failure = Failure::new(StatusCode::SERVICE_UNAVAILABLE, "not_ready", message);
+        return ([(CONNECTION, "close")], failure).into_response();
+    }
+    request.extensions_mut().insert(operator.clone());
+    if request.uri().path() != STATUS && !shared.app.board().status().ready {
+        let message = "this node is not ready to serve operators";
+        return Failure::new(StatusCode::SERVICE_UNAVAILABLE, "not_ready", message).into_response();
+    }
+    let Ok(response) = tokio::time::timeout(ANSWER, next.run(request)).await else {
+        return Failure::timeout().into_response();
+    };
+    let status = response.status();
+    let json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .is_some_and(|kind| kind == JSON);
+    if json || !(status.is_client_error() || status.is_server_error()) {
+        return response;
+    }
+    // From the framework: no such route, a method that it does not have, a path that is no
+    // text.
+    let code = match status {
+        StatusCode::NOT_FOUND => "not_found",
+        _ if status.is_client_error() => "invalid",
+        _ => "internal",
+    };
+    let message = status.canonical_reason().unwrap_or_default();
+    Failure::new(status, code, message).into_response()
+}
+
+const JSON: &str = "application/json";
+
+/// A request that was not carried out.
+#[derive(Debug)]
+struct Failure {
+    status: StatusCode,
+    error: api::Error,
+}
+
+impl Failure {
+    fn new(status: StatusCode, code: &str, message: impl ToString) -> Self {
+        let error = api::Error {
+            code: code.to_owned(),
+            message: message.to_string(),
+            ..api::Error::default()
+        };
+        Self { status, error }
+    }
+
+    fn invalid(message: impl ToString) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "invalid", message)
+    }
+
+    fn not_found(message: impl ToString) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+
+    fn conflict(code: &str, message: impl ToString) -> Self {
+        Self::new(StatusCode::CONFLICT, code, message)
+    }
+
+    fn timeout() -> Self {
+        let message = "no answer in time: it may still be carried out";
+        Self::new(StatusCode::GATEWAY_TIMEOUT, "timeout", message)
+    }
+
+    fn late() -> Self {
+        let message = "the node was busy for too long: nothing was done";
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "not_ready", message)
+    }
+
+    fn not_in_control<L: LogStore>(core: &SiteCore<L>) -> Self {
+        let mut failure = Self::conflict("not_in_control", NotInControl);
+        if let Some(site) = core.commander().lease().last_site() {
+            site.as_str().clone_into(&mut failure.error.site_in_control);
+        }
+        failure
+    }
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let body = to_json(&self.error).unwrap_or_default();
+        (self.status, [(CONTENT_TYPE, JSON)], body).into_response()
+    }
+}
+
+/// An answer.
+struct Json<M>(M);
+
+impl<M: Message + Name> IntoResponse for Json<M> {
+    fn into_response(self) -> Response {
+        match to_json(&self.0) {
+            Ok(json) => ([(CONTENT_TYPE, JSON)], json).into_response(),
+            Err(error) => {
+                Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", error).into_response()
+            }
+        }
+    }
+}
+
+/// Who asks, and what for. An empty body is an empty message.
+struct Asked<M>(Operator, M);
+
+impl<M: Message + Name + Default, S: Sync> FromRequest<S> for Asked<M> {
+    type Rejection = Failure;
+
+    async fn from_request(request: Request<Body>, state: &S) -> Result<Self, Failure> {
+        let (mut parts, body) = request.into_parts();
+        let By(operator) = By::from_request_parts(&mut parts, state).await?;
+        let body = to_bytes(body, LARGEST).await.map_err(|_| {
+            let message = format!("the body cannot be read or has more than {LARGEST} bytes");
+            Failure::new(StatusCode::PAYLOAD_TOO_LARGE, "invalid", message)
+        })?;
+        let message = if body.is_empty() {
+            M::default()
+        } else {
+            from_json(&body).map_err(Failure::invalid)?
+        };
+        Ok(Self(operator, message))
+    }
+}
+
+/// Who asks.
+struct By(Operator);
+
+impl<S: Sync> FromRequestParts<S> for By {
+    type Rejection = Failure;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Failure> {
+        let operator = parts.extensions.get::<Operator>().cloned();
+        let message = "nobody was let in";
+        let unknown = || Failure::new(StatusCode::UNAUTHORIZED, "unauthenticated", message);
+        Ok(Self(operator.ok_or_else(unknown)?))
+    }
+}
+
+/// Acts on the road for an operator, and brings the copy up to date before the answer, so
+/// that whoever gets the answer also sees what has changed.
+async fn act<S: Site, T: Send + 'static>(
+    shared: &Shared<S>,
+    operator: &Operator,
+    action: impl FnOnce(&mut SiteCore<S::Log>, Now) -> Result<(T, Vec<Dispatch>), Failure>
+    + Send
+    + 'static,
+) -> Result<T, Failure> {
+    let name = operator.name.clone();
+    let since = tokio::time::Instant::now();
+    let asked = shared.app.site.act(move |core, now| {
+        if since.elapsed() >= LATE {
+            return (Err(Failure::late()), Vec::new());
+        }
+        let done = core.on_behalf_of(&name, |core| {
+            if core.in_control(now.uptime).is_none() {
+                return Err(Failure::not_in_control(core));
+            }
+            action(core, now)
+        });
+        match done {
+            Ok((answer, dispatches)) => (Ok(answer), dispatches),
+            Err(failure) => (Err(failure), Vec::new()),
+        }
+    });
+    let stopped = |_| {
+        let message = "the node has stopped: it may have been carried out";
+        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "not_ready", message)
+    };
+    let answer = asked.await.map_err(stopped)?;
+    // If this fails, the next one will show it.
+    let _ = shared.app.refresh().await;
+    answer
+}
+
+type Answer<M> = Result<Json<M>, Failure>;
+
+async fn status<S: Site>(State(shared): State<Shared<S>>) -> Json<api::NodeStatus> {
+    Json(shared.app.board().status().clone())
+}
+
+async fn view<S: Site>(State(shared): State<Shared<S>>) -> Response {
+    let view = shared.app.board().view_json();
+    ([(CONTENT_TYPE, JSON)], bytes::Bytes::from(view)).into_response()
+}
+
+async fn report_incident<S: Site>(
+    State(shared): State<Shared<S>>,
+    Asked(operator, asked): Asked<api::ReportIncident>,
+) -> Answer<api::Proposal> {
+    let kind = match asked.kind() {
+        log::IncidentKind::Accident => IncidentKind::Accident,
+        log::IncidentKind::Breakdown => IncidentKind::Breakdown,
+        log::IncidentKind::Roadworks => IncidentKind::Roadworks,
+        log::IncidentKind::Queue => IncidentKind::Queue,
+        log::IncidentKind::Unspecified => return Err(Failure::invalid("what kind of incident?")),
+    };
+    let id = if asked.incident_id.is_empty() {
+        format!("{:016x}", random())
+    } else if is_id(&asked.incident_id) {
+        asked.incident_id
+    } else {
+        let message = "incident_id: up to 64 letters, digits, dashes, dots and underscores";
+        return Err(Failure::invalid(message));
+    };
+    let lanes: Result<BTreeSet<u8>, _> = asked
+        .blocked_lanes
+        .iter()
+        .map(|l| (*l).try_into())
+        .collect();
+    let incident = Incident {
+        id: IncidentId::new(id),
+        kind,
+        corridor: asked.corridor.as_str().into(),
+        position_m: asked.position_m,
+        blocked_lanes: lanes.map_err(|_| Failure::invalid("no such lane"))?,
+    };
+    let start = shared.app.start;
+    let proposal = act(&shared, &operator, move |core, now| {
+        let corridor = core.road().corridors.get(&incident.corridor);
+        let corridor = corridor.ok_or_else(|| Failure::invalid("no such corridor"))?;
+        let known = 1..=corridor.lanes;
+        if !incident
+            .blocked_lanes
+            .iter()
+            .all(|lane| known.contains(lane))
+        {
+            return Err(Failure::invalid("no such lane"));
+        }
+        match core.propose(now, incident) {
+            Ok((id, proposal)) => Ok((show(start, id, proposal), Vec::new())),
+            Err(error @ ProposeError::Closed) => Err(Failure::conflict("closed", error)),
+            Err(error @ ProposeError::NotReady) => Err(Failure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_ready",
+                error,
+            )),
+        }
+    });
+    proposal.await.map(Json)
+}
+
+fn is_id(id: &str) -> bool {
+    let fits = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    id.len() <= 64 && id.chars().all(fits)
+}
+
+fn proposal_id(start: u64, id: ProposalId) -> String {
+    format!("{start:016x}-{}", id.0)
+}
+
+fn show(start: u64, id: ProposalId, proposal: &Proposal) -> api::Proposal {
+    let incident = api::Incident {
+        corridor: proposal.incident.corridor.as_str().to_owned(),
+        incident: Some(incident_event(&proposal.incident)),
+    };
+    let signs = proposal
+        .devices
+        .iter()
+        .map(|(device, proposed)| api::ProposedSign {
+            device_id: device.as_str().to_owned(),
+            value: Some(proposed.value.clone()),
+            distance_m: proposed.distance_m,
+        });
+    let skipped = proposal.skipped.iter().map(|d| d.as_str().to_owned());
+    api::Proposal {
+        proposal_id: proposal_id(start, id),
+        incident: Some(incident),
+        road_version: proposal.road_version,
+        signs: signs.collect(),
+        skipped: skipped.collect(),
+        conflicts: proposal.conflicts.iter().map(show_conflict).collect(),
+    }
+}
+
+fn show_conflict(conflict: &Conflict) -> api::Conflict {
+    let (kind, ConflictingSigns { sign, other, plan }) = match conflict {
+        Conflict::OpposingArrows(signs) => ("opposing_arrows", signs),
+        Conflict::ArrowIntoClosedLane(signs) => ("arrow_into_closed_lane", signs),
+    };
+    let plan = plan.as_ref().map(|plan| plan.as_str().to_owned());
+    api::Conflict {
+        kind: kind.to_owned(),
+        sign: sign.as_str().to_owned(),
+        other: other.as_str().to_owned(),
+        plan_id: plan.unwrap_or_default(),
+    }
+}
+
+async fn confirm<S: Site>(
+    State(shared): State<Shared<S>>,
+    Path(proposal): Path<String>,
+    Asked(operator, asked): Asked<api::Confirm>,
+) -> Answer<api::Confirmed> {
+    let start = shared.app.start;
+    let number = proposal.rsplit_once('-').and_then(|(_, n)| n.parse().ok());
+    // Exactly as it was given out. One of an earlier start of this node is another.
+    let id = number
+        .map(ProposalId)
+        .filter(|id| proposal_id(start, *id) == proposal);
+    let id = id.ok_or_else(|| Failure::not_found(ConfirmError::Unknown))?;
+    let plan = act(&shared, &operator, move |core, now| {
+        core.confirm(now, id, asked.accept_conflicts)
+            .map_err(|error| match &error {
+                ConfirmError::NotInControl(_) => Failure::not_in_control(core),
+                ConfirmError::Unknown => Failure::not_found(error),
+                ConfirmError::Empty => Failure::conflict("empty", error),
+                ConfirmError::Outdated => Failure::conflict("outdated", error),
+                ConfirmError::Closed => Failure::conflict("closed", error),
+                ConfirmError::Conflicts(conflicts) => {
+                    let mut failure = Failure::conflict("conflicts", &error);
+                    failure.error.conflicts = conflicts.iter().map(show_conflict).collect();
+                    failure
+                }
+            })
+    });
+    let plan_id = plan.await?.as_str().to_owned();
+    Ok(Json(api::Confirmed { plan_id }))
+}
+
+fn not_cleared<L: LogStore>(core: &SiteCore<L>, error: ClearError) -> Failure {
+    match error {
+        ClearError::NotInControl(_) => Failure::not_in_control(core),
+        ClearError::Unknown => Failure::not_found(error),
+    }
+}
+
+async fn clear_plan<S: Site>(
+    State(shared): State<Shared<S>>,
+    Path(plan): Path<String>,
+    By(operator): By,
+) -> Answer<api::Done> {
+    let plan = PlanId::new(plan);
+    act(&shared, &operator, move |core, now| {
+        let cleared = core.clear(now, &plan);
+        cleared
+            .map(|sent| ((), sent))
+            .map_err(|error| not_cleared(core, error))
+    })
+    .await?;
+    Ok(Json(api::Done {}))
+}
+
+async fn close_incident<S: Site>(
+    State(shared): State<Shared<S>>,
+    Path(incident): Path<String>,
+    By(operator): By,
+) -> Answer<api::Done> {
+    let incident = IncidentId::new(incident);
+    act(&shared, &operator, move |core, now| {
+        let closed = core.close_incident(now, &incident);
+        closed
+            .map(|()| ((), Vec::new()))
+            .map_err(|error| not_cleared(core, error))
+    })
+    .await?;
+    Ok(Json(api::Done {}))
+}
+
+async fn set_override<S: Site>(
+    State(shared): State<Shared<S>>,
+    Path(device): Path<String>,
+    Asked(operator, asked): Asked<api::SetOverride>,
+) -> Answer<api::CommandSent> {
+    let value = asked.value.filter(|value| value.value.is_some());
+    let value = value.ok_or_else(|| Failure::invalid("what should the sign show?"))?;
+    command(&shared, &operator, device, Some(value)).await
+}
+
+async fn release_override<S: Site>(
+    State(shared): State<Shared<S>>,
+    Path(device): Path<String>,
+    By(operator): By,
+) -> Answer<api::CommandSent> {
+    command(&shared, &operator, device, None).await
+}
+
+async fn command<S: Site>(
+    shared: &Shared<S>,
+    operator: &Operator,
+    device: String,
+    value: Option<OutputValue>,
+) -> Answer<api::CommandSent> {
+    let device = DeviceId::new(device);
+    let sent = act(shared, operator, move |core, now| {
+        if !core.knows(&device) {
+            return Err(Failure::not_found("no such device"));
+        }
+        if let Some(value) = &value
+            && !core.road().can_show(&device, value)
+        {
+            return Err(Failure::invalid("this sign cannot show that"));
+        }
+        let sent = core.command(now, &device, value);
+        let sent = sent.map_err(|NotInControl| Failure::not_in_control(core))?;
+        let command = &sent.command;
+        let answer = api::CommandSent {
+            device_id: command.device_id.clone(),
+            epoch: command.epoch(),
+            sequence: command.sequence(),
+            expires_at_ms: command.expires_at_ms(),
+        };
+        Ok((answer, vec![sent]))
+    });
+    sent.await.map(Json)
+}
+
+async fn command_state<S: Site>(
+    State(shared): State<Shared<S>>,
+    Path((device, epoch, sequence)): Path<(String, u64, u64)>,
+) -> Answer<api::CommandState> {
+    let id = CommandId {
+        device: DeviceId::new(device),
+        epoch,
+        sequence,
+    };
+    let asked = shared.app.site.act(move |core, _| {
+        let desk = core.commander().desk();
+        let status = desk.and_then(|desk| desk.sent().get(&id)).cloned();
+        (status, Vec::new())
+    });
+    let status = asked.await.map_err(|_| Failure::timeout())?;
+    let status = status.ok_or_else(|| {
+        Failure::not_found("this node has not sent that command since it took control")
+    })?;
+    let mut state = api::CommandState::default();
+    let progress = match status {
+        CommandStatus::Pending { .. } => api::CommandProgress::Pending,
+        CommandStatus::Applied => api::CommandProgress::Applied,
+        CommandStatus::Unconfirmed => api::CommandProgress::Unconfirmed,
+        CommandStatus::Refused(result) => {
+            state.set_result(result);
+            api::CommandProgress::Refused
+        }
+    };
+    state.set_progress(progress);
+    Ok(Json(state))
+}
+
+async fn hand_over<S: Site>(
+    State(shared): State<Shared<S>>,
+    Asked(operator, asked): Asked<api::HandOver>,
+) -> Answer<api::Done> {
+    let to = asked.to_site.as_str().into();
+    info!(operator = operator.name, %to, "handover asked for");
+    act(&shared, &operator, move |core, now| {
+        let done = core.hand_over(now.uptime, &to);
+        done.map(|()| ((), Vec::new()))
+            .map_err(|error| match error {
+                HandoverError::NotInControl(_) => Failure::not_in_control(core),
+                HandoverError::NotReady => Failure::conflict("no_successor", error),
+            })
+    })
+    .await?;
+    Ok(Json(api::Done {}))
+}
+
+async fn watch<S: Site>(
+    State(shared): State<Shared<S>>,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, Failure> {
+    let place = shared.watchers.clone().try_acquire_owned().map_err(|_| {
+        let message = "too many are watching";
+        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "not_ready", message)
+    })?;
+    let upgrade = upgrade.max_message_size(LARGEST).max_frame_size(LARGEST);
+    Ok(upgrade.on_upgrade(move |socket| follow(shared, socket, place)))
+}
+
+/// Sends a snapshot, then every change. What the watcher says does not matter.
+async fn follow<S: Site>(shared: Shared<S>, mut socket: WebSocket, _place: OwnedSemaphorePermit) {
+    let (mut first, mut updates) = shared.app.board().watch();
+    let mut ping = tokio::time::interval(PING);
+    let mut heard = tokio::time::Instant::now();
+    if send(&mut socket, Frame::Text(first)).await.is_err() {
+        return;
+    }
+    loop {
+        let frame = tokio::select! {
+            update = updates.recv() => match update {
+                Ok(update) => Frame::Text(update),
+                Err(RecvError::Lagged(_)) => {
+                    (first, updates) = shared.app.board().watch();
+                    Frame::Text(first)
+                }
+                Err(RecvError::Closed) => {
+                    let close = CloseFrame {
+                        code: close_code::AGAIN,
+                        reason: "not ready".into(),
+                    };
+                    let _ = send(&mut socket, Frame::Close(Some(close))).await;
+                    return;
+                }
+            },
+            said = socket.recv() => match said {
+                Some(Ok(_)) => {
+                    heard = tokio::time::Instant::now();
+                    continue;
+                }
+                _ => return,
+            },
+            _ = ping.tick() => {
+                if heard.elapsed() >= GONE {
+                    return warn!("a watcher does not answer");
+                }
+                Frame::Ping(bytes::Bytes::new())
+            }
+        };
+        if send(&mut socket, frame).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn send(socket: &mut WebSocket, frame: Frame) -> Result<(), ()> {
+    let sent = tokio::time::timeout(GONE, socket.send(frame)).await;
+    sent.map_err(drop)?.map_err(drop)
+}

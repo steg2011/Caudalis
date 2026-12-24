@@ -109,6 +109,18 @@ impl Projection {
         sorted.collect()
     }
 
+    /// The incidents that are open, each with its corridor.
+    pub fn incidents(&self) -> impl Iterator<Item = (&str, &Incident)> {
+        self.entities
+            .values()
+            .filter_map(|entity| match &entity.event.change {
+                Some(Change::Incident(incident)) => {
+                    Some((entity.event.corridor.as_str(), incident))
+                }
+                _ => None,
+            })
+    }
+
     /// An incident that is open.
     pub fn incident(&self, id: &IncidentId) -> Option<&Incident> {
         match &self.entities.get(&incident_entity(id))?.event.change {

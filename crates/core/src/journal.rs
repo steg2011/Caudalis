@@ -5,7 +5,8 @@ use caudalis_proto::field::{OutputValue, PlanClaim, PlanValue};
 use caudalis_proto::log::{self, Plan, PlanSign};
 use caudalis_proto::{CorridorId, DeviceId, PlanId};
 
-pub(crate) fn incident_event(incident: &Incident) -> log::Incident {
+/// An incident as the event log has it.
+pub fn incident_event(incident: &Incident) -> log::Incident {
     let kind = match incident.kind {
         IncidentKind::Accident => log::IncidentKind::Accident,
         IncidentKind::Breakdown => log::IncidentKind::Breakdown,

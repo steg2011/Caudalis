@@ -59,7 +59,7 @@ impl Default for SiteConfig {
 
 /// Names one proposal on one node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ProposalId(u64);
+pub struct ProposalId(pub u64);
 
 /// Nothing was proposed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -192,6 +192,14 @@ pub enum Alarm {
     BusLost,
     /// This node cannot save events. If it stops, those that no other node has are lost.
     LogDiskFailed,
+    /// A sign refused what an operator asked of it, when it was told. The event log says what
+    /// was asked.
+    OverrideRefused {
+        /// The sign.
+        device: DeviceId,
+        /// Why.
+        reason: String,
+    },
     /// A device did not hold what the event log said an operator had set. The log now says
     /// what the device holds.
     OverrideDiffers {
@@ -239,8 +247,9 @@ struct Tenure {
     astray: BTreeSet<(PlanId, DeviceId)>,
     /// Signs that came back into use, or still hold a cleared plan, already reported.
     told: BTreeSet<(PlanId, DeviceId)>,
-    /// When an operator last commanded each device.
-    overridden: BTreeMap<DeviceId, Uptime>,
+    /// When an operator last commanded each device, and the command if it set something. A sign
+    /// cannot refuse a release, only what the release uncovers.
+    overridden: BTreeMap<DeviceId, (Uptime, Option<CommandId>)>,
     /// Where control is about to go, and since when.
     handover: Option<(SiteId, Uptime)>,
 }
@@ -260,6 +269,8 @@ pub struct SiteCore<S> {
     /// Plans sent in this tenure.
     plans: BTreeMap<PlanId, SentPlan>,
     tenure: Option<Tenure>,
+    /// Who is acting. Empty unless an operator is.
+    operator: String,
     /// Desks of tenures that have ended.
     ended: Vec<CommandDesk>,
     /// Refusals now on the road that the operator knows of.
@@ -293,7 +304,31 @@ impl<S: LogStore> SiteCore<S> {
             refusals: BTreeSet::new(),
             watch_at: Uptime::default(),
             alarms: Vec::new(),
+            operator: String::new(),
         }
+    }
+
+    /// Does something for an operator, whose name goes into the events that this causes.
+    pub fn on_behalf_of<T>(&mut self, operator: &str, action: impl FnOnce(&mut Self) -> T) -> T {
+        operator.clone_into(&mut self.operator);
+        let result = action(self);
+        self.operator.clear();
+        result
+    }
+
+    /// Whether this node may command now, and is not about to hand over.
+    pub fn in_control(&self, now: Uptime) -> Option<u64> {
+        self.authority(now).ok()
+    }
+
+    /// Whether the road model has this device, or a field processor has reported it.
+    pub fn knows(&self, device: &DeviceId) -> bool {
+        corridor_of(&self.planner.road, device).is_some() || self.live.device(device).is_some()
+    }
+
+    /// The road model that proposals are made from.
+    pub fn road(&self) -> &RoadModel {
+        &self.planner.road
     }
 
     /// The right to command and the commands sent.
@@ -396,6 +431,7 @@ impl<S: LogStore> SiteCore<S> {
             node: self.replica.node().as_str().to_owned(),
             at_ms: now.wall.as_millis(),
             change: Some(change),
+            operator: self.operator.clone(),
         };
         if let Err(error) = self.replica.write(epoch, &event) {
             // The command itself has gone out. The road will be compared with the log.
@@ -452,7 +488,13 @@ impl<S: LogStore> SiteCore<S> {
         let order = Order::operator(value.clone());
         let dispatch = self.commander.issue(now, device, order)?;
         if let Some(tenure) = &mut self.tenure {
-            tenure.overridden.insert(device.clone(), now.uptime);
+            let command = CommandId {
+                device: device.clone(),
+                epoch: dispatch.command.epoch(),
+                sequence: dispatch.command.sequence(),
+            };
+            let sent = (now.uptime, value.is_some().then_some(command));
+            tenure.overridden.insert(device.clone(), sent);
         }
         self.write_override(now, epoch, device, value);
         Ok(dispatch)
@@ -749,6 +791,15 @@ impl<S: LogStore> SiteCore<S> {
                 device: command.device,
                 reason: format!("{result:?}: {}", ack.detail),
             });
+            return;
+        }
+        let latest = self.tenure.as_ref();
+        let latest = latest.and_then(|t| t.overridden.get(&command.device));
+        if latest.is_some_and(|(_, latest)| latest.as_ref() == Some(&command)) {
+            self.alarms.push(Alarm::OverrideRefused {
+                device: command.device,
+                reason: format!("{:?}: {}", ack.result(), ack.detail),
+            });
         }
     }
 
@@ -981,7 +1032,9 @@ impl<S: LogStore> SiteCore<S> {
         let mut wrong = Vec::new();
         for (device, report) in self.live.devices() {
             let tenure = self.tenure.as_ref();
-            let sent_at = tenure.and_then(|t| t.overridden.get(device));
+            let sent_at = tenure
+                .and_then(|t| t.overridden.get(device))
+                .map(|(at, _)| at);
             let recent = sent_at.is_some_and(|at| now.uptime.since(*at) < STALE_AFTER);
             let since = sent_at.map_or(self.settled_at(), |at| self.carried_out(*at));
             if recent || !self.live.heard_since(now.uptime, device, since) {

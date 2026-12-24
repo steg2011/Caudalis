@@ -1,0 +1,37 @@
+[package]
+name = "caudalis-api"
+description = "The operator API over HTTP and WebSocket, and a client for it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["http1", "tokio", "ws"] }
+bytes.workspace = true
+caudalis-control.workspace = true
+caudalis-core.workspace = true
+caudalis-host.workspace = true
+caudalis-node.workspace = true
+caudalis-proto.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1", "server"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
+prost.workspace = true
+prost-reflect = { workspace = true, features = ["serde"] }
+ring.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+tracing.workspace = true
+
+[dev-dependencies]
+caudalis-lease.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
