@@ -28,7 +28,8 @@ put right.
   `just storm`, because it takes the whole machine.
 - A4. A lease store that has lost its data starts again at epoch 1, and every cabinet would refuse
   every command from then on (INV-05). So a node that asks for the lease says which epoch it has seen
-  last, by its own log and tenures, and the store never gives out one that is not higher. Nobody has
+  last, by its own log and tenures and by what it has read in the store about other holders, and the
+  store never gives out one that is not higher. Nobody has
   to do anything then.
 - A5. If a cabinet has seen a higher epoch all the same, it says so when it refuses a command. The node
   in control tells operators that, and does nothing else: a cabinet is less trusted than a node (ADR

@@ -153,6 +153,8 @@ impl<P: SingleActive> Integration<P> {
                 // Any but its own will do.
                 lease: if held.by_you { self.asked } else { LeaseId(0) },
                 site: SiteId::new(held.site_id),
+                // The contract does not say.
+                epoch: 0,
             },
             Some(Outcome::Granted(granted)) => StoreOutcome::Granted {
                 epoch: granted.epoch,

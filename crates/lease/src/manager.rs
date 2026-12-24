@@ -274,7 +274,10 @@ impl LeaseManager {
                 self.next_send = now;
                 None
             }
-            StoreOutcome::Held { site, .. } => {
+            StoreOutcome::Held { site, epoch, .. } => {
+                // The event log does not have every epoch. One in which operators did nothing is
+                // known from here only.
+                self.has_seen(*epoch);
                 self.last_site = Some(site.clone());
                 self.reserved_for = None;
                 if acquires {

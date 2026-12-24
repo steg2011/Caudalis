@@ -233,6 +233,7 @@ async fn a_node_not_in_control_changes_nothing() {
                 let outcome = StoreOutcome::Held {
                     lease: LeaseId(77),
                     site: "b".into(),
+                    epoch: 2,
                 };
                 let reply = StoreReply { id, outcome };
                 node.bench.core.on_store_reply(now.uptime, &reply);

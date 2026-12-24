@@ -83,6 +83,9 @@ pub enum StoreOutcome {
         lease: LeaseId,
         /// The holder's site.
         site: SiteId,
+        /// The holder's epoch, or 0 if whoever passes this on does not know it. A node that has
+        /// heard of it never asks for one that is not higher (INV-04).
+        epoch: u64,
     },
     /// The caller holds the lease, either from now or because an earlier copy of this
     /// request succeeded.

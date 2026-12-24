@@ -266,3 +266,31 @@ fn inv_04_05_the_epoch_goes_on_after_the_loss_of_the_store() {
     );
     assert_eq!(check(&history), []);
 }
+
+/// The same, but nobody has done anything that went into the event log under the last epoch.
+/// Cabinets have seen it all the same: a probe is a command, and so is what an algorithm sets.
+#[test]
+fn inv_04_05_an_epoch_without_events_is_not_given_out_again() {
+    let mut world = World::new(WorldConfig::corridor(LinkProfile::steady(20)), 1);
+    world.run_for(seconds(3));
+    for to in ["b", "a", "b"] {
+        world.run_for(seconds(3));
+        let _ = world.hand_over(to);
+    }
+    world.run_for(seconds(3));
+    let holder = world.holder().unwrap();
+    assert!(world.algorithm_command(&"s1".into(), Some(Value::SpeedKmh(60).into())));
+    world.run_for(seconds(1));
+    // The node that knows this epoch goes, and then the store does.
+    world.crash_node(&holder);
+    world.lose_lease_store(seconds(4));
+    world.run_for(seconds(10));
+    assert!(world.algorithm_command(&"s1".into(), Some(Value::SpeedKmh(50).into())));
+    world.run_for(seconds(1));
+    let shown = world.showing("s1");
+    let history = world.finish();
+    let epochs = epochs(&history);
+    assert!(epochs.is_sorted_by(|a, b| a < b), "{epochs:?}");
+    assert_eq!(shown, Some(Value::SpeedKmh(50).into()));
+    assert_eq!(check(&history), []);
+}

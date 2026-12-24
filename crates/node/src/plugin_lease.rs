@@ -119,7 +119,7 @@ pub(crate) fn to_answer(
                 .map(|site| site.as_str().to_owned())
                 .unwrap_or_default(),
         }),
-        StoreOutcome::Held { lease, site } => Outcome::Held(LeaseHeld {
+        StoreOutcome::Held { lease, site, .. } => Outcome::Held(LeaseHeld {
             by_you: lease == lease_id(plugin, request.lease),
             site_id: site.as_str().to_owned(),
         }),
@@ -261,6 +261,7 @@ mod tests {
             let outcome = StoreOutcome::Held {
                 lease: lease_id("p", by),
                 site: "b".into(),
+                epoch: 3,
             };
             to_answer("p", &request, outcome).outcome.unwrap()
         };
