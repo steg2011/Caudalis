@@ -5,8 +5,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use caudalis_host::{Incoming, Link, LinkConfig, subject};
 use caudalis_integration::{Lab, NODES, PLUGIN};
 use caudalis_plugin_sdk::{Guard, IntegrationConfig, SingleActive, run_integration};
+use caudalis_proto::Message;
+use caudalis_proto::plugin::lease_request::Operation;
+use caudalis_proto::plugin::{LeaseAcquire, LeaseAnswer, LeaseRead, LeaseRequest};
 use tokio::sync::Notify;
 
 /// The guards of the instances that are active.
@@ -93,5 +97,40 @@ fn inv_01_04_one_integration_is_active() {
         taken,
     );
     assert_eq!(open(&active)[0].1, next + 1);
+
+    // AC13: one that asks for more than is good for the lease store gets no answer.
+    let (sender, mut inbox) = tokio::sync::mpsc::channel::<Incoming>(1_000);
+    let link = LinkConfig {
+        id: 0,
+        server: lab.bus_seen_from(second, second),
+        name: "greedy".into(),
+        subjects: vec![subject::plugin_answer(PLUGIN)],
+    };
+    let answers = lab.runtime.block_on(async {
+        let link = Link::open(link, lab.record.clock.clone(), sender);
+        let request = |request, operation| LeaseRequest {
+            request,
+            instance: 7,
+            lease: 7,
+            operation: Some(operation),
+        };
+        let ask = |ask: LeaseRequest| link.send(subject::plugin_lease(PLUGIN), ask.encode_to_vec());
+        let mut answers = Vec::new();
+        for number in 0..100 {
+            let write = Operation::Acquire(LeaseAcquire { ttl_ms: 2_000 });
+            ask(request(2 * number, write));
+            ask(request(2 * number + 1, Operation::Read(LeaseRead {})));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            while let Ok(message) = inbox.try_recv() {
+                let answer = LeaseAnswer::decode(message.payload).unwrap();
+                answers.extend((answer.instance == 7).then_some(answer.request));
+            }
+        }
+        answers
+    });
+    let writes = answers.iter().filter(|request| **request % 2 == 0).count();
+    let reads = answers.len() - writes;
+    assert!((5..=15).contains(&writes), "{writes} writes");
+    assert!(reads > 40, "{reads} reads");
     assert!(!watch.is_finished());
 }

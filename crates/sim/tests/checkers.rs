@@ -574,6 +574,43 @@ fn a_command_is_no_longer_in_doubt_once_a_restart_has_settled_it() {
     assert_eq!(rules(good), Vec::<&str>::new());
 }
 
+/// Found by seed 33: the power failed while the controller was asked about a command that a plan
+/// hid. The restart carried it out, and it showed when the plan was gone.
+#[test]
+fn a_hidden_command_in_doubt_is_carried_out_by_a_restart() {
+    let doubtful = Event::Decided {
+        field: "fp1".into(),
+        clock: Timestamp::from_millis(0),
+        command: Command {
+            source_class: Some(SourceClass::Algorithm.into()),
+            ..command(1, 2, speed(80))
+        },
+        result: AckResult::StorageFailed,
+        in_doubt: true,
+    };
+    let unsaved = |unsaved| Event::Unsaved {
+        field: "fp1".into(),
+        unsaved,
+    };
+    let release = |then| {
+        let mut release = plan_command(3, "p1", 0, 0);
+        (release.value, release.action) = (None, CommandAction::Release.into());
+        [
+            obeyed(plan_command(1, "p1", 60, 0)),
+            showed(60),
+            doubtful.clone(),
+            unsaved(true),
+            stopped(true),
+            starting(),
+            unsaved(false),
+            obeyed(release),
+            showed(then),
+        ]
+    };
+    assert_eq!(rules(release(80)), Vec::<&str>::new());
+    assert!(!rules(release(100)).is_empty());
+}
+
 /// A plan of node a1 on s1, and then twenty quiet seconds.
 fn planned(obeyed: bool, more: impl IntoIterator<Item = Event>) -> Vec<&'static str> {
     let command = plan_command(1, "p1", 60, 0);

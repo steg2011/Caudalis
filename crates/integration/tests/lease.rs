@@ -251,7 +251,13 @@ fn inv_01_02_04_never_two_holders() {
             scope.spawn(move || compete(node, &members, record, &stop));
         }
         let mut rng = Rng::new(caudalis_host::random());
-        for _ in 0..12 {
+        // How often the lease changes hands is up to chance. Go on until it was often enough, or
+        // far too long.
+        let enough = |cuts| cuts >= 12 && lab.record.holders().len() > 5;
+        for cuts in 0..40 {
+            if enough(cuts) {
+                break;
+            }
             // Any machine loses its links to any others for a while.
             let machine = caudalis_integration::ETCD[rng.between(0, 4) as usize];
             let others: Vec<_> = caudalis_integration::ETCD
