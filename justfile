@@ -35,3 +35,4 @@ integration:
 
 _hooks:
     scripts/test-claude-hooks.sh
+    scripts/test-control-lints.sh

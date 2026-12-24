@@ -17,13 +17,20 @@ stop_hook() {
 }
 
 fake_just 'exit 0'
-[ -z "$(stop_hook '{"stop_hook_active":false}')" ] || fail "a passing check must be silent"
+out="$(stop_hook '{"stop_hook_active":false}')" || fail "a passing check must exit 0"
+[ -z "$out" ] || fail "a passing check must be silent"
 
 fake_just 'echo "error: No such file or directory"; exit 1'
 out="$(stop_hook '{"stop_hook_active":false}')"
 [ "$(jq -r .decision <<<"$out")" = block ] || fail "a failing check must block"
 jq -r .reason <<<"$out" | grep -q 'No such file' || fail "the reason must carry the log"
-[ -z "$(stop_hook '{"stop_hook_active":true}')" ] || fail "must not block twice in a row"
+out="$(stop_hook '{"stop_hook_active":true}')" || fail "a second stop must exit 0"
+[ -z "$out" ] || fail "must not block twice in a row"
+
+# A single line longer than the kernel allows in one argument.
+fake_just 'head -c 300000 /dev/zero | tr "\\0" x; exit 1'
+out="$(stop_hook '{"stop_hook_active":false}')" || fail "a huge log must not break the hook"
+[ "$(jq -r .decision <<<"$out")" = block ] || fail "a huge log must still block"
 
 usage="$work/project/.claude/usage.json"
 status() { bash "$repo_root/.claude/statusline.sh"; }
@@ -37,6 +44,8 @@ line="$(status <<<"$base,\"rate_limits\":{\"seven_day\":{\"used_percentage\":41.
 status <<<"$base}" >/dev/null
 [ -e "$usage" ] || fail "absent limits must leave the last file alone"
 [ "$(ls "$work/project/.claude")" = usage.json ] || fail "temporary files left behind"
-git -C "$repo_root" check-ignore -q .claude/usage.json || fail "usage.json must be ignored"
+for file in usage.json usage.json.a1b2c3; do
+  git -C "$repo_root" check-ignore -q ".claude/$file" || fail "$file must be ignored"
+done
 
 echo "claude hooks: ok"

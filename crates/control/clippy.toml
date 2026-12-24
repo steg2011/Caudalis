@@ -4,6 +4,14 @@ allow-expect-in-tests = true
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "INV-30: time arrives as a field on the input event" },
   { path = "std::time::Instant::now", reason = "INV-30: time arrives as a field on the input event" },
+  { path = "std::time::SystemTime::elapsed", reason = "INV-30: time arrives as a field on the input event" },
+  { path = "std::time::Instant::elapsed", reason = "INV-30: time arrives as a field on the input event" },
+  { path = "std::fs::read", reason = "INV-30: no I/O" },
+  { path = "std::fs::read_to_string", reason = "INV-30: no I/O" },
+  { path = "std::fs::read_dir", reason = "INV-30: no I/O" },
+  { path = "std::fs::write", reason = "INV-30: no I/O" },
+  { path = "std::fs::create_dir", reason = "INV-30: no I/O" },
+  { path = "std::fs::remove_file", reason = "INV-30: no I/O" },
   { path = "std::thread::spawn", reason = "INV-30: no threads" },
   { path = "std::env::var", reason = "INV-30: no I/O" },
 ]
@@ -11,6 +19,7 @@ disallowed-types = [
   { path = "std::collections::HashMap", reason = "INV-30: iteration order is not deterministic; use BTreeMap" },
   { path = "std::collections::HashSet", reason = "INV-30: iteration order is not deterministic; use BTreeSet" },
   { path = "std::fs::File", reason = "INV-30: no I/O" },
+  { path = "std::fs::OpenOptions", reason = "INV-30: no I/O" },
   { path = "std::net::TcpStream", reason = "INV-30: no I/O" },
   { path = "std::net::UdpSocket", reason = "INV-30: no I/O" },
 ]

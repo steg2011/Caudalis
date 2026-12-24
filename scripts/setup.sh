@@ -29,7 +29,9 @@ packages=()
 have curl || packages+=(curl ca-certificates)
 have cc || packages+=(build-essential)
 have jq || packages+=(jq)
+# libprotobuf-dev holds the well-known types, which protobuf-compiler only recommends.
 have protoc || packages+=(protobuf-compiler)
+[ -e /usr/include/google/protobuf/timestamp.proto ] || packages+=(libprotobuf-dev)
 if [ "${#packages[@]}" -gt 0 ]; then
   say "installing ${packages[*]}"
   as_root apt-get update -qq
@@ -50,10 +52,11 @@ if ! have rustup; then
   rm -rf "$download"
 fi
 
-# With no arguments this installs what rust-toolchain.toml asks for, and nothing if it is
-# already there.
+# Any rustup command that needs the active toolchain installs what rust-toolchain.toml asks
+# for. Newer versions of rustup want to be asked; older ones do not know how.
 say "checking the Rust toolchain"
-rustup toolchain install
+rustup toolchain install 2>/dev/null || rustup show active-toolchain
+cargo --version >/dev/null
 
 cargo_tool() { # crate, version, command that prints the installed version
   local crate="$1" version="$2"
