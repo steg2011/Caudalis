@@ -106,6 +106,11 @@ impl Commander {
         self.lease.release(now, to).then(|| self.desk.take())?
     }
 
+    /// There has been this epoch, so the next one is higher (INV-04).
+    pub fn has_seen(&mut self, epoch: u64) {
+        self.lease.has_seen(epoch);
+    }
+
     /// Does what is due. Returns the next request for the lease store. A node that is not
     /// `ready` does not compete for the lease (INV-24).
     pub fn on_tick(&mut self, now: Now, ready: bool) -> Option<StoreRequest> {

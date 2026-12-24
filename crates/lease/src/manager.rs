@@ -108,6 +108,8 @@ pub struct LeaseManager {
     next_id: u64,
     next_send: Uptime,
     in_flight: Option<InFlight>,
+    /// The highest epoch that this node knows of.
+    seen: u64,
 }
 
 impl LeaseManager {
@@ -124,7 +126,14 @@ impl LeaseManager {
             next_id: boot,
             next_send: now,
             in_flight: None,
+            seen: 0,
         }
+    }
+
+    /// There has been this epoch. No later tenure of this node has one that is not higher, even if
+    /// the store has forgotten it (INV-04).
+    pub fn has_seen(&mut self, epoch: u64) {
+        self.seen = self.seen.max(epoch);
     }
 
     /// The epoch this node may command under at this moment, if any (INV-01, INV-02).
@@ -205,6 +214,7 @@ impl LeaseManager {
                 node: self.config.node.clone(),
                 site: self.config.site.clone(),
                 ttl: self.config.ttl,
+                above: self.seen,
             },
             Role::Standby { .. } => StoreOp::Read,
             Role::Releasing { epoch, to } => StoreOp::Release {
@@ -244,6 +254,7 @@ impl LeaseManager {
         match &reply.outcome {
             StoreOutcome::Granted { epoch, remaining } => {
                 info!(node = %self.config.node, epoch, "lease acquired");
+                self.has_seen(*epoch);
                 self.last_site = Some(self.config.site.clone());
                 self.hold(*epoch, sent_at, *remaining);
                 Some(LeaseEvent::Acquired { epoch: *epoch })

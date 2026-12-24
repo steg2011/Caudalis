@@ -44,6 +44,9 @@ pub enum StoreOp {
         site: SiteId,
         /// How long it lasts without a renewal.
         ttl: Duration,
+        /// The highest epoch that the node knows of. The new one is above this too, or a store
+        /// that has lost its data would begin again at one (spec 018, A4).
+        above: u64,
     },
     /// Restart the TTL.
     ///

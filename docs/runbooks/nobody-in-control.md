@@ -87,8 +87,12 @@ Tried by: nobody has tried this.
 ## The lease store has lost its data
 
 All five members are gone, or came back from a copy that is older than the last change of control. Then
-the epoch starts too low. Field processors refuse every command with "epoch … is below …", and they
-are right: they cannot tell the new holder from an old one.
+the store has forgotten the epoch. A node that asks for the lease names the highest one that it knows, by
+its event log and what it has held since its start, and gets one above that. So as a rule control goes
+on by itself as soon as there is a store. **It does not** if no node with its event log is left, or if the
+last holders wrote no event at all. Then field processors refuse every command with "epoch … is below …",
+and [epoch_refused](alarms.md#epoch_refused) is raised. They are right: they cannot tell the new
+holder from an old one. To be safe, set the epoch in any case.
 
 Leave `caudalis-node` running everywhere, as above.
 

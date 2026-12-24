@@ -82,6 +82,8 @@ pub(crate) fn to_store(
             node: node.clone(),
             site: site.clone(),
             ttl: Duration::from_millis(acquire.ttl_ms.into()),
+            // Nothing outside the programs of the plugin depends on this epoch.
+            above: 0,
         },
         Operation::Acquire(_) => return None,
         Operation::Renew(renew) => StoreOp::Renew {

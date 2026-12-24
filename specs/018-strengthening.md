@@ -47,10 +47,10 @@ put right.
 
 - [ ] AC1: `docs/coverage.md` has every invariant with every test that covers it. An invariant that
   only some of its rule is tested for says what is missing.
-- [ ] AC2 (INV-04, INV-05): In simulation the lease store loses everything while a plan is in force. A node
+- [x] AC2 (INV-04, INV-05): In simulation the lease store loses everything while a plan is in force. A node
   takes control under an epoch higher than all before, and its commands are carried out.
 - [ ] AC3 (INV-04): The model of the store and etcd give the same answers to requests that name an epoch.
-- [ ] AC4 (INV-05, INV-19): A node in control whose commands are refused because of their epoch raises an
+- [x] AC4 (INV-05, INV-19): A node in control whose commands are refused because of their epoch raises an
   alarm, once in a tenure, and keeps control.
 - [ ] AC5: 20,000 random runs keep every invariant. What they find is fixed and has its seed in a test.
 - [ ] AC6 (INV-26): 5,000 field processors lose both sites at once and come back. The time until all are
@@ -69,7 +69,12 @@ put right.
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** step 1.
+- **Done:** step 1, the epoch after a loss.
+- **Next:** a review of step 1 by a fresh agent, because it changes `crates/lease`, and then step 2. The run
+  was ended here on purpose, so steps 2 to 5 have not been started.
 - **Failing:** nothing.
-- **Blocked:** nothing.
+- **Blocked:** the merge, until GitHub Actions runs.
+- For step 4, seen while reading and not measured: each tick of the node in control looks at every command that
+  it has sent in its tenure (`CommandDesk::on_tick`), and at every plan and override, deleted ones too; the event log
+  is never trimmed; `Corridor` messages grow with it; an agent saves twice for each command.
+- For step 5: 1,500 seeds (3,960 runs) were clean on `m15/field-hardening`. No long run was made after that.

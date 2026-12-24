@@ -44,7 +44,7 @@ pub fn check(history: &History) -> Vec<Violation> {
     found
 }
 
-/// INV-01, INV-02 and INV-04: who held the lease, who thought so, and who commanded.
+/// INV-01, INV-02, INV-04 and INV-05: who held the lease, who thought so, and who commanded.
 fn authority(history: &History, found: &mut Vec<Violation>) {
     let mut newest = 0;
     let mut fences: BTreeMap<&Endpoint, (u64, Timestamp)> = BTreeMap::new();

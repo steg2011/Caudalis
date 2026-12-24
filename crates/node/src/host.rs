@@ -711,7 +711,7 @@ impl Node {
         let desk = self.core.commander().desk();
         let since = desk.and_then(|desk| desk.waits_since(&id));
         let before = desk.and_then(|desk| desk.sent().get(&id)).cloned();
-        self.core.on_ack(ack);
+        self.core.on_ack(self.clock.now().uptime, ack);
         let desk = self.core.commander().desk();
         let status = desk.and_then(|desk| desk.sent().get(&id));
         if status == before.as_ref() {

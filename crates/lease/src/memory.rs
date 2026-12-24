@@ -74,11 +74,15 @@ impl MemoryStore {
             },
             (
                 StoreOp::Acquire {
-                    lease, site, ttl, ..
+                    lease,
+                    site,
+                    ttl,
+                    above,
+                    ..
                 },
                 tenure @ None,
             ) => {
-                record.epoch += 1;
+                record.epoch = record.epoch.max(*above).saturating_add(1);
                 record.reserved_for = None;
                 *tenure = Some(Tenure {
                     lease: *lease,
@@ -135,6 +139,7 @@ mod tests {
             node: "a1".into(),
             site: "a".into(),
             ttl: Duration::from_millis(2_000),
+            above: 0,
         }
     }
 
@@ -263,5 +268,32 @@ mod tests {
             apply(&mut store, 4_400, StoreOp::Read),
             StoreOutcome::Free { .. }
         ));
+    }
+
+    /// INV-04: a store that has lost its data does not begin again.
+    #[test]
+    fn inv_04_the_epoch_is_above_all_that_the_node_knows_of() {
+        let mut store = MemoryStore::default();
+        let acquire = |id, seen| match acquire(id) {
+            StoreOp::Acquire {
+                lease,
+                node,
+                site,
+                ttl,
+                ..
+            } => StoreOp::Acquire {
+                lease,
+                node,
+                site,
+                ttl,
+                above: seen,
+            },
+            other => other,
+        };
+        assert_eq!(apply(&mut store, 0, acquire(1, 41)), granted(42, 2_000));
+        // Asked again, it is the same.
+        assert_eq!(apply(&mut store, 0, acquire(1, 99)), granted(42, 2_000));
+        // Somebody who knows less does not bring it back.
+        assert_eq!(apply(&mut store, 2_000, acquire(2, 7)), granted(43, 2_000));
     }
 }

@@ -215,7 +215,8 @@ impl EtcdStore {
                 node,
                 site,
                 ttl,
-            } => member.acquire(*lease, node, site, *ttl).await,
+                above,
+            } => member.acquire(*lease, node, site, *ttl, *above).await,
             StoreOp::Renew { lease, epoch } => member.renew(*lease, *epoch).await,
             StoreOp::Release { lease, epoch, to } => member.release(*lease, *epoch, to).await,
         }
@@ -360,6 +361,7 @@ impl Member {
         node: &NodeId,
         site: &SiteId,
         ttl: Duration,
+        above: u64,
     ) -> Result<StoreOutcome, EtcdError> {
         let id = etcd_id(lease)?;
         let mut remaining = None;
@@ -383,7 +385,7 @@ impl Member {
                 None => self.grant(id, ttl).await?,
             };
             remaining = Some(left);
-            let epoch = state.epoch + 1;
+            let epoch = state.epoch.max(above).saturating_add(1);
             let holder = Holder {
                 epoch,
                 node_id: node.as_str().to_owned(),

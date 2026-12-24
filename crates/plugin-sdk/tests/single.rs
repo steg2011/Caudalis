@@ -58,6 +58,7 @@ fn answer(
             node: format!("n{node}").as_str().into(),
             site: "a".into(),
             ttl: Duration::from_millis(acquire.ttl_ms.into()),
+            above: 0,
         },
         Operation::Renew(renew) => StoreOp::Renew {
             lease,
