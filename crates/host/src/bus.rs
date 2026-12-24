@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -262,6 +263,7 @@ pub struct Link {
     queue: mpsc::Sender<Outgoing>,
     task: JoinHandle<()>,
     clock: Shared,
+    connected: Arc<AtomicBool>,
 }
 
 struct Shared(Arc<dyn Clock>);
@@ -282,12 +284,25 @@ impl Link {
     /// Starts connecting, and returns at once. What is received goes to `inbox`.
     pub fn open(config: LinkConfig, clock: Arc<dyn Clock>, inbox: mpsc::Sender<Incoming>) -> Self {
         let (queue, outgoing) = mpsc::channel(CAPACITY);
-        let task = tokio::spawn(run(config, clock.clone(), outgoing, inbox));
+        let connected = Arc::default();
+        let task = tokio::spawn(run(
+            config,
+            clock.clone(),
+            outgoing,
+            inbox,
+            Arc::clone(&connected),
+        ));
         Self {
             queue,
             task,
             clock: Shared(clock),
+            connected,
         }
+    }
+
+    /// Whether there is a connection to the server, as far as is known.
+    pub fn connected(&self) -> bool {
+        self.connected.load(Ordering::Relaxed)
     }
 
     /// Sends a message soon or not at all. Never waits.
@@ -314,6 +329,7 @@ async fn run(
     clock: Arc<dyn Clock>,
     mut outgoing: mpsc::Receiver<Outgoing>,
     inbox: mpsc::Sender<Incoming>,
+    connected: Arc<AtomicBool>,
 ) {
     // What the log has already, so that a mistake is there once and not ten times a second.
     let said: Said = Arc::default();
@@ -323,6 +339,7 @@ async fn run(
             connection = connect(&config, &inbox, &said) => connection,
             () = discard(&mut outgoing) => return,
         };
+        connected.store(connection.is_ok(), Ordering::Relaxed);
         match connection {
             Ok((client, mut readers, mut lost)) => loop {
                 tokio::select! {
@@ -344,6 +361,7 @@ async fn run(
                 }
             }
         }
+        connected.store(false, Ordering::Relaxed);
         let wait = Duration::from_millis(100 + random() % 200);
         tokio::select! {
             () = tokio::time::sleep(wait) => {}

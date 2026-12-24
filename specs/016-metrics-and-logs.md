@@ -82,7 +82,7 @@ way.
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** step 1.
+- **Done:** steps 1 to 3.
+- **Next:** step 4.
 - **Failing:** nothing.
 - **Blocked:** nothing.

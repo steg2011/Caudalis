@@ -648,6 +648,12 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         events
     }
 
+    /// For how long no site has been reachable, as far as it counts for the claims (INV-10).
+    pub fn cut_off(&self, now: Uptime) -> Duration {
+        let since = self.cut_off_since.map(|since| now.since(since));
+        since.map_or(Duration::ZERO, |since| self.cut_off_before + since)
+    }
+
     /// How many sites can be reached.
     pub fn sites_connected(&self) -> usize {
         self.connected.len()

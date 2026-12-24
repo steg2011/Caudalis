@@ -11,7 +11,7 @@ use caudalis_host::{
 };
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::plugin::{DriverStatus, Show, Shown};
-use caudalis_proto::{DeviceId, Message};
+use caudalis_proto::{DeviceId, Message, Uptime};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, warn};
 
@@ -93,7 +93,27 @@ pub struct RemoteSigns {
     thread: Option<JoinHandle<()>>,
 }
 
+/// Tells which drivers run.
+#[derive(Clone)]
+pub struct Drivers(Links);
+
+impl Drivers {
+    /// Each driver, and whether it runs.
+    pub fn up(&self, now: Uptime) -> Vec<(String, bool)> {
+        let links = lock(&self.0);
+        links
+            .iter()
+            .map(|(name, link)| (name.clone(), link.up(now)))
+            .collect()
+    }
+}
+
 impl RemoteSigns {
+    /// For whoever wants to know about the drivers, once the agent has the signs.
+    pub fn drivers(&self) -> Drivers {
+        Drivers(self.links.clone())
+    }
+
     /// Connects, and waits a little for the drivers to be there.
     pub fn start(config: DriversConfig, clock: Arc<dyn Clock>) -> Result<Self, DriversError> {
         check_server(&config.server)?;

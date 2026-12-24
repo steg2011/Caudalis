@@ -48,6 +48,11 @@ impl Metrics {
         Numbers { text: self, name }
     }
 
+    /// Adds the lines of another page. No name may be in both.
+    pub fn append(&mut self, other: &Self) {
+        self.0.push_str(&other.0);
+    }
+
     /// The page.
     pub fn as_str(&self) -> &str {
         &self.0

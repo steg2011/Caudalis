@@ -1,7 +1,8 @@
 //! Runs one of our programs the way systemd does, with a socket that hears what it says.
 
-use std::io::{ErrorKind, Read};
-use std::net::{SocketAddr, TcpListener};
+use std::collections::BTreeSet;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -100,6 +101,52 @@ impl Program {
         let health = self.health.to_string();
         let status = command(self.exe).args(["health", &health, what]).status();
         status.unwrap().success()
+    }
+
+    fn page(&self) -> String {
+        let mut stream = TcpStream::connect(self.health).unwrap();
+        stream.write_all(b"GET /metrics HTTP/1.1\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, page) = answer.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+        page.to_owned()
+    }
+
+    /// Spec 016, AC1: the metrics page is valid, and has these lines.
+    pub fn tells(&self, wanted: &[&str]) {
+        let mut page = String::new();
+        for _ in 0..100 {
+            page = self.page();
+            if page.contains("caudalis_info") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (mut families, mut lines) = (BTreeSet::new(), BTreeSet::new());
+        let (mut family, mut histogram) = ("", false);
+        for line in page.lines() {
+            if let Some(kind) = line.strip_prefix("# TYPE ") {
+                let kind = kind.split_once(' ').unwrap();
+                assert_eq!(kind.0, family);
+                assert_eq!(kind.1 == "counter", family.ends_with("_total"), "{line}");
+                histogram = kind.1 == "histogram";
+            } else if let Some(help) = line.strip_prefix("# HELP ") {
+                family = help.split_once(' ').unwrap().0;
+                assert!(families.insert(family), "twice: {line}");
+            } else {
+                let (name, value) = line.rsplit_once(' ').unwrap();
+                assert!(value.parse::<f64>().is_ok(), "{line}");
+                assert!(lines.insert(name), "twice: {line}");
+                let name = name.split('{').next().unwrap();
+                let part = name.strip_prefix(family);
+                let part = part.unwrap_or_else(|| panic!("{line} under {family}"));
+                assert!(part.is_empty() || histogram, "{line}");
+            }
+        }
+        for line in wanted {
+            assert!(page.lines().any(|other| other == *line), "{line}\n{page}");
+        }
     }
 
     /// The watchdog is fed, and only as long as the program runs.

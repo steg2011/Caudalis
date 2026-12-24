@@ -343,7 +343,21 @@ async fn act<S: Site, T: Send + 'static>(
             action(core, now)
         });
         match done {
-            Ok((answer, dispatches)) => (Ok(answer), dispatches),
+            Ok((answer, dispatches)) => {
+                for Dispatch { command, .. } in &dispatches {
+                    let CommandId {
+                        device,
+                        epoch,
+                        sequence,
+                    } = CommandId::of(command);
+                    let plan = command
+                        .plan
+                        .as_ref()
+                        .map_or("", |plan| plan.plan_id.as_str());
+                    info!(operator = name, %device, epoch, plan, sequence, "command asked for");
+                }
+                (Ok(answer), dispatches)
+            }
             Err(failure) => (Err(failure), Vec::new()),
         }
     });

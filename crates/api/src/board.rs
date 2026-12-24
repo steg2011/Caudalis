@@ -134,9 +134,8 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
 /// An alarm as the API shows it.
 pub fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
     let one = |device: &caudalis_proto::DeviceId| vec![device.as_str().to_owned()];
-    let (kind, plan, devices, detail) = match alarm {
+    let (plan, devices, detail) = match alarm {
         CoreAlarm::NotAcknowledged { plan, devices } => (
-            "not_acknowledged",
             plan.as_str(),
             devices.iter().map(|d| d.as_str().to_owned()).collect(),
             "signs did not confirm the plan or its removal in time".to_owned(),
@@ -145,45 +144,36 @@ pub fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
             plan,
             device,
             reason,
-        } => ("rejected", plan.as_str(), one(device), reason.clone()),
+        } => (plan.as_str(), one(device), reason.clone()),
         CoreAlarm::SignLost { plan, device } => (
-            "sign_lost",
             plan.as_str(),
             one(device),
             "the sign no longer shows the plan: ask for a new proposal".to_owned(),
         ),
         CoreAlarm::SkippedSignReturned { plan, device } => (
-            "skipped_sign_returned",
             plan.as_str(),
             one(device),
             "a sign that the plan left out works again: ask for a new proposal".to_owned(),
         ),
-        CoreAlarm::EventSetAside { event, reason } => (
-            "event_set_aside",
-            "",
-            Vec::new(),
-            format!("event {event}: {reason}"),
-        ),
+        CoreAlarm::EventSetAside { event, reason } => {
+            ("", Vec::new(), format!("event {event}: {reason}"))
+        }
         CoreAlarm::Drift { corridor } => (
-            "drift",
             "",
             Vec::new(),
             format!("corridor {corridor} differed from the active node and was repaired"),
         ),
         CoreAlarm::ShadowMismatch { corridor, round } => (
-            "shadow_mismatch",
             "",
             Vec::new(),
             format!("corridor {corridor}, round {round}: this release acts differently"),
         ),
         CoreAlarm::BusLost => (
-            "bus_lost",
             "",
             Vec::new(),
             "nothing reaches this node: its bus server has failed".to_owned(),
         ),
         CoreAlarm::WrongInstallation => (
-            "wrong_installation",
             "",
             Vec::new(),
             "the lease store is of another installation, by its kind or its network: this node \
@@ -191,37 +181,25 @@ pub fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
                 .to_owned(),
         ),
         CoreAlarm::RoadRefused { version, problem } => (
-            "road_refused",
             "",
             Vec::new(),
             format!("this node does not run version {version} of the road: {problem}"),
         ),
-        CoreAlarm::LogDiskFailed => (
-            "log_disk_failed",
-            "",
-            Vec::new(),
-            "this node cannot save events".to_owned(),
-        ),
-        CoreAlarm::OverrideRefused { device, reason } => {
-            ("override_refused", "", one(device), reason.clone())
-        }
+        CoreAlarm::LogDiskFailed => ("", Vec::new(), "this node cannot save events".to_owned()),
+        CoreAlarm::OverrideRefused { device, reason } => ("", one(device), reason.clone()),
         CoreAlarm::OverrideDiffers { device } => (
-            "override_differs",
             "",
             one(device),
             "the event log now says what the device holds".to_owned(),
         ),
-        CoreAlarm::HandoverFailed { to } => (
-            "handover_failed",
-            "",
-            Vec::new(),
-            format!("control did not pass to site {to}"),
-        ),
+        CoreAlarm::HandoverFailed { to } => {
+            ("", Vec::new(), format!("control did not pass to site {to}"))
+        }
     };
     Alarm {
         number,
         at_ms,
-        kind: kind.to_owned(),
+        kind: alarm.kind().to_owned(),
         plan_id: plan.to_owned(),
         devices,
         detail,

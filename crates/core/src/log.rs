@@ -54,6 +54,11 @@ impl Extent {
         epochs.all(|(epoch, last)| self.last(*epoch) >= *last)
     }
 
+    /// How many events that is.
+    pub fn count(&self) -> u64 {
+        self.0.values().sum()
+    }
+
     /// As it is sent.
     pub fn to_proto(&self) -> Vec<log::EventId> {
         let last = self.0.iter();

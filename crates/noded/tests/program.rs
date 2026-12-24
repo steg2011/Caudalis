@@ -33,6 +33,16 @@ fn a_node_that_is_alone_lives_and_is_not_ready() {
     ];
     let program = Program::start(EXE, "node", NODE, &files);
     program.lives_but_is_not_ready();
+    program.tells(&[
+        "caudalis_healthy 1",
+        "caudalis_ready 0",
+        "caudalis_in_control 0",
+        r#"caudalis_commands_total{result="issued"} 0"#,
+        r#"caudalis_alarms_total{kind="drift"} 0"#,
+        r#"caudalis_bus_connected{node="a1"} 0"#,
+        r#"caudalis_bus_connected{node="b1"} 0"#,
+        r#"caudalis_field_processors{state="connected"} 0"#,
+    ]);
 }
 
 #[test]

@@ -19,7 +19,7 @@ mod shadow;
 mod site;
 
 pub use commander::{Commander, Dispatch, NotInControl};
-pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order, Probe};
+pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order, Probe, Tally};
 pub use course::{Course, Setting, Source};
 pub use journal::incident_event;
 pub use live::{FORGET_AFTER, LiveState, STALE_AFTER};

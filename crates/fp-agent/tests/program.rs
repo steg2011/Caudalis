@@ -22,6 +22,14 @@ health 127.0.0.1:HEALTH
 fn an_agent_without_a_site_lives_and_is_not_ready() {
     let program = Program::start(EXE, "agent", AGENT, &[]);
     program.lives_but_is_not_ready();
+    program.tells(&[
+        "caudalis_healthy 1",
+        "caudalis_ready 0",
+        r#"caudalis_site_connected{site="a"} 0"#,
+        r#"caudalis_driver_up{driver="sample"} 0"#,
+        r#"caudalis_signs{state="known"} 1"#,
+        r#"caudalis_signs{state="maintenance"} 0"#,
+    ]);
 }
 
 #[test]

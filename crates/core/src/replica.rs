@@ -499,6 +499,21 @@ impl<S: LogStore> Replica<S> {
         }
     }
 
+    /// Every other node, how long ago it was heard, and how far its log went then.
+    pub fn peers(&self, now: Uptime) -> impl Iterator<Item = (&NodeId, Option<Duration>, &Extent)> {
+        let ago = move |peer: &Peer| peer.heard_at.map(|at| now.since(at));
+        self.peers
+            .iter()
+            .map(move |(id, peer)| (id, ago(peer), &peer.extent))
+    }
+
+    /// For how long this node has lacked an event that it knows of, or not worked it in. Zero if
+    /// it has them all.
+    pub fn behind(&self, now: Uptime) -> Duration {
+        let since = self.behind.as_ref().map(|(since, _)| *since);
+        since.map(|since| now.since(since)).unwrap_or_default()
+    }
+
     /// Whether nothing comes in. Such a node must not be in control.
     pub fn deaf(&self) -> bool {
         self.deaf

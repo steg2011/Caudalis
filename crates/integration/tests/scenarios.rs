@@ -438,3 +438,83 @@ fn inv_30_shadow_steps_are_compared() {
     let mismatch = |alarm: &Alarm| matches!(alarm, Alarm::ShadowMismatch { .. });
     assert!(!alarms.iter().any(|(_, alarm)| mismatch(alarm)));
 }
+
+/// Spec 016, AC2 and AC3.
+#[test]
+fn inv_19_the_metrics_tell_what_happens() {
+    let (lab, holder) = installation();
+    let page = |node: &str| {
+        let asked = lab.node(node).unwrap();
+        let (page, _) = lab.runtime.block_on(asked.metrics()).unwrap();
+        page.as_str().to_owned()
+    };
+    let number = |node: &str, name: &str| -> f64 {
+        let page = page(node);
+        let mut lines = page.lines().filter_map(|line| line.rsplit_once(' '));
+        let line = lines.find(|(found, _)| *found == name);
+        line.unwrap_or_else(|| panic!("{name}\n{page}"))
+            .1
+            .parse()
+            .unwrap()
+    };
+    for node in NODES {
+        assert_eq!(number(node, "caudalis_in_control") == 1.0, node == holder);
+        let connected = r#"caudalis_field_processors{state="connected"}"#;
+        assert_eq!(number(node, connected), lab.field_names().len() as f64);
+        assert_eq!(
+            number(node, r#"caudalis_signs{state="known"}"#),
+            lab.sign_names().len() as f64
+        );
+        assert_eq!(number(node, r#"caudalis_signs{state="silent"}"#), 0.0);
+        for other in NODES {
+            let bus = format!(r#"caudalis_bus_connected{{node="{other}"}}"#);
+            assert_eq!(number(node, &bus), 1.0);
+            if other != node {
+                let silent = format!(r#"caudalis_node_silent_seconds{{node="{other}"}}"#);
+                assert!(number(node, &silent) < 1.0);
+            }
+        }
+    }
+    assert!((1.0..15.0).contains(&number(holder, "caudalis_control_left_seconds")));
+
+    let operators = lab.operate("s1", Duration::from_millis(50));
+    let commands = |node: &str, result: &str| {
+        number(
+            node,
+            &format!(r#"caudalis_commands_total{{result="{result}"}}"#),
+        )
+    };
+    lab.wait_until("commands are confirmed", seconds(10), || {
+        commands(holder, "applied") >= 20.0
+    });
+    drop(operators);
+    lab.wait_until("every command is confirmed", seconds(5), || {
+        commands(holder, "applied") == commands(holder, "issued")
+    });
+    let sent = commands(holder, "issued");
+    assert_eq!(number(holder, "caudalis_command_seconds_count"), sent);
+    assert!(number(holder, "caudalis_command_seconds_sum") < sent);
+    let own = format!(r#"caudalis_log_events{{node="{holder}"}}"#);
+    let events = number(holder, &own);
+    assert!(events >= sent);
+
+    // It has counted the commands of a tenure that has ended.
+    let next = other_site(holder)[0];
+    hand_over(&lab, holder, next);
+    lab.wait_until("control has gone", seconds(5), || {
+        let left = number(holder, "caudalis_control_left_seconds");
+        number(holder, "caudalis_in_control") + left == 0.0
+    });
+    assert_eq!(commands(holder, "issued"), sent);
+    lab.wait_until("control has come", seconds(5), || {
+        lab.holder().is_some_and(|node| node != holder)
+    });
+
+    let next = lab.holder().unwrap();
+    lab.power_off(holder);
+    let of = |name: &str| number(next, &format!(r#"{name}{{node="{holder}"}}"#));
+    lab.wait_until("a node is missed", seconds(10), || {
+        of("caudalis_node_silent_seconds") > 2.0 && of("caudalis_bus_connected") == 0.0
+    });
+    assert_eq!(number(next, "caudalis_in_control"), 1.0);
+}

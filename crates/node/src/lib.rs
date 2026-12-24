@@ -8,6 +8,7 @@
 
 mod host;
 mod log_file;
+mod metrics;
 mod plugin_lease;
 
 pub use host::{
