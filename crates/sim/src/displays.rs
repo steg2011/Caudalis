@@ -44,8 +44,10 @@ pub struct Sign<'a> {
     pub dark: bool,
 }
 
-/// How long a refusal excuses a wrong display. The agent asks again every second.
-const EXCUSED: Duration = Duration::from_millis(1_500);
+/// How long a refusal excuses a wrong display: until every sign of the field processor has had
+/// its turn. The agent asks one that refuses every second (spec 007, A13).
+const TURN: Duration = Duration::from_secs(1);
+const MARGIN: Duration = Duration::from_millis(500);
 
 type Wants = BTreeMap<DeviceId, BTreeMap<Who, Want>>;
 
@@ -95,8 +97,11 @@ pub fn displays<'a>(
             // A refusal is no excuse for giving up.
             let next = entry.map_or(now, |e| e.at);
             let overdue = refused.extract_if(.., |device, (value, at)| {
-                let field = owner.get(device).and_then(|f| fields.get(f));
-                next.since(*at) > EXCUSED
+                let owned_by = owner.get(device);
+                let field = owned_by.and_then(|f| fields.get(f));
+                let signs = owner.values().filter(|f| Some(*f) == owned_by).count();
+                let excused = TURN * u32::try_from(signs).unwrap_or(u32::MAX) + MARGIN;
+                next.since(*at) > excused
                     && field.is_some_and(|f| f.running && f.wanted(device) == **value)
             });
             for (device, (value, at)) in overdue {

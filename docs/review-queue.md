@@ -127,7 +127,8 @@ value it takes one from the configuration.
   waits up to 300 ms for a driver, and does nothing else meanwhile), A4 (no answer counts as
   a refusal, and a sign that shows something else is corrected within about a second), A7 (an
   integration gets its lease through its node, not from etcd).
-  Also A13 (how patiently a sign is corrected that shows the wrong thing).
+  Also A13 (how patiently a sign is corrected that shows the wrong thing, and that refusing
+  controllers are asked in turn, one a second, not each of them every second).
 - **Review found and fixed:** a driver that started later than the agent left signs dark for good
   and lost an acknowledged command; a status could make the agent undo its own command; a slow
   driver cost the sessions with both sites.
