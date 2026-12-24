@@ -30,6 +30,8 @@ pub struct LeaseConfig {
     /// How much longer a node away from the last holder's site waits before it takes a
     /// free lease.
     pub remote_delay: Duration,
+    /// How long a node leaves a lease alone that was released to another site.
+    pub reserved_delay: Duration,
 }
 
 impl LeaseConfig {
@@ -46,6 +48,7 @@ impl LeaseConfig {
             fence_margin: Duration::from_millis(300),
             read_every: Duration::from_millis(150),
             remote_delay: Duration::from_millis(300),
+            reserved_delay: Duration::from_millis(1_000),
         }
     }
 }
@@ -73,6 +76,8 @@ enum Role {
         /// From this moment the node may not command, unless a renewal moves it.
         fence_at: Uptime,
     },
+    /// This node has stopped commanding and is telling the store so.
+    Releasing { epoch: u64, to: SiteId },
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +102,8 @@ pub struct LeaseManager {
     lease: LeaseId,
     role: Role,
     last_site: Option<SiteId>,
+    /// The site the lease was released to, if it is free for that reason.
+    reserved_for: Option<SiteId>,
     endpoint: usize,
     next_id: u64,
     next_send: Uptime,
@@ -112,6 +119,7 @@ impl LeaseManager {
             lease: LeaseId(boot),
             role: Role::Standby { free_since: None },
             last_site: None,
+            reserved_for: None,
             endpoint: 0,
             next_id: boot,
             next_send: now,
@@ -134,12 +142,30 @@ impl LeaseManager {
     pub fn fence_at(&self) -> Option<Uptime> {
         match self.role {
             Role::Holder { fence_at, .. } => Some(fence_at),
-            Role::Standby { .. } => None,
+            Role::Standby { .. } | Role::Releasing { .. } => None,
         }
     }
 
+    /// Gives the lease up in favour of a site. From this moment the node may not command,
+    /// whether or not the store ever hears of it. Returns false if it does not hold the
+    /// lease.
+    pub fn release(&mut self, now: Uptime, to: SiteId) -> bool {
+        let Role::Holder { epoch, .. } = self.role else {
+            return false;
+        };
+        info!(node = %self.config.node, epoch, %to, "lease released");
+        self.role = Role::Releasing { epoch, to };
+        // Whatever is under way was about keeping it.
+        self.in_flight = None;
+        self.next_send = now;
+        true
+    }
+
     /// The next request for the store, if one is due.
-    pub fn poll(&mut self, now: Uptime) -> Option<StoreRequest> {
+    ///
+    /// While `may_acquire` is false the node does not compete for the lease (INV-24). It
+    /// keeps one that it holds.
+    pub fn poll(&mut self, now: Uptime, may_acquire: bool) -> Option<StoreRequest> {
         if let Some(in_flight) = &self.in_flight {
             if now.since(in_flight.sent_at) < self.config.request_timeout {
                 return None;
@@ -159,13 +185,18 @@ impl LeaseManager {
             },
             Role::Standby {
                 free_since: Some(since),
-            } if now >= *since + self.patience() => StoreOp::Acquire {
+            } if may_acquire && now >= *since + self.patience() => StoreOp::Acquire {
                 lease: self.lease,
                 node: self.config.node.clone(),
                 site: self.config.site.clone(),
                 ttl: self.config.ttl,
             },
             Role::Standby { .. } => StoreOp::Read,
+            Role::Releasing { epoch, to } => StoreOp::Release {
+                lease: self.lease,
+                epoch: *epoch,
+                to: to.clone(),
+            },
         };
         self.next_id = self.next_id.wrapping_add(1);
         self.in_flight = Some(InFlight {
@@ -219,6 +250,7 @@ impl LeaseManager {
             }
             StoreOutcome::Held { site, .. } => {
                 self.last_site = Some(site.clone());
+                self.reserved_for = None;
                 if acquires {
                     // etcd may have started a lease under this ID before it found the key
                     // taken. That lease is already running out, so it must not be used.
@@ -226,7 +258,8 @@ impl LeaseManager {
                 }
                 self.stand_by(None, now + self.config.read_every)
             }
-            StoreOutcome::Free => {
+            StoreOutcome::Free { reserved_for } => {
+                self.reserved_for = reserved_for.clone();
                 let since = match self.role {
                     Role::Standby {
                         free_since: Some(since),
@@ -240,8 +273,16 @@ impl LeaseManager {
         }
     }
 
-    /// How long this node leaves a free lease to nodes nearer the last holder.
+    /// How long this node leaves a free lease to nodes that should have it first: those at
+    /// the site it was released to, or those nearest the last holder.
     fn patience(&self) -> Duration {
+        if let Some(site) = &self.reserved_for {
+            return if *site == self.config.site {
+                Duration::ZERO
+            } else {
+                self.config.reserved_delay
+            };
+        }
         match &self.last_site {
             Some(site) if *site != self.config.site => self.config.remote_delay,
             _ => Duration::ZERO,
@@ -258,10 +299,13 @@ impl LeaseManager {
 
     fn stand_by(&mut self, free_since: Option<Uptime>, next_send: Uptime) -> Option<LeaseEvent> {
         let held = matches!(self.role, Role::Holder { .. });
+        let released = matches!(self.role, Role::Releasing { .. });
         self.role = Role::Standby { free_since };
         self.next_send = next_send;
         if held {
             warn!(node = %self.config.node, "lease lost");
+        }
+        if held || released {
             // That tenure is over for good. The next one needs its own ID.
             self.new_lease_id();
         }

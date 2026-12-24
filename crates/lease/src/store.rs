@@ -26,6 +26,9 @@ pub struct LeaseId(pub u64);
 /// - **Renew** is a keep-alive, which does not check anything, and after it a linearizable
 ///   read of the key. The adapter answers `Renewed` only if the key still has this lease ID
 ///   and this epoch.
+/// - **Release** is a transaction that, if the key still has this lease ID and this epoch,
+///   deletes it and writes the chosen site under a key beside it. An acquire deletes that
+///   key in its own transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoreOp {
     /// Who holds the lease?
@@ -51,12 +54,14 @@ pub enum StoreOp {
         /// Its epoch.
         epoch: u64,
     },
-    /// Give the lease up.
+    /// Give the lease up in favour of a site.
     Release {
         /// The tenure to end.
         lease: LeaseId,
         /// Its epoch.
         epoch: u64,
+        /// The site that should take over.
+        to: SiteId,
     },
 }
 
@@ -64,7 +69,10 @@ pub enum StoreOp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoreOutcome {
     /// Nobody holds the lease.
-    Free,
+    Free {
+        /// The site it was released to, if that is how it became free.
+        reserved_for: Option<SiteId>,
+    },
     /// Somebody holds the lease, possibly the caller.
     Held {
         /// The holder's tenure.

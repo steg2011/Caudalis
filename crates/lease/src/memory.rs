@@ -17,6 +17,7 @@ struct Tenure {
 struct Record {
     epoch: u64,
     tenure: Option<Tenure>,
+    reserved_for: Option<SiteId>,
 }
 
 /// A lease store in memory, for simulation and tests. It answers as etcd would while etcd
@@ -58,7 +59,9 @@ impl MemoryStore {
                 lease: tenure.lease,
                 site: tenure.site.clone(),
             },
-            (StoreOp::Read, None) => StoreOutcome::Free,
+            (StoreOp::Read, None) => StoreOutcome::Free {
+                reserved_for: record.reserved_for.clone(),
+            },
             (StoreOp::Acquire { lease, .. }, Some(tenure)) if tenure.lease == *lease => {
                 StoreOutcome::Granted {
                     epoch: record.epoch,
@@ -76,6 +79,7 @@ impl MemoryStore {
                 tenure @ None,
             ) => {
                 record.epoch += 1;
+                record.reserved_for = None;
                 *tenure = Some(Tenure {
                     lease: *lease,
                     site: site.clone(),
@@ -95,11 +99,14 @@ impl MemoryStore {
                     remaining: tenure.ttl,
                 }
             }
-            (StoreOp::Release { lease, epoch }, tenure)
+            (StoreOp::Release { lease, epoch, to }, tenure)
                 if tenure.as_ref().is_some_and(|t| t.lease == *lease) && record.epoch == *epoch =>
             {
                 *tenure = None;
-                StoreOutcome::Free
+                record.reserved_for = Some(to.clone());
+                StoreOutcome::Free {
+                    reserved_for: Some(to.clone()),
+                }
             }
             (StoreOp::Renew { .. } | StoreOp::Release { .. }, _) => StoreOutcome::NotHeld,
         }
@@ -157,9 +164,17 @@ mod tests {
             StoreOp::Release {
                 lease: LeaseId(2),
                 epoch: 2,
+                to: "b".into(),
             },
         );
+        let reserved = |site: Option<&str>| StoreOutcome::Free {
+            reserved_for: site.map(SiteId::from),
+        };
+        let read = |store: &mut MemoryStore, now| apply(store, now, StoreOp::Read);
+        assert_eq!(read(&mut store, 2_100), reserved(Some("b")));
         assert_eq!(apply(&mut store, 2_100, acquire(3)), granted(3, 2_000));
+        // Whoever took it, the choice has been used up.
+        assert_eq!(read(&mut store, 4_100), reserved(None));
     }
 
     #[test]
@@ -193,7 +208,8 @@ mod tests {
                 3_000,
                 StoreOp::Release {
                     lease: LeaseId(1),
-                    epoch: 1
+                    epoch: 1,
+                    to: "b".into(),
                 }
             ),
             StoreOutcome::NotHeld
@@ -243,6 +259,9 @@ mod tests {
             apply(&mut store, 4_399, StoreOp::Read),
             StoreOutcome::Held { .. }
         ));
-        assert_eq!(apply(&mut store, 4_400, StoreOp::Read), StoreOutcome::Free);
+        assert!(matches!(
+            apply(&mut store, 4_400, StoreOp::Read),
+            StoreOutcome::Free { .. }
+        ));
     }
 }
