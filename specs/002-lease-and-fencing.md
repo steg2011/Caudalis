@@ -117,10 +117,11 @@ because there are no algorithms yet. TLS and credentials.
 
 ## Handoff
 
+- **Merged** into `main` with pull request 3, as a6de8c9.
 - **Done:** all plan steps, and the review's findings. `just check` and `just sim` (9,500
   runs) pass. The longest interruption in any scenario was 4.06 s, on loss of the active
   site; the limit is 5 s.
-- **Next:** milestone M3, spec 003. A real etcd adapter when etcd is allowed.
+- **Next:** nothing here. Milestone 18 changes how the epoch goes on after a loss of the store (spec 018).
 - **Failing:** nothing.
 - **Blocked:** nothing.
 - **Found by the review:** the fence ran on the wall clock, so setting that clock back gave

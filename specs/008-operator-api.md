@@ -1,7 +1,7 @@
 # Spec 008: Operator API over HTTP and WebSocket
 
 - Branch: `m8/operator-api`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0002, 0005, 0007, 0008
 
 ## Goal
@@ -117,12 +117,13 @@ every change and alarm live.
 
 ## Handoff
 
+- **Merged** into `main` with pull request 9, as fc77be2.
 - **Done:** all plan steps.
 - **Reviewed** by a fresh agent, which found: strangers could lock operators out, and a request
   could be carried out after its sender had given up (A14, A15); values that no sign can show were
   taken (A16); tests that did not notice wrong roles, a slow watcher or a watcher of a node that
   hangs; large frames were kept; the view was encoded for each reader. All fixed. Left for the
   profiling after M17: each tick looks at every command and override of the tenure.
-- **Next:** milestone M9, spec 009.
+- **Next:** decide A5, how operators prove who they are.
 - **Failing:** nothing.
 - **Blocked:** nothing.

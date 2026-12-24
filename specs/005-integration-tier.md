@@ -1,7 +1,7 @@
 # Spec 005: Integration tier against real etcd and NATS
 
 - Branch: `m5/integration-tier`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0001, 0002, 0003, 0004, 0005, 0008
 
 ## Goal
@@ -184,10 +184,11 @@ Commands are sent every 50 ms, so nothing below 0.06 s can be seen.
 
 ## Handoff
 
+- **Merged** into `main` with pull request 6, as 4dccff7.
 - **Done:** all plan steps, and the findings of the review: a clock that fails once, a bus
   server that fails alone (A18), links that went on connecting after they were dropped,
   messages too large for NATS (A20), and a damaged length in the log file. `just check` and
   `just integration` pass.
-- **Next:** milestone M6, spec 006.
+- **Next:** nothing here.
 - **Failing:** nothing.
 - **Blocked:** nothing.

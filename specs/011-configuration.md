@@ -138,10 +138,11 @@ once. A node never needs the database to run.
 
 ## Handoff
 
+- **Merged** into `main` with pull request 12, as 9ebbdc2.
 - **Done:** all of the plan, and what two reviews by fresh agents found. Core and simulator now
   share the rules for which version a node runs and knows (`crates/core/src/course.rs`). In the
   simulator each node reads the database or a replica of it that lags behind.
-- **Next:** milestone M12, spec 012.
+- **Next:** decide A3, replication and failover of the database, and A2.
 - **Failing:** nothing known.
 - **Blocked:** nothing.
 - Not covered: a node that cannot read the database does not hear of a sign that is only in a

@@ -98,6 +98,7 @@ plugin only for its own devices or its own lease.
 
 ## Handoff
 
+- **Merged** into `main` with pull request 11, as 6f6819c.
 - **Done:** all of the plan.
 - **Reviewed** by a fresh agent. Fixed: a bus with an empty file of users let every certificate in;
   a broken certificate of the operating system cut a program off from every bus; the NATS
@@ -105,6 +106,6 @@ plugin only for its own devices or its own lease.
   files and refused subjects were not in the log; a driver went without TLS if nobody said so;
   two tests of expired certificates passed for another reason; nothing tested strangers on a
   cabinet's bus, TLS 1.2 at our servers, or the rights of the programs in the lab.
-- **Next:** milestone M11, spec 011.
+- **Next:** nothing here.
 - **Failing:** nothing.
 - **Blocked:** nothing.

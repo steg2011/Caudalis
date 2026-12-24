@@ -95,6 +95,7 @@ sites, a witness and two field processors in Docker, for development and demonst
 
 ## Handoff
 
+- **Merged** into `main` with pull request 10, as c2d13f2.
 - **Done:** all of the plan.
 - **Reviewed** by a fresh agent. Fixed: two spellings of a network's name gave two nodes control
   under one epoch; the mark was read once and then believed; an agent that could not save said
@@ -103,7 +104,7 @@ sites, a witness and two field processors in Docker, for development and demonst
   endpoint; nothing tested the programs with a watchdog.
 - The lab prints how long a takeover takes and allows 10 s, as it shares its machine. The limit
   of INV-26 is asserted in the scenarios of `just integration`.
-- **Next:** milestone M10, spec 010.
+- **Next:** install the units on a real machine.
 - **Failing:** nothing.
 - **Blocked:** nothing.
 - Units and Quadlet files are checked by `systemd-analyze` and Podman's generator. Nobody has

@@ -117,7 +117,9 @@ and of operator events and the audit log not even that.
 
 ## Handoff
 
-- **Done:** all of the plan.
-- **Next:** milestone M13, spec 013.
+- **Open** as pull request 13.
+- **Done:** all of the plan. A node that has just started no longer says that its history is well before its
+  database has answered. The lab test found that when the machine was busy.
+- **Next:** merge. Decide A8, how long to keep history.
 - **Failing:** nothing.
-- **Blocked:** nothing.
+- **Blocked:** the merge. GitHub Actions does not start because of the billing of the account.
