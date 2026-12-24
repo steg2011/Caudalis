@@ -102,3 +102,15 @@ value it takes one from the configuration.
   `futures-util` in `host`. None in `lease` or `control`.
 - **Read first:** `crates/node/src/host.rs`, `crates/etcd/src/lib.rs`, then
   `crates/integration/tests/scenarios.rs`.
+
+## M6 One control algorithm in shadow
+
+- **Added:** detector measurements from the field processors to both sites, queue protection
+  by speed limits as a pure function, and a comparator. The active node publishes each step
+  with its inputs, every other node repeats it and raises an alarm if the result differs.
+- **Confirm:** 006 A1 (the algorithm commands nothing, at the active node neither), A2 (its
+  thresholds are provisional and need a traffic engineer), A9 (a node that has found one
+  mismatch fails the gate until it is restarted).
+- **To think about:** a release that changes the algorithm on purpose never passes the gate,
+  because ADR 0011 allows no override. That needs a decision before the first such release.
+- **Read first:** `crates/control/src/speed.rs`, `crates/core/src/shadow.rs`.

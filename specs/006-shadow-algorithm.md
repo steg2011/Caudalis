@@ -61,21 +61,30 @@ and every other node takes the same step and compares the results.
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-30): the same sequence of rounds gives byte-identical states and limits.
-  Property test, and a golden file.
-- [ ] AC2 (INV-13): whatever the measurements, limits on consecutive signs never drop by more
-  than the corridor's maximum step. Property test.
-- [ ] AC3: a limit is set after 2 slow rounds and lifted after 3 fast ones, and lost
+- [x] AC1 (INV-30): the same sequence of rounds gives byte-identical states and limits.
+  Test: `control inv_30_same_rounds_same_bytes`, `control inv_30_golden_queue`.
+- [x] AC2 (INV-13): whatever the measurements, limits on consecutive signs never drop by more
+  than the corridor's maximum step.
+  Test: `control inv_13_limits_never_drop_by_more_than_the_step`.
+- [x] AC3: a limit is set after 2 slow rounds and lifted after 3 fast ones, and lost
   measurements neither set nor lift one at once.
-- [ ] AC4 (INV-30): in every simulation run, with lost, late and repeated telemetry and
+  Test: `control a_queue_takes_two_slow_rounds_and_ends_after_three_fast_ones`,
+  `control a_lost_measurement_changes_nothing_at_once`.
+- [x] AC4 (INV-30): in every simulation run, with lost, late and repeated telemetry and
   takeovers, no node finds a mismatch, and steps are compared.
-- [ ] AC5 (ADR 0011): a standby whose release has other rules finds the mismatch within 35 s of
+  Test: the INV-30 rule of the checker in every run, `sim catches_a_shadow_mismatch`,
+  `sim inv_30_a_takeover_changes_no_limit`.
+- [x] AC5 (ADR 0011): a standby whose release has other rules finds the mismatch within 35 s of
   a queue, raises an alarm and does not pass the gate. The other site's nodes are not
   affected.
-- [ ] AC6 (INV-32, A1): no algorithm command reaches the road because of a measurement.
-- [ ] AC7 (INV-29): the mixed release suite passes with the new messages.
-- [ ] AC8: on real links, telemetry reaches all nodes and steps are compared
+  Test: `sim inv_30_a_standby_with_another_answer_is_found_and_kept_out`.
+- [x] AC6 (INV-32, A1): no algorithm command reaches the road because of a measurement.
+  Test: `sim inv_30_32_every_node_sees_the_queue_and_commands_nothing`.
+- [x] AC7 (INV-29): the mixed release suite passes with the new messages.
+  Test: the `-mixed` scenarios.
+- [x] AC8: on real links, telemetry reaches all nodes and steps are compared
   (`just integration`).
+  Test: `integration inv_30_shadow_steps_are_compared`.
 
 ## Plan
 
@@ -87,7 +96,7 @@ and every other node takes the same step and compares the results.
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** plan step 1.
+- **Done:** all plan steps. `just check` and `just integration` pass.
+- **Next:** review by a fresh agent, then milestone M7, spec 007.
 - **Failing:** nothing.
 - **Blocked:** nothing.
