@@ -6,3 +6,11 @@
 //!
 //! What does not: anything that needs the whole road model. An agent knows only its own
 //! devices. The first target is `aarch64-unknown-linux-musl`.
+
+mod acceptance;
+mod agent;
+mod ports;
+
+pub use acceptance::{Applied, Refusal, accept};
+pub use agent::{Agent, AgentConfig, DeviceKind, StartError};
+pub use ports::{ControllerRejection, SignDriver, StateStore, StoreError};
