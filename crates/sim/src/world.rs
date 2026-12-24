@@ -425,7 +425,7 @@ impl World {
         }
         let nodes = self.nodes.iter();
         let counts: Vec<_> = nodes
-            .map(|(node, n)| (node.clone(), n.core.shadow_counts()))
+            .map(|(node, n)| (node.clone(), n.core.shadow_counts(n.core.release())))
             .collect();
         for (node, counts) in counts {
             self.record(Event::Compared { node, counts });

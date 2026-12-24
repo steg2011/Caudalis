@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
 
-use caudalis_control::{Corridor, Gantry, SpeedRules, fixture, speed_step};
+use caudalis_control::{Corridor, Gantry, SpeedRules, behaviour, fixture, speed_step};
 use caudalis_proto::control::{SpeedLimit, SpeedState};
 use caudalis_proto::field::Measurement;
 use caudalis_proto::{DeviceId, Message};
@@ -258,5 +258,35 @@ proptest! {
                 }
             }
         }
+    }
+}
+
+/// Two releases that act differently must differ in this number, and it must stay the same
+/// from release to release. If this fails because the algorithm was changed on purpose, the
+/// new release cannot pass the gate of ADR 0011.
+#[test]
+fn inv_30_the_behaviour_is_that_of_the_last_release() {
+    let rules = SpeedRules::default();
+    assert_eq!(behaviour(&rules), 11_312_045_901_166_246_921);
+    let changes: [fn(&mut SpeedRules); 14] = [
+        |r| r.slow_kmh += 1,
+        |r| r.slow_kmh -= 1,
+        |r| r.clear_kmh += 1,
+        |r| r.clear_kmh -= 1,
+        |r| r.standing_permille += 10,
+        |r| r.standing_permille -= 10,
+        |r| r.rounds_to_set += 1,
+        |r| r.rounds_to_set -= 1,
+        |r| r.rounds_to_clear += 1,
+        |r| r.rounds_to_clear -= 1,
+        |r| r.rounds_to_forget += 1,
+        |r| r.rounds_to_forget -= 1,
+        |r| r.limit_kmh += 10,
+        |r| r.limit_kmh -= 10,
+    ];
+    for (n, change) in changes.iter().enumerate() {
+        let mut other = rules.clone();
+        change(&mut other);
+        assert_ne!(behaviour(&other), behaviour(&rules), "change {n}");
     }
 }
