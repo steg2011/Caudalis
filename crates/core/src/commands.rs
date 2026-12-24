@@ -98,12 +98,17 @@ impl CommandDesk {
             return;
         };
         let settled = match ack.result() {
+            // These speak only for one copy. Another may have been applied before it, or
+            // may yet be, so they settle nothing.
+            AckResult::StaleSequence | AckResult::StaleEpoch | AckResult::StorageFailed => {
+                warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, reason = ?ack.result(), "copy not applied");
+                return;
+            }
             // A duplicate proves that an earlier copy was applied, even if its own reply
             // was lost.
             AckResult::Applied | AckResult::AlreadyApplied => CommandStatus::Applied,
             refused => CommandStatus::Refused(refused),
         };
-        // Once applied, always applied: the reply to a slower copy may say "stale".
         if *status != CommandStatus::Applied {
             if let CommandStatus::Refused(reason) = &settled {
                 warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, ?reason, "command refused");
@@ -178,6 +183,21 @@ mod tests {
         desk.on_ack(&command.ack(AckResult::StaleSequence, ""));
         desk.on_tick(NOW + DEFAULT_VALIDITY);
         assert_eq!(status(&desk), &CommandStatus::Applied);
+    }
+
+    #[test]
+    fn a_reply_about_one_copy_proves_nothing() {
+        let mut desk = CommandDesk::new(1, DEFAULT_VALIDITY);
+        // Applied, but that reply was lost. A later command follows, then the slow copy.
+        let command = issue(&mut desk, "s1");
+        desk.on_ack(&command.ack(AckResult::StaleSequence, ""));
+        desk.on_ack(&command.ack(AckResult::StorageFailed, ""));
+        assert!(matches!(status(&desk), CommandStatus::Pending { .. }));
+        // Nor does it replace a real reason.
+        desk.on_ack(&command.ack(AckResult::ControllerRejected, ""));
+        desk.on_ack(&command.ack(AckResult::StaleEpoch, ""));
+        let refused = CommandStatus::Refused(AckResult::ControllerRejected);
+        assert_eq!(status(&desk), &refused);
     }
 
     #[test]
