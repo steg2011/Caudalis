@@ -10,12 +10,17 @@ license = "LicenseRef-Proprietary"
 publish = false
 
 [workspace.dependencies]
-caudalis-control = { path = "crates/control" }
 caudalis-core = { path = "crates/core" }
 caudalis-fp-agent = { path = "crates/fp-agent" }
 caudalis-gateway = { path = "crates/gateway" }
-caudalis-lease = { path = "crates/lease" }
 caudalis-proto = { path = "crates/proto" }
+
+bytes = "1"
+proptest = "1"
+prost = "0.14"
+prost-build = "0.14"
+thiserror = "2"
+tracing = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

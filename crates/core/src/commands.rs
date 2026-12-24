@@ -1,0 +1,232 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use caudalis_proto::field::{AckResult, Command, CommandAck, OutputValue, SourceClass};
+use caudalis_proto::{DeviceId, Timestamp};
+use tracing::{info, warn};
+
+/// How long a command stays valid unless the site is configured otherwise (INV-07).
+pub const DEFAULT_VALIDITY: Duration = Duration::from_secs(10);
+
+/// Identifies one command: device, epoch and sequence.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CommandId {
+    /// The device it is for.
+    pub device: DeviceId,
+    /// Lease epoch it was issued under.
+    pub epoch: u64,
+    /// Its place in the device's sequence.
+    pub sequence: u64,
+}
+
+/// What the core knows about a command it sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandStatus {
+    /// Sent, with no answer yet.
+    Pending {
+        /// When the command stops being valid.
+        expires_at: Timestamp,
+    },
+    /// The field processor applied it.
+    Applied,
+    /// It was refused, for this reason.
+    Refused(AckResult),
+    /// It expired with no answer. The device may or may not have applied it.
+    Unconfirmed,
+}
+
+/// Numbers commands, and keeps track of what became of them.
+///
+/// Only the lease holder may use one. It is the sole sequencer (ADR 0003).
+#[derive(Clone, Debug)]
+pub struct CommandDesk {
+    epoch: u64,
+    validity: Duration,
+    last_sequence: BTreeMap<DeviceId, u64>,
+    sent: BTreeMap<CommandId, CommandStatus>,
+}
+
+impl CommandDesk {
+    /// Starts a desk for one lease epoch. Sequence numbers begin again at 1.
+    pub fn new(epoch: u64, validity: Duration) -> Self {
+        Self {
+            epoch,
+            validity,
+            last_sequence: BTreeMap::new(),
+            sent: BTreeMap::new(),
+        }
+    }
+
+    /// Stamps a command for one device and records it as pending.
+    pub fn issue(
+        &mut self,
+        now: Timestamp,
+        device: &DeviceId,
+        source: SourceClass,
+        value: OutputValue,
+    ) -> Command {
+        let last = self.last_sequence.entry(device.clone()).or_default();
+        *last += 1;
+        let sequence = *last;
+        let expires_at = now + self.validity;
+        let id = CommandId {
+            device: device.clone(),
+            epoch: self.epoch,
+            sequence,
+        };
+        info!(%device, epoch = self.epoch, sequence, ?source, "command issued");
+        self.sent.insert(id, CommandStatus::Pending { expires_at });
+        Command {
+            device_id: device.as_str().to_owned(),
+            epoch: Some(self.epoch),
+            sequence: Some(sequence),
+            expires_at_ms: Some(expires_at.as_millis()),
+            source_class: Some(source.into()),
+            value: Some(value),
+        }
+    }
+
+    /// Records a reply. Several may arrive for one command, one per path and in any order.
+    pub fn on_ack(&mut self, ack: &CommandAck) {
+        let id = CommandId {
+            device: DeviceId::new(&ack.device_id),
+            epoch: ack.epoch,
+            sequence: ack.sequence,
+        };
+        // An unknown command belongs to an earlier epoch or another node.
+        let Some(status) = self.sent.get_mut(&id) else {
+            return;
+        };
+        let settled = match ack.result() {
+            // These speak only for one copy. Another may have been applied before it, or
+            // may yet be, so they settle nothing.
+            AckResult::StaleSequence | AckResult::StaleEpoch | AckResult::StorageFailed => {
+                warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, reason = ?ack.result(), "copy not applied");
+                return;
+            }
+            // A duplicate proves that an earlier copy was applied, even if its own reply
+            // was lost.
+            AckResult::Applied | AckResult::AlreadyApplied => CommandStatus::Applied,
+            refused => CommandStatus::Refused(refused),
+        };
+        if *status != CommandStatus::Applied {
+            if let CommandStatus::Refused(reason) = &settled {
+                warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, ?reason, "command refused");
+            }
+            *status = settled;
+        }
+    }
+
+    /// Marks commands that have expired without an answer.
+    pub fn on_tick(&mut self, now: Timestamp) {
+        for (id, status) in &mut self.sent {
+            if matches!(status, CommandStatus::Pending { expires_at } if now >= *expires_at) {
+                warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, "command unconfirmed");
+                *status = CommandStatus::Unconfirmed;
+            }
+        }
+    }
+
+    /// Every command sent in this epoch and what is known about it.
+    pub fn sent(&self) -> &BTreeMap<CommandId, CommandStatus> {
+        &self.sent
+    }
+
+    /// The epoch this desk issues under.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caudalis_proto::field::output_value::Value;
+
+    const NOW: Timestamp = Timestamp::from_millis(5_000);
+
+    fn issue(desk: &mut CommandDesk, device: &str) -> Command {
+        desk.issue(
+            NOW,
+            &device.into(),
+            SourceClass::Operator,
+            Value::SpeedKmh(80).into(),
+        )
+    }
+
+    fn status(desk: &CommandDesk) -> &CommandStatus {
+        desk.sent().values().next().unwrap()
+    }
+
+    #[test]
+    fn inv_03_stamps_every_required_field() {
+        let mut desk = CommandDesk::new(7, DEFAULT_VALIDITY);
+        let header = issue(&mut desk, "s1").header().unwrap();
+        assert_eq!((header.epoch, header.sequence), (7, 1));
+        assert_eq!(header.source, SourceClass::Operator);
+        // INV-07: ten seconds by default.
+        assert_eq!(header.expires_at, Timestamp::from_millis(15_000));
+    }
+
+    #[test]
+    fn sequences_are_per_device_and_increase() {
+        let mut desk = CommandDesk::new(1, DEFAULT_VALIDITY);
+        let sequences = ["s1", "s1", "s2", "s1"].map(|d| issue(&mut desk, d).sequence());
+        assert_eq!(sequences, [1, 2, 1, 3]);
+    }
+
+    #[test]
+    fn a_late_reply_cannot_undo_applied() {
+        let mut desk = CommandDesk::new(1, DEFAULT_VALIDITY);
+        let command = issue(&mut desk, "s1");
+        desk.on_ack(&command.ack(AckResult::Applied, ""));
+        desk.on_ack(&command.ack(AckResult::StaleSequence, ""));
+        desk.on_tick(NOW + DEFAULT_VALIDITY);
+        assert_eq!(status(&desk), &CommandStatus::Applied);
+    }
+
+    #[test]
+    fn a_reply_about_one_copy_proves_nothing() {
+        let mut desk = CommandDesk::new(1, DEFAULT_VALIDITY);
+        // Applied, but that reply was lost. A later command follows, then the slow copy.
+        let command = issue(&mut desk, "s1");
+        desk.on_ack(&command.ack(AckResult::StaleSequence, ""));
+        desk.on_ack(&command.ack(AckResult::StorageFailed, ""));
+        assert!(matches!(status(&desk), CommandStatus::Pending { .. }));
+        // Nor does it replace a real reason.
+        desk.on_ack(&command.ack(AckResult::ControllerRejected, ""));
+        desk.on_ack(&command.ack(AckResult::StaleEpoch, ""));
+        let refused = CommandStatus::Refused(AckResult::ControllerRejected);
+        assert_eq!(status(&desk), &refused);
+    }
+
+    #[test]
+    fn a_duplicate_reply_confirms_when_the_first_was_lost() {
+        let mut desk = CommandDesk::new(1, DEFAULT_VALIDITY);
+        let command = issue(&mut desk, "s1");
+        desk.on_ack(&command.ack(AckResult::AlreadyApplied, ""));
+        assert_eq!(status(&desk), &CommandStatus::Applied);
+    }
+
+    #[test]
+    fn silence_becomes_unconfirmed_at_expiry_and_a_late_reply_settles_it() {
+        let mut desk = CommandDesk::new(1, DEFAULT_VALIDITY);
+        let command = issue(&mut desk, "s1");
+        desk.on_tick(NOW + DEFAULT_VALIDITY - Duration::from_millis(1));
+        assert!(matches!(status(&desk), CommandStatus::Pending { .. }));
+        desk.on_tick(NOW + DEFAULT_VALIDITY);
+        assert_eq!(status(&desk), &CommandStatus::Unconfirmed);
+        desk.on_ack(&command.ack(AckResult::Applied, ""));
+        assert_eq!(status(&desk), &CommandStatus::Applied);
+    }
+
+    #[test]
+    fn ignores_replies_from_another_epoch() {
+        let mut old = CommandDesk::new(1, DEFAULT_VALIDITY);
+        let stale = issue(&mut old, "s1");
+        let mut desk = CommandDesk::new(2, DEFAULT_VALIDITY);
+        issue(&mut desk, "s1");
+        desk.on_ack(&stale.ack(AckResult::Applied, ""));
+        assert!(matches!(status(&desk), CommandStatus::Pending { .. }));
+    }
+}

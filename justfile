@@ -19,15 +19,15 @@ _check-arm:
     cargo check --locked -p caudalis-fp-agent --target aarch64-unknown-linux-musl
 
 _test:
-    cargo nextest run --workspace --locked --no-tests=pass
+    cargo nextest run --workspace --locked
 
 # Full simulation and scenario suite.
-sim:
-    @echo "not implemented yet"; exit 1
+sim seeds="20000":
+    cargo run --release --locked -p caudalis-sim -- run {{seeds}}
 
-# Rerun one simulation from its seed.
+# Rerun one simulation from its seed and print what happened.
 sim-replay seed:
-    @echo "not implemented yet"; exit 1
+    cargo run --release --locked -p caudalis-sim -- replay {{seed}}
 
 # Slow tier against real etcd, NATS and Postgres.
 integration:
