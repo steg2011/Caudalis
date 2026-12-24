@@ -276,6 +276,7 @@ dependencies = [
  "caudalis-host",
  "caudalis-lease",
  "caudalis-proto",
+ "ring",
  "thiserror",
  "tokio",
  "tracing",

@@ -182,7 +182,7 @@ mod tests {
     /// AC13.
     #[test]
     fn a_plugin_cannot_fill_the_lease_store() {
-        let now = |second| Uptime::from_millis(second * 1_000);
+        let now = |second: u64| Uptime::from_millis(second * 1_000);
         let mut limit = WriteLimit::default();
         let write = asked("p", 1, acquire(2_000)).unwrap();
         let read = asked("p", 1, Some(Operation::Read(LeaseRead {}))).unwrap();

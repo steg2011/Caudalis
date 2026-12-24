@@ -146,11 +146,12 @@ async fn check(flaw: Flaw) -> Vec<String> {
     let served = serve_driver("d", Wire::new(from_driver, driver_inbox), driver);
     let checked = check_driver("d", Wire::new(to_check_from, check_inbox), &signs);
     let chatter = async {
-        while flaw == Flaw::SlowWithStatus {
+        loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            deliver(&chat, subject::driver_status("d"), Vec::new());
+            if flaw == Flaw::SlowWithStatus {
+                deliver(&chat, subject::driver_status("d"), Vec::new());
+            }
         }
-        std::future::pending::<()>().await;
     };
     tokio::select! {
         () = chatter => Vec::new(),

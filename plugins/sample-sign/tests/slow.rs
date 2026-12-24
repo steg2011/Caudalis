@@ -154,7 +154,7 @@ impl Rig {
         let (config, drivers) = self.config(drivers);
         let signs = RemoteSigns::start(drivers, self.clock.clone()).unwrap();
         let state = StateFile(self.dir.join("state"));
-        Agent::start(config, signs, state, random(), self.now()).unwrap()
+        Agent::start(config, signs, state, random(), self.clock.now()).unwrap()
     }
 
     fn command(&self, sign: &str, sequence: u64, kmh: u32) -> Command {
