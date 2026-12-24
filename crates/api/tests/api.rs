@@ -556,7 +556,7 @@ async fn a_probe_says_which_ways_work() {
         ),
     ] {
         let thread = answers(result, sites, after);
-        let since = std::time::Instant::now();
+        let since = tokio::time::Instant::now();
         let probed = probe().await.unwrap();
         thread.join().unwrap();
         assert_eq!(
