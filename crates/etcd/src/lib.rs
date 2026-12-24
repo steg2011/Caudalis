@@ -72,6 +72,11 @@ impl EtcdStore {
         Ok(Self { members })
     }
 
+    /// How many members there are to ask.
+    pub fn members(&self) -> usize {
+        self.members.len()
+    }
+
     /// Carries out a request. Gives no reply if it is not certain what etcd did; the lease
     /// manager then asks again.
     pub async fn ask(&self, request: &StoreRequest) -> Option<StoreReply> {

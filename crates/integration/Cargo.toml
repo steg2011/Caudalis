@@ -26,10 +26,17 @@ caudalis-sim.workspace = true
 etcd-client.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
+[dev-dependencies]
+caudalis-plugin-sdk.workspace = true
+
 [[test]]
 name = "lease"
 required-features = ["docker"]
 
 [[test]]
 name = "scenarios"
+required-features = ["docker"]
+
+[[test]]
+name = "plugins"
 required-features = ["docker"]

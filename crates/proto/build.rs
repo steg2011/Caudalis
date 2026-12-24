@@ -9,6 +9,7 @@ const FIELD: &str = "caudalis/field/v1/field.proto";
 const CONTROL: &str = "caudalis/control/v1/control.proto";
 const LOG: &str = "caudalis/log/v1/log.proto";
 const LEASE: &str = "caudalis/lease/v1/lease.proto";
+const PLUGIN: &str = "caudalis/plugin/v1/plugin.proto";
 
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=proto");
@@ -26,7 +27,7 @@ fn main() -> std::io::Result<()> {
         .extern_path(".caudalis.field.v1", "crate::field")
         .extern_path(".caudalis.control.v1", "crate::control")
         .file_descriptor_set_path(out.join("current.bin"))
-        .compile_protos(&[LOG, LEASE], &["proto"])?;
+        .compile_protos(&[LOG, LEASE, PLUGIN], &["proto"])?;
     let frozen = prost_build::Config::new().load_fds(&[FIELD, LOG], &["frozen"])?;
     std::fs::write(out.join("frozen.bin"), frozen.encode_to_vec())
 }

@@ -138,6 +138,11 @@ impl LeaseManager {
         }
     }
 
+    /// The present or the next tenure.
+    pub fn lease_id(&self) -> LeaseId {
+        self.lease
+    }
+
     /// The site this node is at.
     pub fn site(&self) -> &SiteId {
         &self.config.site

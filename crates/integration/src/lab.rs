@@ -24,7 +24,7 @@ pub const WITNESS: &str = "w";
 pub const ETCD: [&str; 5] = ["a1", "a2", "b1", "b2", WITNESS];
 
 const ETCD_IMAGE: &str = "gcr.io/etcd-development/etcd:v3.6.7";
-const NATS_IMAGE: &str = "nats:2.12-alpine";
+pub const NATS_IMAGE: &str = "nats:2.12-alpine";
 
 /// The two nodes of a site.
 pub fn site_of(node: &str) -> [&'static str; 2] {
@@ -42,6 +42,9 @@ pub fn free_dir() -> PathBuf {
     std::fs::create_dir(&dir).unwrap();
     dir
 }
+
+/// The integration that the nodes know.
+pub const PLUGIN: &str = "single";
 
 /// Signs that show whatever they are asked to.
 #[derive(Clone)]
@@ -250,6 +253,11 @@ impl Lab {
         self.links.set_address(container, address);
     }
 
+    /// Where a machine finds the bus server of a node.
+    pub fn bus_seen_from(&self, machine: &str, node: &'static str) -> String {
+        self.bus[&(machine.to_owned(), node)].clone()
+    }
+
     /// The members as one machine sees them: its own, its neighbour's, the witness, then
     /// the other site's.
     pub fn etcd_seen_from(&self, node: &str) -> Vec<String> {
@@ -321,6 +329,7 @@ impl Lab {
                 plan_timeout: self.world.plan_timeout,
                 ..SiteConfig::default()
             },
+            plugins: [PLUGIN.to_owned()].into(),
         }
     }
 

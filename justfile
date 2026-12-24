@@ -2,6 +2,9 @@
 
 export PATH := env("CARGO_HOME", env("HOME") / ".cargo") / "bin" + ":" + env("PATH")
 
+# Turns on the tests that need Docker.
+docker := "caudalis-integration/docker,caudalis-sample-sign/docker"
+
 _default:
     @just --list
 
@@ -13,7 +16,7 @@ _fmt:
     cargo fmt --all --check
 
 _clippy:
-    cargo clippy --workspace --all-targets --locked --features caudalis-integration/docker -- -D warnings
+    cargo clippy --workspace --all-targets --locked --features {{docker}} -- -D warnings
 
 # The field processor target. Type-checking needs no cross linker.
 _check-arm:
@@ -32,7 +35,7 @@ sim-replay seed scenario="random":
 
 # Slow tier against real etcd and NATS. Needs Docker.
 integration:
-    cargo nextest run --locked --no-fail-fast -p caudalis-integration --features docker
+    cargo nextest run --locked --no-fail-fast -p caudalis-integration -p caudalis-sample-sign --features {{docker}}
 
 # Removes what a run of `just integration` left behind that was killed.
 integration-clean:

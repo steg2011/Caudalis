@@ -49,7 +49,9 @@ Integrations at a site:
 - A7. An integration runs on every node and talks only to the bus server of that node. It has
   no access to etcd. It asks the node to carry out operations on the lease named after it,
   and the node passes them on. The node chooses the scope, the node name and the site, and
-  limits the TTL to 10 s, so a plugin can reach no lease but its own.
+  limits the TTL to 10 s, so a plugin can reach no lease but its own. The
+  lease IDs are mapped to a range that no node uses, because to etcd an ID is all it takes
+  to keep a lease alive.
 - A8. The SDK contains the same lease manager as the core, so the same fence. `active` and
   `standby` are callbacks. Before anything that only one may do, the plugin asks the guard
   that it got with `active`, because a process may be frozen at any point (ADR 0003).
@@ -76,23 +78,33 @@ General:
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-10): after any sequence of commands, lost requests, lost answers, driver
+- [x] AC1 (INV-10): after any sequence of commands, lost requests, lost answers, driver
   restarts and signs that change by themselves, once messages pass again every sign shows what
-  the agent believes. Property test.
-- [ ] AC2: a driver that does not answer costs one wait, not one for each sign.
-- [ ] AC3 (INV-14): a value that the sample driver refuses is acknowledged as refused by the
+  the agent believes.
+  Test: `fp-agent inv_10_every_sign_comes_to_show_what_the_agent_believes`.
+- [x] AC2: a driver that does not answer costs one wait, not one for each sign.
+  Test: `fp-agent a_driver_that_hangs_costs_one_wait`.
+- [x] AC3 (INV-14): a value that the sample driver refuses is acknowledged as refused by the
   controller, with the reason, over a real bus and a real process.
-- [ ] AC4 (INV-15): killing and restarting the driver process, or the agent, changes no sign. A
+  Test: `sample-sign inv_14_15_a_driver_in_a_process_of_its_own`.
+- [x] AC4 (INV-15): killing and restarting the driver process, or the agent, changes no sign. A
   sign whose display was lost is corrected when the driver is back.
-- [ ] AC5: a driver that is gone makes its devices faulty in the reports, and healthy again when
+  Test: the same, `fp-agent inv_15_a_restarted_driver_is_told_only_what_is_not_so`.
+- [x] AC5: a driver that is gone makes its devices faulty in the reports, and healthy again when
   it returns.
-- [ ] AC6 (INV-01, INV-02, INV-04): of four instances of an integration at most one is active at
+  Test: the same.
+- [x] AC6 (INV-01, INV-02, INV-04): of four instances of an integration at most one is active at
   any time, across the loss of the node it runs on, with rising epochs, and a frozen instance
   finds its guard closed.
-- [ ] AC7: a node refuses lease operations of a plugin that are malformed, and lets it reach
+  Test: `plugin-sdk inv_01_02_04_one_integration_at_a_time`,
+  `integration inv_01_04_one_integration_is_active`.
+- [x] AC7: a node refuses lease operations of a plugin that are malformed, and lets it reach
   only its own scope.
-- [ ] AC8: the conformance check passes for the sample driver, and fails for a driver that
+  Test: `node what_makes_no_sense_is_not_asked`,
+  `node inv_01_a_plugin_reaches_only_its_own_lease`.
+- [x] AC8: the conformance check passes for the sample driver, and fails for a driver that
   breaks any one rule.
+  Test: `plugin-sdk each_broken_rule_is_found`, `sample-sign the_sample_keeps_to_the_contract`.
 
 ## Plan
 
@@ -104,7 +116,7 @@ General:
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** plan step 1.
+- **Done:** all plan steps. `just check` and `just integration` pass.
+- **Next:** review by a fresh agent, then milestone M8, spec 008.
 - **Failing:** nothing.
 - **Blocked:** nothing.

@@ -8,6 +8,7 @@
 
 mod host;
 mod log_file;
+mod plugin_lease;
 
 pub use host::{
     Core, NodeAddress, NodeConfig, NodeEvent, NodeHandle, Runner, StartError, Stopped, start,
