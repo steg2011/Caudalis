@@ -49,7 +49,7 @@ put right.
   only some of its rule is tested for says what is missing.
 - [x] AC2 (INV-04, INV-05): In simulation the lease store loses everything while a plan is in force. A node
   takes control under an epoch higher than all before, and its commands are carried out.
-- [ ] AC3 (INV-04): The model of the store and etcd give the same answers to requests that name an epoch.
+- [x] AC3 (INV-04): The model of the store and etcd give the same answers to requests that name an epoch.
 - [x] AC4 (INV-05, INV-19): A node in control whose commands are refused because of their epoch raises an
   alarm, once in a tenure, and keeps control.
 - [ ] AC5: 20,000 random runs keep every invariant. What they find is fixed and has its seed in a test.
@@ -69,7 +69,7 @@ put right.
 
 ## Handoff
 
-- **Done:** step 1, the epoch after a loss.
+- **Done:** step 1, the epoch after a loss. `just check` (491 passed) and `just integration` (40 passed).
 - **Next:** a review of step 1 by a fresh agent, because it changes `crates/lease`, and then step 2. The run
   was ended here on purpose, so steps 2 to 5 have not been started.
 - **Failing:** nothing.
