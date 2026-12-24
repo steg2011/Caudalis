@@ -30,19 +30,28 @@ Drivers:
 - A2. The configuration of the agent says which driver has which devices. A driver cannot
   claim a device. Subjects: `driver.<driver>.<device>.show` to the driver,
   `driver.<driver>.<device>.shown` back, and `driver.<driver>.status`.
-- A3. The agent waits up to 300 ms for a driver to show a value, and does nothing else
+- A3. The agent waits up to 300 ms for a driver to show a value, and takes no other command
   meanwhile. That keeps what spec 001 and 003 prove: an acknowledgement says what the
   controller did. A driver that misses an answer is not asked again until its next status, so
-  one that hangs costs the cabinet 300 ms and not that much per sign.
+  one that hangs costs the cabinet 300 ms and not that much per sign. The agent has a thread
+  of its own, so the sessions with the sites do not wait with it. A cabinet with many signs
+  behind a slow driver takes the sum of their times for a plan, which must stay below the
+  plan's timeout.
 - A4. No answer is reported as a refusal, with the reason. The sign may show the new value all
   the same. So the driver also says twice a second what each sign shows, and the agent has any
   sign corrected that shows something else than it should. Until then the sign counts as
   faulty.
 - A5. A driver touches no sign when it starts, and showing again what a sign shows already
   must not blank it. The agent does not ask for a value that the driver reports as shown. So
-  restarting either process changes nothing on the road (INV-15).
+  restarting either process changes nothing on the road (INV-15). If the driver comes later
+  than the agent, the agent holds on to what it had saved, a command included whose outcome it
+  does not know. Whoever repeats that command is told that it is not settled.
 - A6. A driver that has said nothing for 2 s is gone, and its devices are faulty. At its start
   the agent waits up to 3 s for its drivers before it shows the saved outputs.
+
+- A13. A sign that shows the wrong thing is corrected, one at a time. If that fails, the pause
+  before the next try grows from 1 s to 30 s. The agent asks one refusing controller a second.
+  Otherwise dead signs would keep a slow driver busy, and healthy ones would get no answer.
 
 Integrations at a site:
 
@@ -50,8 +59,10 @@ Integrations at a site:
   no access to etcd. It asks the node to carry out operations on the lease named after it,
   and the node passes them on. The node chooses the scope, the node name and the site, and
   limits the TTL to 10 s, so a plugin can reach no lease but its own. The
-  lease IDs are mapped to a range that no node uses, because to etcd an ID is all it takes
-  to keep a lease alive.
+  lease IDs are mapped to a range that no node uses, by a hash that nobody can aim, because to
+  etcd an ID is all it takes to keep a lease alive. A plugin can take and release its lease
+  ten times at once and then once a second. Each time stays in etcd's history, so etcd needs
+  automatic compaction in any installation (M9).
 - A8. The SDK contains the same lease manager as the core, so the same fence. `active` and
   `standby` are callbacks. Before anything that only one may do, the plugin asks the guard
   that it got with `active`, because a process may be frozen at any point (ADR 0003).
@@ -106,6 +117,26 @@ General:
   breaks any one rule.
   Test: `plugin-sdk each_broken_rule_is_found`, `sample-sign the_sample_keeps_to_the_contract`.
 
+- [x] AC9 (INV-15, INV-12): if the driver starts later than the agent, every sign comes to show
+  what was saved, an acknowledged command is not lost, and what is right is not touched.
+  Test: `fp-agent inv_12_15_a_command_waits_for_a_driver_that_starts_late`,
+  `fp-agent inv_15_a_driver_that_comes_late_is_told_what_was_saved`,
+  `sample-sign inv_10_15_a_driver_that_starts_late`.
+- [x] AC10 (INV-10, INV-14): an acknowledgement is true whatever is on the bus at the moment: a
+  status right behind an answer, a correction under way, a late answer of another driver.
+  Test: `fp-agent inv_10_a_status_behind_an_answer_undoes_nothing`,
+  `fp-agent inv_10_a_correction_under_way_does_not_undo_a_command`,
+  `sample-sign inv_14_an_answer_of_another_driver_does_not_count`,
+  `sample-sign inv_10_the_agent_does_not_undo_its_own_command`.
+- [x] AC11: signs that fail do not keep healthy signs of the same driver from an answer.
+  Test: `fp-agent a_sign_that_cannot_be_corrected_is_left_alone_for_a_while`,
+  `fp-agent refused_signs_are_asked_again_one_at_a_time`,
+  `sample-sign signs_that_fail_do_not_keep_others_from_an_answer`.
+- [x] AC12: a slow driver costs no session with a site, and no acknowledgement is lost.
+  Test: `sample-sign a_slow_driver_costs_no_session`.
+- [x] AC13 (INV-01): a plugin cannot fill the lease store.
+  Test: `node a_plugin_cannot_fill_the_lease_store`.
+
 ## Plan
 
 1. `proto`: the contract. `fp-agent`: the driver link without I/O (AC1, AC2).
@@ -117,6 +148,8 @@ General:
 ## Handoff
 
 - **Done:** all plan steps. `just check` and `just integration` pass.
-- **Next:** review by a fresh agent, then milestone M8, spec 008.
+- **Reviewed** by a fresh agent. What it found is fixed: AC9 to AC13 are new, and the property
+  test of AC1 now carries every message apart.
+- **Next:** milestone M8, spec 008.
 - **Failing:** nothing.
 - **Blocked:** nothing.

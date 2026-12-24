@@ -37,7 +37,7 @@ impl Signs {
 impl SignDriver for Signs {
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection> {
         if value.value == Some(Value::SpeedKmh(13)) {
-            return Err(ControllerRejection("no such speed".into()));
+            return Err(ControllerRejection::Refused("no such speed".into()));
         }
         self.0.borrow_mut().insert(device.clone(), value.clone());
         Ok(())

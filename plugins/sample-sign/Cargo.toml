@@ -27,3 +27,7 @@ caudalis-integration.workspace = true
 [[test]]
 name = "process"
 required-features = ["docker"]
+
+[[test]]
+name = "slow"
+required-features = ["docker"]

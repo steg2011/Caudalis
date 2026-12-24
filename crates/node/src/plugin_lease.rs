@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use caudalis_lease::{LeaseId, Scope, StoreOp, StoreOutcome, StoreRequest};
@@ -6,7 +7,8 @@ use caudalis_proto::plugin::lease_request::Operation;
 use caudalis_proto::plugin::{
     LeaseAnswer, LeaseFree, LeaseGranted, LeaseHeld, LeaseNotHeld, LeaseRenewed, LeaseRequest,
 };
-use caudalis_proto::{NodeId, SiteId, fnv};
+use caudalis_proto::{NodeId, SiteId, Uptime};
+use ring::digest::{Context, SHA256};
 
 const TTL_MS: std::ops::RangeInclusive<u32> = 1_000..=10_000;
 
@@ -16,10 +18,46 @@ pub(crate) const PLUGIN_LEASES: u64 = 1 << 62;
 
 /// The etcd lease that stands for a tenure of a plugin.
 fn lease_id(plugin: &str, lease: u64) -> LeaseId {
-    // The zero byte ends the name, which has none.
-    let hash = fnv(fnv(caudalis_proto::FNV_OFFSET, plugin.as_bytes()), &[0]);
-    let hash = fnv(hash, &lease.to_le_bytes());
+    // Nobody can find a number that leads to the lease of another plugin.
+    let mut hash = Context::new(&SHA256);
+    hash.update(plugin.as_bytes());
+    // Ends the name, which has none.
+    hash.update(&[0]);
+    hash.update(&lease.to_le_bytes());
+    let hash = hash.finish();
+    let first = hash.as_ref().iter().take(8);
+    let hash = first.fold(0, |hash, byte| (hash << 8) | u64::from(*byte));
     LeaseId(PLUGIN_LEASES | (hash & (PLUGIN_LEASES - 1)))
+}
+
+/// How many operations that write a plugin has at once, and how long it takes to get one back.
+/// Each stays in etcd's history for a while, which must not fill its disk.
+const WRITES: u32 = 10;
+const WRITE_EVERY: Duration = Duration::from_secs(1);
+
+/// Limits how often a plugin has something written.
+#[derive(Debug, Default)]
+pub(crate) struct WriteLimit {
+    /// When all of them are back.
+    full_at: Uptime,
+}
+
+impl WriteLimit {
+    /// Whether this request may go ahead. Reading and renewing write nothing.
+    pub(crate) fn allows(&mut self, now: Uptime, request: &StoreRequest) -> bool {
+        if !matches!(
+            request.op,
+            StoreOp::Acquire { .. } | StoreOp::Release { .. }
+        ) {
+            return true;
+        }
+        let full_at = self.full_at.max(now) + WRITE_EVERY;
+        let allowed = full_at.since(now) <= WRITE_EVERY * WRITES;
+        if allowed {
+            self.full_at = full_at;
+        }
+        allowed
+    }
 }
 
 /// What to ask of the lease store for a plugin (spec 007, A7). `None` if the request makes no
@@ -30,6 +68,7 @@ pub(crate) fn to_store(
     plugin: &str,
     node: &NodeId,
     site: &SiteId,
+    sites: &BTreeSet<SiteId>,
     request: &LeaseRequest,
 ) -> Option<StoreRequest> {
     if request.lease == 0 {
@@ -49,7 +88,8 @@ pub(crate) fn to_store(
             lease,
             epoch: renew.epoch,
         },
-        Operation::Release(release) if release.to_site.is_empty() => return None,
+        // It is written as it is, so it must be one that exists.
+        Operation::Release(release) if !sites.contains(release.to_site.as_str()) => return None,
         Operation::Release(release) => StoreOp::Release {
             lease,
             epoch: release.epoch,
@@ -111,7 +151,8 @@ mod tests {
             lease,
             operation,
         };
-        to_store(plugin, &"a1".into(), &"a".into(), &request)
+        let sites = ["a".into(), "b".into()].into();
+        to_store(plugin, &"a1".into(), &"a".into(), &sites, &request)
     }
 
     fn acquire(ttl_ms: u32) -> Option<Operation> {
@@ -127,8 +168,56 @@ mod tests {
         assert_eq!(asked("p", 1, acquire(10_001)), None);
         assert!(asked("p", 1, acquire(1_000)).is_some());
         assert!(asked("p", 1, acquire(10_000)).is_some());
-        let release = LeaseRelease::default();
-        assert_eq!(asked("p", 1, Some(Operation::Release(release))), None);
+        let release = |to: &str| {
+            let to_site = to.to_owned();
+            let release = LeaseRelease { epoch: 1, to_site };
+            asked("p", 1, Some(Operation::Release(release)))
+        };
+        assert_eq!((release(""), release("c")), (None, None));
+        assert!(
+            matches!(release("b").unwrap().op, StoreOp::Release { epoch: 1, to, .. } if to == "b".into())
+        );
+    }
+
+    /// AC13.
+    #[test]
+    fn a_plugin_cannot_fill_the_lease_store() {
+        let now = |second| Uptime::from_millis(second * 1_000);
+        let mut limit = WriteLimit::default();
+        let write = asked("p", 1, acquire(2_000)).unwrap();
+        let read = asked("p", 1, Some(Operation::Read(LeaseRead {}))).unwrap();
+        let mut allowed = |second, request| limit.allows(now(second), request);
+        let at_once = (0..100).filter(|_| allowed(100, &write)).count();
+        assert_eq!(at_once, 10);
+        assert!(allowed(100, &read));
+        let later = (100..200).flat_map(|second| [second; 5]);
+        assert_eq!(later.filter(|second| allowed(*second, &write)).count(), 99);
+    }
+
+    #[test]
+    fn an_answer_says_what_the_store_said() {
+        let request = LeaseRequest {
+            request: 3,
+            instance: 4,
+            ..LeaseRequest::default()
+        };
+        let remaining = Duration::from_millis(1_234);
+        let granted = StoreOutcome::Granted {
+            epoch: 9,
+            remaining,
+        };
+        let answer = to_answer("p", &request, granted);
+        assert_eq!((answer.request, answer.instance), (3, 4));
+        let expected = LeaseGranted {
+            epoch: 9,
+            remaining_ms: 1_234,
+        };
+        assert_eq!(answer.outcome, Some(Outcome::Granted(expected)));
+        let renewed = to_answer("p", &request, StoreOutcome::Renewed { remaining });
+        let expected = LeaseRenewed {
+            remaining_ms: 1_234,
+        };
+        assert_eq!(renewed.outcome, Some(Outcome::Renewed(expected)));
     }
 
     /// AC7.

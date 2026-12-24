@@ -18,6 +18,7 @@ caudalis-gateway.workspace = true
 caudalis-host.workspace = true
 caudalis-lease.workspace = true
 caudalis-proto.workspace = true
+ring.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true

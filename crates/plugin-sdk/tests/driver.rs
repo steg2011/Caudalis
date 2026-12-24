@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use caudalis_host::Incoming;
+use caudalis_host::{Incoming, subject};
 use caudalis_plugin_sdk::{Driver, Refused, Sign, TestSign, Wire, check_driver, serve_driver};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
@@ -23,6 +23,12 @@ enum Flaw {
     ReportsTheOldValue,
     ShowsNothing,
     Slow,
+    /// Slow, and talkative meanwhile.
+    SlowWithStatus,
+    /// It takes a low number for an old request, also after the agent has restarted.
+    DropsLowNumbers,
+    /// It never says that a sign works.
+    Ill,
     Silent,
     // On the wire.
     LosesTheNumber,
@@ -52,7 +58,7 @@ impl Driver for TestDriver {
         let signs = self.signs.iter().map(|(device, shows)| Sign {
             device: device.clone(),
             shows: shows.clone(),
-            healthy: true,
+            healthy: self.flaw != Flaw::Ill,
         });
         let skipped = usize::from(self.flaw == Flaw::ForgetsASign);
         signs.skip(skipped).collect()
@@ -76,6 +82,7 @@ fn deliver(to: &Sender, subject: String, payload: Vec<u8>) {
 async fn check(flaw: Flaw) -> Vec<String> {
     let (to_driver, driver_inbox) = mpsc::channel(100);
     let (to_check, check_inbox) = mpsc::channel(100);
+    let chat = to_check.clone();
     let from_driver = move |subject: String, mut bytes: Vec<u8>| {
         let answer = subject.ends_with(".shown");
         match flaw {
@@ -90,6 +97,7 @@ async fn check(flaw: Flaw) -> Vec<String> {
         }
         deliver(&to_check, subject, bytes);
     };
+    let highest = Mutex::new(0);
     let waiting = Arc::new(Mutex::new(Vec::new()));
     let dead = AtomicBool::new(false);
     let sent = waiting.clone();
@@ -100,6 +108,13 @@ async fn check(flaw: Flaw) -> Vec<String> {
                 show.value = Some(speed(30));
                 bytes = show.encode_to_vec();
             }
+            Ok(show) if flaw == Flaw::DropsLowNumbers => {
+                let mut highest = highest.lock().unwrap();
+                if show.request <= *highest {
+                    return;
+                }
+                *highest = show.request;
+            }
             _ => {}
         }
         if !dead.load(Ordering::Relaxed) {
@@ -108,7 +123,7 @@ async fn check(flaw: Flaw) -> Vec<String> {
     };
     let pass_on = async {
         loop {
-            let slow = flaw == Flaw::Slow;
+            let slow = matches!(flaw, Flaw::Slow | Flaw::SlowWithStatus);
             tokio::time::sleep(Duration::from_millis(if slow { 400 } else { 5 })).await;
             let mut messages = std::mem::take(&mut *waiting.lock().unwrap());
             if flaw == Flaw::OutOfOrder {
@@ -130,7 +145,15 @@ async fn check(flaw: Flaw) -> Vec<String> {
     });
     let served = serve_driver("d", Wire::new(from_driver, driver_inbox), driver);
     let checked = check_driver("d", Wire::new(to_check_from, check_inbox), &signs);
+    let chatter = async {
+        while flaw == Flaw::SlowWithStatus {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            deliver(&chat, subject::driver_status("d"), Vec::new());
+        }
+        std::future::pending::<()>().await;
+    };
     tokio::select! {
+        () = chatter => Vec::new(),
         () = served => vec!["the driver stopped".into()],
         () = pass_on => Vec::new(),
         broken = checked => broken,
@@ -149,6 +172,9 @@ async fn each_broken_rule_is_found() {
         (Flaw::ForgetsASign, "its status has every device"),
         (Flaw::ReportsTheOldValue, "s1 shows"),
         (Flaw::Slow, "it answers within 300 ms"),
+        (Flaw::SlowWithStatus, "it answers within 300 ms"),
+        (Flaw::DropsLowNumbers, "it answers within 300 ms"),
+        (Flaw::Ill, "s1 shows"),
         (Flaw::Silent, "it answers within 300 ms"),
         (Flaw::LosesTheNumber, "an answer has the numbers"),
         (Flaw::AnswersTwice, "it answers each request once"),

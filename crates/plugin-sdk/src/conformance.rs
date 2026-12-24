@@ -7,7 +7,7 @@ use caudalis_proto::field::OutputValue;
 use caudalis_proto::plugin::{DriverStatus, Show, Shown};
 use caudalis_proto::{DeviceId, Message};
 use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 use crate::Wire;
 
@@ -32,12 +32,19 @@ pub async fn check_driver(name: &str, wire: Wire, signs: &[TestSign]) -> Vec<Str
     let mut check = Check {
         name,
         wire,
-        // Random, as that of an agent is.
-        agent: random(),
+        agent: 0,
         request: 0,
         broken: Vec::new(),
     };
-    check.run(signs).await;
+    // The second time as an agent that has restarted.
+    for _ in 0..2 {
+        // Random, as that of an agent is.
+        (check.agent, check.request) = (random(), 0);
+        check.run(signs).await;
+        if !check.broken.is_empty() {
+            break;
+        }
+    }
     check.broken
 }
 
@@ -127,8 +134,10 @@ impl Check<'_> {
             }
         }
         let mut answered = Vec::new();
+        let each = ANSWER_WITHIN * u32::try_from(asked.len()).unwrap_or(u32::MAX);
+        let until = Instant::now() + each;
         while answered.len() < asked.len() {
-            match self.hear(ANSWER_WITHIN).await {
+            match self.hear(until).await {
                 Some(Heard::Shown(device, shown)) => answered.push((device, shown.request)),
                 Some(Heard::Status(_)) => {}
                 None => break,
@@ -157,8 +166,10 @@ impl Check<'_> {
     /// Shows a value and checks the answer. Returns whether it was accepted.
     async fn show(&mut self, sign: &TestSign, value: Option<&OutputValue>) -> bool {
         let request = self.ask(sign, value);
+        // Whatever else it says meanwhile.
+        let until = Instant::now() + ANSWER_WITHIN;
         loop {
-            match self.hear(ANSWER_WITHIN).await {
+            match self.hear(until).await {
                 Some(Heard::Shown(device, shown)) => {
                     if (shown.agent, shown.request) != (self.agent, request)
                         || device != sign.device
@@ -202,17 +213,18 @@ impl Check<'_> {
     }
 
     async fn status(&mut self) -> Option<DriverStatus> {
+        let until = Instant::now() + STATUS_WITHIN;
         loop {
-            match self.hear(STATUS_WITHIN).await? {
+            match self.hear(until).await? {
                 Heard::Status(status) => return Some(status),
                 Heard::Shown(..) => self.broken("it answers each request once"),
             }
         }
     }
 
-    async fn hear(&mut self, within: Duration) -> Option<Heard> {
+    async fn hear(&mut self, until: Instant) -> Option<Heard> {
         loop {
-            let received = timeout(within, self.wire.inbox.recv()).await;
+            let received = timeout_at(until, self.wire.inbox.recv()).await;
             let Incoming {
                 subject, payload, ..
             } = received.ok()??;
