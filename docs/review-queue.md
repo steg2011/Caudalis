@@ -118,7 +118,7 @@ value it takes one from the configuration.
   because ADR 0011 allows no override. That needs a decision before the first such release.
 - **Read first:** `crates/control/src/speed.rs`, `crates/core/src/shadow.rs`.
 
-## M7 Plugin SDK and a sample driver
+## M7 Plugin SDK and a sample driver: pull request 8, merged 2026-12-24 as 9512318
 
 - **Added:** the public contract `caudalis/plugin/v1`, `crates/plugin-sdk` for drivers and for
   integrations that may run only once, `caudalis-conformance` to check a driver in any
