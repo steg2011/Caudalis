@@ -15,6 +15,7 @@
 | Witness | `caudalis-etcd` | `etcd.env` |
 | Database | any Postgres 17 with TimescaleDB, one writable server and replicas | `database/` |
 | Administrator's | none, the program `caudalis` | `cli.conf` |
+| Probe, one at each site | `caudalis-probe` | `probe.conf` |
 | Field processor | `caudalis-cabinet-nats`, one unit for each driver, `caudalis-fp-agent` | `cabinet-nats.conf`, `fp-agent.conf`, `driver-sample.env` |
 
 Programs go to `/usr/bin`, units to `/etc/systemd/system`, Quadlet files to
@@ -115,6 +116,23 @@ ALTER TABLE assignment ALTER COLUMN serial RESTART WITH 58;
 
 as `postgres`. Then `add` the road that is to run once more, and `stage` and `finish` that.
 If a node knows it and the database does not, it is in the folder `versions` of the node.
+
+## Availability
+
+A probe at each site commands a sign once a second, as an operator would, and keeps count
+(ADR 0001). It should not run on a machine with a node.
+
+1. Give one message sign in `road.conf` the line `canary`, on a field processor of its own with the
+   sample driver. A node of a release before this line refuses such a file, so upgrade every node
+   first.
+2. Give the probe a token with the role `probe` in `operators.conf`, and fill in `probe.conf`.
+3. `sudo caudalis-probe report /etc/caudalis/probe.conf`, or `/availability` at port 8083, has every
+   day and every interruption, with its reason and its length to the second.
+
+A day with 100 % at both sites means that no second was missed. "through a" and "through b" tell
+whether both ways to the road work: one is enough for an operator, but then nothing may fail.
+Planned work counts too. If the canary itself fails, that counts as an interruption, and its reason
+is "the canary did not carry it out".
 
 ## History
 

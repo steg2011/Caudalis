@@ -203,3 +203,14 @@ value it takes one from the configuration.
   which is not an open source license), A9 (what counts as a wrong clock), A11 (history is not
   in the operator API).
 - **Read first:** `crates/db/src/history/`, then `crates/noded/src/recorder.rs`.
+
+## M13 Availability probe
+
+- **Added:** a canary, which is a sign on no road; `POST /v1/probe` and the role `probe` in the
+  operator API; the program `caudalis-probe`, one at each site, with a report of every day and every
+  interruption; its unit and its place in the lab, whose test now reads the reports.
+- **Confirm:** 013 A1 (a machine of its own), A2 and A3 (what the canary is, and that a probe sets
+  the algorithm slot, so that the event log does not grow), A4 (**900 ms**, and one way is enough),
+  A5 (**planned work and a broken canary count as interruptions**), A8 (the new role), A9 (two
+  reports, which nobody adds up).
+- **Read first:** `crates/probe/src/report.rs`, then `probe` in `crates/core/src/site.rs`.

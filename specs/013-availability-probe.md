@@ -1,7 +1,7 @@
 # Spec 013: Availability probe
 
 - Branch: `m13/probe`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0001, 0003, 0004
 
 ## Goal
@@ -60,17 +60,25 @@ published. The same measurement tells how long every outage, handover and upgrad
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-02, INV-08): The node in control sends a probe through both sites and says which of
+- [x] AC1 (INV-02, INV-08): The node in control sends a probe through both sites and says which of
   them brought an answer. No other node does.
-- [ ] AC2: A probe changes nothing: no event, no entry for each command that stays in memory, no
+  Test: `sim inv_02_08_a_probe_goes_through_both_sites_and_changes_nothing`, `api
+  a_probe_says_which_ways_work`, and the random workload of the simulator.
+- [x] AC2: A probe changes nothing: no event, no entry for each command that stays in memory, no
   display that history would record. Nobody can set the canary in another way.
-- [ ] AC3 (INV-26): In simulation, with the loss of a node, a site or a link, the probes of both
+  Test: `sim inv_02_08_a_probe_goes_through_both_sites_and_changes_nothing`, `api
+  a_probe_says_which_ways_work`.
+- [x] AC3 (INV-26): In simulation, with the loss of a node, a site or a link, the probes of both
   sites miss no more than 5 s, and miss nothing while nothing is wrong.
-- [ ] AC4: Days, percentages and interruptions are right, over midnight, a restart of the probe and
+  Test: `sim inv_26_probes_miss_no_more_than_five_seconds`.
+- [x] AC4: Days, percentages and interruptions are right, over midnight, a restart of the probe and
   a clock that is set.
-- [ ] AC5: The role `probe` may do nothing on the road.
-- [ ] AC6 (INV-26, INV-28): In the lab: a node is lost and control is handed over, and the reports of
+  Test: `probe report::tests`, `probe ask::tests`.
+- [x] AC5: The role `probe` may do nothing on the road.
+  Test: `api nobody_gets_in_without_a_token_or_beyond_a_role`.
+- [x] AC6 (INV-26, INV-28): In the lab: a node is lost and control is handed over, and the reports of
   both sites say how long that took.
+  Test: `integration inv_15_26_the_lab_plays_outages`.
 
 ## Plan
 
@@ -81,7 +89,7 @@ published. The same measurement tells how long every outage, handover and upgrad
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** step 1.
+- **Done:** all of the plan.
+- **Next:** milestone M14, spec 014.
 - **Failing:** nothing.
 - **Blocked:** nothing.

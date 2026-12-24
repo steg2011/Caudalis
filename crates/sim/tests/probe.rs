@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use caudalis_proto::DeviceId;
 use caudalis_proto::field::output_value::Value;
-use caudalis_sim::{LinkProfile, World, WorldConfig, check};
+use caudalis_sim::{LinkProfile, WITNESS, World, WorldConfig, check};
 
 fn seconds(s: u64) -> Duration {
     Duration::from_secs(s)
@@ -92,6 +92,29 @@ fn inv_26_probes_miss_no_more_than_five_seconds() {
         // A probe that comes in the moment of the handover may be lost (INV-28).
         assert!(worst(&mut world, 10) <= 1, "a planned handover");
 
+        // The site in control is cut off from the other one and from the witness.
+        let here = [
+            format!("{other}1").as_str().into(),
+            format!("{other}2").as_str().into(),
+        ];
+        let there = [
+            format!("{site}1").as_str().into(),
+            format!("{site}2").as_str().into(),
+        ];
+        for away in [&there[..], &[WITNESS.into()]] {
+            world.set_cut(&here, away, true);
+        }
+        let lost = worst(&mut world, 20);
+        assert!(
+            (1..=5).contains(&lost),
+            "{lost} s after the loss of the network"
+        );
+        for away in [&there[..], &[WITNESS.into()]] {
+            world.set_cut(&here, away, false);
+        }
+        world.run_for(seconds(20));
+
+        let other = &world.controller().unwrap().as_str()[..1].to_owned();
         for node in ["1", "2"] {
             world.crash_node(&format!("{other}{node}").as_str().into());
         }
