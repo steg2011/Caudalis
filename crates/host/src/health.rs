@@ -1,13 +1,13 @@
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixDatagram;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tracing::{info, warn};
 
-use crate::Clock;
+use crate::{Clock, Metrics};
 
 /// How long a loop may stand still before the program counts as hanging.
 pub const HANGS_AFTER: Duration = Duration::from_secs(5);
@@ -32,6 +32,7 @@ pub struct Health {
 struct State {
     turned_at: AtomicU64,
     ready: AtomicBool,
+    metrics: Mutex<Metrics>,
 }
 
 impl Health {
@@ -64,6 +65,25 @@ impl Health {
         self.state.ready.store(ready, Ordering::Relaxed);
     }
 
+    /// The numbers that the program tells at `/metrics` from now on.
+    pub fn publish(&self, metrics: Metrics) {
+        let published = self.state.metrics.lock();
+        *published.unwrap_or_else(PoisonError::into_inner) = metrics;
+    }
+
+    /// Those numbers, and what is true at this moment.
+    fn metrics(&self) -> String {
+        let mut now = Metrics::default();
+        let healthy = "Whether the loop of the program turns. If not, the other numbers are old.";
+        let mut numbers = now.gauge("caudalis_healthy", healthy);
+        numbers.yes(&[], self.healthy());
+        let mut numbers = now.gauge("caudalis_ready", "Whether it can do its work.");
+        numbers.yes(&[], self.ready());
+        let published = self.state.metrics.lock();
+        let published = published.unwrap_or_else(PoisonError::into_inner);
+        now.as_str().to_owned() + published.as_str()
+    }
+
     /// Whether the loop turns.
     pub fn healthy(&self) -> bool {
         let turned_at = self.state.turned_at.load(Ordering::Relaxed);
@@ -76,8 +96,9 @@ impl Health {
         self.healthy() && self.state.ready.load(Ordering::Relaxed)
     }
 
-    /// Answers `GET /healthz`, `GET /readyz` and the other pages for as long as the program runs, on a thread
-    /// of its own, so that it can answer when everything else hangs. Returns the address.
+    /// Answers `GET /healthz`, `/readyz`, `/metrics` and the other pages for as long as the program
+    /// runs, on a thread of its own, so that it can answer when everything else hangs. Returns the
+    /// address.
     pub fn serve(&self, listen: SocketAddr) -> io::Result<SocketAddr> {
         let listener = TcpListener::bind(listen)?;
         let address = listener.local_addr()?;
@@ -112,6 +133,7 @@ impl Health {
         let (status, body) = match asked_for(&asked) {
             Some("/healthz") => yes_or_no(self.healthy()),
             Some("/readyz") => yes_or_no(self.ready()),
+            Some("/metrics") => ("200 OK", self.metrics()),
             path => match self.pages.iter().find(|(page, _)| Some(*page) == path) {
                 Some((_, text)) => ("200 OK", text()),
                 None => {
@@ -119,14 +141,14 @@ impl Health {
                     let pages: String = pages.collect();
                     (
                         "404 Not Found",
-                        format!("there is /healthz /readyz{pages}\n"),
+                        format!("there is /healthz /readyz /metrics{pages}\n"),
                     )
                 }
             },
         };
         let length = body.len();
         let answer = format!(
-            "HTTP/1.1 {status}\r\ncontent-type: text/plain; charset=utf-8\r\n\
+            "HTTP/1.1 {status}\r\ncontent-type: text/plain; version=0.0.4; charset=utf-8\r\n\
              content-length: {length}\r\nconnection: close\r\n\r\n{body}"
         );
         stream.write_all(answer.as_bytes())
@@ -271,8 +293,22 @@ mod tests {
         for wrong in ["GET /less HTTP/1.1", "POST /more HTTP/1.1", "GET /more"] {
             let answer = ask(&format!("{wrong}\r\n\r\n"));
             assert!(answer.starts_with("HTTP/1.1 404 "), "{wrong}");
-            assert!(answer.ends_with("there is /healthz /readyz /more\n"));
+            assert!(answer.ends_with("there is /healthz /readyz /metrics /more\n"));
         }
+    }
+
+    /// Spec 016, AC1.
+    #[test]
+    fn a_page_that_is_old_says_so() {
+        let (clock, health) = health();
+        let mut metrics = Metrics::default();
+        metrics.gauge("caudalis_x", "X.").add(&[], 7);
+        health.publish(metrics);
+        health.turned(true);
+        let has = |line: &str| health.metrics().lines().any(|other| other == line);
+        assert!(has("caudalis_healthy 1") && has("caudalis_ready 1") && has("caudalis_x 7"));
+        clock.0.store(5_000, Ordering::Relaxed);
+        assert!(has("caudalis_healthy 0") && has("caudalis_ready 0") && has("caudalis_x 7"));
     }
 
     /// Somebody who says nothing, or too little at a time, does not keep others from an answer.

@@ -63,7 +63,7 @@ fn at_the_cabinet(file: &str, asked: Asked) -> Result<String, Box<dyn std::error
 fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
     let config = read_config(config)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
-    start_logging(clock.clone());
+    start_logging(clock.clone(), format!("field-{}", config.field.agent.id));
     // A mistake in the files is told now, and not only when there is a bus.
     for tls in [&config.field.tls, &config.drivers.tls] {
         match tls {

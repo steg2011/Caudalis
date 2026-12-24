@@ -51,7 +51,7 @@ fn run(config: &str) -> Result<(), Failure> {
         history: None,
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
-    start_logging(clock.clone());
+    start_logging(clock.clone(), format!("node-{}", config.node.id));
     match &config.node.tls {
         // A mistake in the files is told now, and not only when there is a bus.
         Some(tls) => _ = tls.client()?,

@@ -6,7 +6,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::version::TLS13;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 
-use crate::{BadSettings, Line};
+use crate::{BadSettings, Line, certificate};
 
 /// The files that say who a program is and whom it trusts (spec 010). They are read again for
 /// each connection, so that they can be replaced while the program runs.
@@ -145,6 +145,14 @@ fn certificates(file: &PathBuf) -> Result<Vec<CertificateDer<'static>>, TlsError
         return Err(TlsError::Empty(file.clone()));
     }
     Ok(all)
+}
+
+/// When the first certificate in a file expires that has to be valid, in milliseconds since 1970.
+/// That is its own, or one between it and the authority.
+pub fn expires_at(file: &PathBuf) -> Result<u64, TlsError> {
+    let all = certificates(file)?;
+    let first = all.iter().map(certificate::expires).min().flatten();
+    first.ok_or_else(|| TlsError::Tls(rustls::CertificateError::BadEncoding.into()))
 }
 
 fn key(file: &PathBuf) -> Result<PrivateKeyDer<'static>, TlsError> {
