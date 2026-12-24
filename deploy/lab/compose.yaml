@@ -237,8 +237,9 @@ services:
     networks: [sites]
     entrypoint: [/lab/database]
     stop_grace_period: 1s
+    # By TCP, as clients come. The server that only prepares the database answers on the socket.
     healthcheck:
-      test: [CMD, pg_isready, --username, caudalis_admin, --dbname, caudalis]
+      test: [CMD, pg_isready, --host, 127.0.0.1, --username, caudalis_admin, --dbname, caudalis]
       interval: 2s
       timeout: 3s
       retries: 30
