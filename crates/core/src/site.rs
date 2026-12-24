@@ -632,11 +632,11 @@ impl<S: LogStore> SiteCore<S> {
         kept: impl IntoIterator<Item = (&'a DeviceId, bool)>,
         assigned: &BTreeMap<SiteId, u64>,
     ) -> BTreeSet<DeviceId> {
-        let mut others = self.replica.roads();
-        let done = others.all(|(site, runs)| runs.is_some() && runs == assigned.get(site).copied());
-        if !done || !self.replica.ready() {
+        if !self.replica.ready() {
             return BTreeSet::new();
         }
+        let mut others = self.replica.roads();
+        let done = others.all(|(site, runs)| runs.is_some() && runs == assigned.get(site).copied());
         let active = self.active_plans(now);
         let logged = self.projection();
         let (plans, overrides) = (logged.plans(), logged.overrides());
@@ -651,7 +651,8 @@ impl<S: LogStore> SiteCore<S> {
             if wanted(sign) {
                 return false;
             }
-            // Its new field processor cannot be told anything as long as the old one counts.
+            // Its new field processor cannot be told anything as long as the old one counts. A node
+            // in repair must not make that last.
             if moved && self.live.silent_for(now, sign) >= FORGET_AFTER {
                 return true;
             }
@@ -659,7 +660,7 @@ impl<S: LogStore> SiteCore<S> {
             let holds = slots.is_none_or(|slots| {
                 slots.operator.is_some() || !slots.plans.is_empty() || slots.algorithm.is_some()
             });
-            self.live.heard_since(now, sign, Uptime::default()) && !holds
+            done && self.live.heard_since(now, sign, Uptime::default()) && !holds
         };
         kept.into_iter()
             .filter(|(sign, moved)| free(sign, *moved))

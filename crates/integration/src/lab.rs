@@ -569,6 +569,13 @@ impl Lab {
         ETCD.into_iter().chain(fields).map(str::to_owned).collect()
     }
 
+    /// Every sign.
+    pub fn sign_names(&self) -> Vec<String> {
+        let signs = self.world.fields.values().flat_map(|signs| signs.keys());
+        signs.map(|sign| sign.as_str().to_owned()).collect()
+    }
+
+    /// Every field processor.
     pub fn field_names(&self) -> Vec<String> {
         let fields = self.world.fields.keys();
         fields.map(|f| f.as_str().to_owned()).collect()

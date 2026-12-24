@@ -39,16 +39,21 @@ and of operator events and the audit log not even that.
   the columns made from them, so that what an operator confirmed can be proved (ADR 0007).
 - A5. The audit log has what operators or nodes did and the event log does not have: the start of
   a node, with its release and whether it is of a lab (ADR 0010); control taken and ended;
-  a handover asked for, by whom, and whether it was refused; every alarm; every version of the
-  road taken. A node keeps it in a file until the database has it. The file holds at most 16 MiB.
-  After that the newest entries are dropped, counted and logged.
+  a handover asked for, by whom, and whether the node refused it; every alarm; every version of the
+  road taken. A node that cannot renew its lease writes that its control ended when it stopped
+  commanding. One that is stopped or fails writes nothing more, but the next start does. A request
+  that the role does not allow is refused before the node, and is not in it. A node keeps the log
+  in a file until the database has it. The file holds at most 16 MiB, and the memory no more than
+  that if the file cannot be written. After that the newest entries are dropped, counted and
+  logged.
 - A6. Measurements and what signs showed wait in memory while the database is away, at most
   400,000 measurements and 100,000 changes of signs. That is over ten minutes of 5,000 stations.
   The oldest go first, and they are counted. The other site usually has them. A node whose
   configuration names no history records nothing.
 - A7. A field processor tells when what a sign shows changes, by its own clock, with the slot that
   decided it and the last command. It goes with the measurements and is lost with them if no site
-  can be reached. The state report stays the only source of live state (INV-21).
+  can be reached. When a site connects, it is told again what each sign shows now, and since when.
+  The state report stays the only source of live state (INV-21).
 - A8. Only measurements are ever deleted. **Provisional:** after 90 days, which
   `caudalis history keep DAYS` changes. No document gives a time. After 7 days they are
   compressed. Both use functions under the Timescale License, which is free of charge unless the
@@ -95,7 +100,8 @@ and of operator events and the audit log not even that.
   or does not answer.
   Test: `integration inv_18_26_the_history_tells_what_happened`, `db history::merge::tests`.
 - [x] AC7: A node's user can neither change nor delete anything. The rows of events, of the audit
-  log and of signs cannot be changed by anybody without taking the rule away first.
+  log and of signs cannot be changed by anybody without taking the rule away first. Only the owner
+  of the tables can drop them, or the parts that TimescaleDB makes of `sign_display`.
   Test: `integration a_history_is_only_added_to`.
 - [x] AC8: Text or times that Postgres cannot store do not stop what comes after them.
   Test: `integration a_history_is_only_added_to`, `noded only_what_was_written_goes`.

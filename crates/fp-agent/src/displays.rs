@@ -30,12 +30,22 @@ impl Displays {
             self.last.insert(shown.device_id.clone(), shown.clone());
             changes.push(shown);
         }
-        (!changes.is_empty()).then(|| Telemetry {
-            shown: changes,
-            boot,
-            ..Telemetry::default()
-        })
+        telemetry(boot, changes)
     }
+
+    /// What every sign shows, as it was told before, with the same index and time. For a site
+    /// that has just connected, and may have missed it.
+    pub fn again(&self, boot: u64) -> Option<Telemetry> {
+        telemetry(boot, self.last.values().cloned().collect())
+    }
+}
+
+fn telemetry(boot: u64, shown: Vec<Shown>) -> Option<Telemetry> {
+    (!shown.is_empty()).then(|| Telemetry {
+        shown,
+        boot,
+        ..Telemetry::default()
+    })
 }
 
 /// A command that repeats what the sign shows already is no change.
@@ -90,5 +100,11 @@ mod tests {
         assert_eq!(look(8, &[a.clone(), b.clone()]), []);
         let dark = Shown { faulty: true, ..b };
         assert_eq!(look(9, &[a, dark]), [("b".into(), 4, 9, 0)]);
+        // The time is still that of the change.
+        let again = displays.again(7).unwrap();
+        assert_eq!(again.boot, 7);
+        let told: Vec<_> = again.shown.iter().map(|s| (s.index, s.at_ms)).collect();
+        assert_eq!(told, [(3, 7), (4, 9)]);
+        assert_eq!(Displays::default().again(7), None);
     }
 }

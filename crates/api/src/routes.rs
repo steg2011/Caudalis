@@ -16,7 +16,7 @@ use caudalis_core::{
     ClearError, CommandError, CommandId, CommandStatus, ConfirmError, Dispatch, HandoverError,
     LogStore, NotInControl, ProposalId, ProposeError, SiteCore, incident_event,
 };
-use caudalis_host::random;
+use caudalis_host::{random, token};
 use caudalis_node::NodeEvent;
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::{DeviceId, IncidentId, Now, PlanId, SiteId, api, log};
@@ -622,24 +622,30 @@ async fn hand_over<S: Site>(
     State(shared): State<Shared<S>>,
     Asked(operator, asked): Asked<api::HandOver>,
 ) -> Answer<api::Done> {
-    let to = SiteId::new(asked.to_site);
+    // It goes to the audit log, whatever it is.
+    let to = token(&asked.to_site).map(SiteId::new);
+    let to = to.map_err(Failure::invalid)?;
     info!(operator = operator.name, %to, "handover asked for");
-    let (name, site) = (operator.name.clone(), to.clone());
-    let done = act(&shared, &operator, move |core, now| {
-        let done = core.hand_over(now.uptime, &to);
-        done.map(|()| ((), Vec::new()))
-            .map_err(|error| match error {
-                HandoverError::NotInControl(_) => Failure::not_in_control(core),
-                HandoverError::NotReady => Failure::conflict("no_successor", error),
-            })
-    })
-    .await;
-    shared.app.site.tell(NodeEvent::HandoverAsked {
-        operator: name,
-        to: site,
-        refused: done.as_ref().err().map(|f| f.error.message.clone()),
+    // If whoever asked hangs up, it is carried out all the same, and has to be recorded.
+    let done = tokio::spawn(async move {
+        let (name, site) = (operator.name.clone(), to.clone());
+        let done = act(&shared, &operator, move |core, now| {
+            let done = core.hand_over(now.uptime, &to);
+            done.map(|()| ((), Vec::new()))
+                .map_err(|error| match error {
+                    HandoverError::NotInControl(_) => Failure::not_in_control(core),
+                    HandoverError::NotReady => Failure::conflict("no_successor", error),
+                })
+        })
+        .await;
+        shared.app.site.tell(NodeEvent::HandoverAsked {
+            operator: name,
+            to: site,
+            refused: done.as_ref().err().map(|f| f.error.message.clone()),
+        });
+        done
     });
-    done?;
+    done.await.map_err(|_| Failure::timeout())??;
     Ok(Json(api::Done {}))
 }
 
