@@ -678,7 +678,7 @@ fn inv_28_30_an_upgrade_goes_from_one_site_to_the_other() {
     let admin = |arguments: &[&str]| lab.run("./play", &[&["admin"], arguments].concat());
     admin(&["history", "migrate"]).unwrap();
     lab.wait_until("everything is well", 60, || {
-        admin(&["status"]).is_ok_and(|status| status.ends_with("nothing is wrong\n"))
+        admin(&["status"]).is_ok_and(|status| status.ends_with("nothing is wrong"))
     });
     lab.wait_until("a sign is set", 20, || {
         site.set("speed1", Value::SpeedKmh(60))
@@ -721,7 +721,7 @@ fn inv_28_30_an_upgrade_goes_from_one_site_to_the_other() {
     let [first, second] = nodes(new);
     next(&format!("put the new release on {first} and {second}, one"));
     lab.play(&["upgrade", &first, "99.0"]);
-    next(&format!("Next: put release 99.0 on {second}\n"));
+    next(&format!("Next: put release 99.0 on {second}"));
     lab.play(&["upgrade", &second, "99.0"]);
     lab.wait_until("the node answers", 20, || {
         site.status(&second)
@@ -732,9 +732,7 @@ fn inv_28_30_an_upgrade_goes_from_one_site_to_the_other() {
     assert!(refused.contains("control stays at site"), "{refused}");
     assert!(refused.contains("of 2 steps"), "{refused}");
     assert_eq!(site.site_in_control(), old);
-    next(&format!(
-        "The gate is open.\nNext: caudalis handover {new}\n"
-    ));
+    next(&format!("The gate is open.\nNext: caudalis handover {new}"));
     hand_over(new);
 
     // The history knows since when.
@@ -743,14 +741,15 @@ fn inv_28_30_an_upgrade_goes_from_one_site_to_the_other() {
     assert!(back.contains("the way back"), "{back}");
     assert!(refusals.is_empty(), "{refusals:?}");
     hand_over(new);
-    for node in nodes(old) {
-        next(&node);
-        lab.play(&["upgrade", &node, "99.0"]);
-    }
+    // Nobody waits for seven days here, and the program does not stop anybody.
+    let [first, second] = nodes(old);
+    lab.play(&["upgrade", &first, "99.0"]);
+    next(&format!("put release 99.0 on {second} too"));
+    lab.play(&["upgrade", &second, "99.0"]);
     next("Every node that answers runs release 99.0");
     // Both run the same now, so nobody asks the gate.
     lab.wait_until("everything is well", 60, || {
-        admin(&["status"]).is_ok_and(|status| status.ends_with("nothing is wrong\n"))
+        admin(&["status"]).is_ok_and(|status| status.ends_with("nothing is wrong"))
     });
     let (swap, _) = hand_over(old);
     assert!(swap.contains("run the same"), "{swap}");
