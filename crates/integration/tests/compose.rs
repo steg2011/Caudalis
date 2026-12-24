@@ -1,4 +1,4 @@
-//! Spec 009, AC6, and spec 011: the lab in Docker, with the programs, configuration files and
+//! Spec 009, AC6, and specs 011 to 013: the lab in Docker, with the programs, configuration files and
 //! images as somebody installs them. `just lab-test` builds what it needs.
 #![allow(clippy::unwrap_used)]
 
@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use caudalis_api::{Client, ClientError};
-use caudalis_host::{Clock, SystemClock, random};
+use caudalis_host::{Clock, SystemClock, random, utc};
 use caudalis_integration::NODES;
 use caudalis_proto::api::{CommandSent, Done, HandOver, NodeStatus, RoadStatus, SetOverride, View};
 use caudalis_proto::field::output_value::Value;
@@ -149,7 +149,8 @@ fn inv_15_26_the_lab_plays_outages() {
         lab.sign("fp1", "speed1").0 == "speed 60"
     });
 
-    // INV-26, as an operator sees it.
+    // INV-26, as an operator sees it. The probes start after the nodes, and see it from here on.
+    let from = utc(lab.clock.now().wall.as_millis());
     let first = lab.in_control(&clients).unwrap();
     lab.play(&["kill", first]);
     clients.retain(|(node, _)| *node != first);
@@ -200,6 +201,42 @@ fn inv_15_26_the_lab_plays_outages() {
     lab.wait_until("the sign shows it", 10, || {
         lab.sign("fp1", "speed1").0 == "speed 70"
     });
+
+    // Spec 013, AC6, INV-26 and INV-28.
+    let site = Versions { lab: &lab, clients };
+    std::thread::sleep(Duration::from_secs(3));
+    let handover = utc(lab.clock.now().wall.as_millis());
+    let to = if site.site_in_control() == "a" {
+        "b"
+    } else {
+        "a"
+    };
+    site.hand_over(to);
+    // The next time that they save their reports.
+    std::thread::sleep(Duration::from_secs(12));
+    for probe in ["probe-a", "probe-b"] {
+        let report = ["exec", "--no-TTY", probe, "caudalis-probe", "report"];
+        let report = lab.compose(&[&report[..], &["/lab/probe.conf"]].concat());
+        println!("{probe}: {report}");
+        assert!(report.contains("through a       through b"), "{report}");
+        let (_, interruptions) = report.split_once("latest first\n").unwrap();
+        let since = |from: &str| -> Vec<f64> {
+            let mut lines: Vec<_> = interruptions.lines().collect();
+            lines.retain(|line| line[..24] >= *from);
+            assert!(lines.iter().all(|line| line.contains(" s  (")), "{report}");
+            let lasted = |line: &&str| line[26..].split(' ').next().unwrap().parse().unwrap();
+            lines.iter().map(lasted).collect()
+        };
+        // The node that was turned off, and the one that was cut off.
+        let losses = since(&from);
+        assert!(
+            losses.iter().filter(|s| **s >= 1.0).count() >= 2,
+            "{report}"
+        );
+        assert!(losses.iter().all(|s| *s < 10.0), "{report}");
+        assert!(since(&handover).iter().all(|s| *s <= 2.0), "{report}");
+    }
+
     // Spec 010: every program may do all that it does.
     for bus in [
         "nats-a1", "nats-a2", "nats-b1", "nats-b2", "nats-fp1", "nats-fp2",

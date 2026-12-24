@@ -1,0 +1,38 @@
+[Unit]
+Description=Caudalis availability probe
+Documentation=https://github.com/steg2011/Caudalis/blob/main/docs/architecture.md
+Wants=network-online.target
+After=network-online.target
+# Never give up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/caudalis-probe /etc/caudalis/probe.conf
+Restart=always
+RestartSec=1
+# The program says nothing once its loop has stood still for 5 s, so this makes 10 s.
+WatchdogSec=5
+User=caudalis
+Group=caudalis
+StateDirectory=caudalis-probe
+StateDirectoryMode=0700
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

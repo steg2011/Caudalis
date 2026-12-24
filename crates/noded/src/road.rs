@@ -51,6 +51,13 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
                     .insert(station.clone(), line.parse(position)?);
                 placed.push((station, line));
             }
+            "canary" => {
+                once.check(&line)?;
+                let [id] = line.exactly()?;
+                let canary = DeviceId::new(identifier(&line, id)?);
+                road.canary = Some(canary.clone());
+                placed.push((canary, line));
+            }
             "field-processor" => {
                 let ([field], devices) = line.first()?;
                 let field = identifier(&line, field)?;
@@ -164,6 +171,8 @@ mod tests {
         assert_eq!(corridor.gantries[0].lanes[&2], "lane1b".into());
         assert_eq!(corridor.stations["det1"], 750);
         assert_eq!(routes["speed1"], "fp1".into());
+        assert_eq!(road.canary, Some("canary1".into()));
+        assert!(routes.contains_key("canary1"));
     }
 
     #[test]
@@ -195,6 +204,12 @@ mod tests {
                 "wired already",
             ),
             ("tunnel t", "no such setting"),
+            ("canary c", "c is not wired"),
+            ("canary c\ncanary d\nfield-processor f c d", "only once"),
+            (
+                "gantry n 100 message c\ncanary c\nfield-processor f c",
+                "somewhere else",
+            ),
         ] {
             let error = read_road(&format!("{good}{added}")).unwrap_err();
             assert!(error.to_string().contains(problem), "{added}: {error}");

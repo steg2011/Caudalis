@@ -61,10 +61,10 @@ lab-test: _lab-image
 _lab-image:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --release --locked -p caudalis-cli -p caudalis-noded -p caudalis-fp-agent -p caudalis-sample-sign
+    cargo build --release --locked -p caudalis-cli -p caudalis-noded -p caudalis-fp-agent -p caudalis-sample-sign -p caudalis-probe
     context=$(mktemp -d)
     trap 'rm -rf "$context"' EXIT
-    cp "${CARGO_TARGET_DIR:-target}"/release/caudalis{,-node,-fp-agent,-sample-sign} "$context"
+    cp "${CARGO_TARGET_DIR:-target}"/release/caudalis{,-node,-fp-agent,-sample-sign,-probe} "$context"
     docker build --quiet --tag caudalis-lab --file deploy/lab/Dockerfile "$context"
     deploy/lab/prepare
 

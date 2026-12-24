@@ -11,6 +11,7 @@ usage: play kill MACHINE...    turns machines off: a1 a2 b1 b2 w fp1 fp2
        play cut NODE...        takes away the network between the sites
        play mend NODE...       gives it back
        play signs              what every sign shows
+       play availability       what the probes at both sites have measured
        play admin ARGS...      the administrator's program, for example: play admin config list
        play users              tells every bus of the nodes who may use it now
 USAGE
@@ -40,6 +41,12 @@ case $what in
   signs)
     for cabinet in $(docker compose ps --services | sed -n 's/^driver-//p'); do
       docker compose exec -T "driver-$cabinet" sh -c 'cd /signs && for s in *; do printf "%s: %s\n" "$s" "$(cat "$s")"; done'
+    done
+    exit
+    ;;
+  availability)
+    for site in a b; do
+      docker compose exec -T "probe-$site" caudalis-probe report /lab/probe.conf
     done
     exit
     ;;
