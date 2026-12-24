@@ -79,7 +79,7 @@ value it takes one from the configuration.
   `crates/sim/tests/replication.rs`.
 - **Known limit:** a node keeps the state of every command of its tenure in memory.
 
-## M5 Integration tier
+## M5 Integration tier: pull request 6, merged 2026-12-24 as 4dccff7
 
 - **Added:** real hosts for the node and the field processor, the etcd adapter in
   `crates/etcd`, the event log as a file, NATS sessions, and `just integration`: thirteen tests
