@@ -116,6 +116,26 @@ ALTER TABLE assignment ALTER COLUMN serial RESTART WITH 58;
 as `postgres`. Then `add` the road that is to run once more, and `stage` and `finish` that.
 If a node knows it and the database does not, it is in the folder `versions` of the node.
 
+## History
+
+Each site has a database with what happened: operator events, an audit log, what every sign showed
+and what the detectors counted. It is outside the control path. Without the lines `history` and
+`audit-log` in `node.conf` a node records nothing.
+
+1. Install TimescaleDB, set `shared_preload_libraries = 'timescaledb'` and
+   `timescaledb.telemetry_level = off`, and run `config/database/history.sql` once at each site as
+   the user `postgres`.
+2. `caudalis history migrate` prepares both databases. Run it again before each new release.
+3. `caudalis history events yesterday now` tells who did what. `caudalis history sign speed1
+   "2026-05-01 07:00" "2026-05-01 09:00"` tells what a sign showed, and `station` what was measured.
+   They ask both sites, take each entry once and say if a site is missing.
+
+`GET /v1/status` has under `history` how it goes: what waits, what was lost, and the last problem.
+After an outage of the database everything but old measurements and changes of signs is written
+later. Measurements are deleted after 90 days, which is provisional: `caudalis history keep 30`
+changes that at both sites. Nothing else is ever deleted, and there is no backup unless you make
+one.
+
 ## Lab
 
 - `just lab` builds the programs and starts everything. The operator APIs are then at

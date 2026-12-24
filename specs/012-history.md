@@ -43,8 +43,9 @@ and of operator events and the audit log not even that.
   road taken. A node keeps it in a file until the database has it. The file holds at most 16 MiB.
   After that the newest entries are dropped, counted and logged.
 - A6. Measurements and what signs showed wait in memory while the database is away, at most
-  500,000 of them. That is about a quarter of an hour of 5,000 stations. The oldest go first, and
-  they are counted. The other site usually has them.
+  400,000 measurements and 100,000 changes of signs. That is over ten minutes of 5,000 stations.
+  The oldest go first, and they are counted. The other site usually has them. A node whose
+  configuration names no history records nothing.
 - A7. A field processor tells when what a sign shows changes, by its own clock, with the slot that
   decided it and the last command. It goes with the measurements and is lost with them if no site
   can be reached. The state report stays the only source of live state (INV-21).
@@ -71,22 +72,35 @@ and of operator events and the audit log not even that.
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-18): Every operator event is in the history of both sites once, byte for byte, with
+- [x] AC1 (INV-18): Every operator event is in the history of both sites once, byte for byte, with
   who caused it, whichever nodes wrote it, and also if the database was away when it happened.
-- [ ] AC2: A handover, a takeover, an alarm, a start and a new version of the road each leave an
+  Test: `integration inv_18_26_the_history_tells_what_happened`, `integration
+  a_history_is_only_added_to`.
+- [x] AC2: A handover, a takeover, an alarm, a start and a new version of the road each leave an
   audit entry. One that was made while the database was away survives the end of the program.
-- [ ] AC3 (INV-21): What a sign showed can be read afterwards with the time, the slot and the
+  Test: `integration inv_18_26_the_history_tells_what_happened`, `noded recorder::tests`,
+  `noded audit::tests`.
+- [x] AC3 (INV-21): What a sign showed can be read afterwards with the time, the slot and the
   command, and equals what the sign itself recorded.
-- [ ] AC4: Measurements are stored once each. Those older than the chosen time go, and nothing
+  Test: `integration inv_18_26_the_history_tells_what_happened`, `fp-agent
+  what_a_sign_shows_comes_with_the_slot_that_decided_it`.
+- [x] AC4: Measurements are stored once each. Those older than the chosen time go, and nothing
   else does.
-- [ ] AC5 (INV-26): With the database stopped, hanging or refusing everything, control goes on as
+  Test: `integration only_old_measurements_go`, `integration a_history_is_only_added_to`.
+- [x] AC5 (INV-26): With the database stopped, hanging or refusing everything, control goes on as
   before, and memory and files stay within their limits.
-- [ ] AC6: Reading merges both sites by ID, in the order of time, also if one of them lacks a part
+  Test: `integration inv_18_26_the_history_tells_what_happened`, `noded
+  telemetry_waits_within_limits`, `noded the_file_does_not_grow_for_ever`.
+- [x] AC6: Reading merges both sites by ID, in the order of time, also if one of them lacks a part
   or does not answer.
-- [ ] AC7: A node's user can neither change nor delete anything. The rows of events, of the audit
+  Test: `integration inv_18_26_the_history_tells_what_happened`, `db history::merge::tests`.
+- [x] AC7: A node's user can neither change nor delete anything. The rows of events, of the audit
   log and of signs cannot be changed by anybody without taking the rule away first.
-- [ ] AC8: Text or times that Postgres cannot store do not stop what comes after them.
-- [ ] AC9 (INV-29): A field processor may speak only for its own signs here too.
+  Test: `integration a_history_is_only_added_to`.
+- [x] AC8: Text or times that Postgres cannot store do not stop what comes after them.
+  Test: `integration a_history_is_only_added_to`, `noded only_what_was_written_goes`.
+- [x] AC9 (INV-29): A field processor may speak only for its own signs here too.
+  Test: `gateway a_field_processor_speaks_only_for_its_own_devices`.
 
 ## Plan
 
@@ -97,7 +111,7 @@ and of operator events and the audit log not even that.
 
 ## Handoff
 
-- **Done:** this spec.
-- **Next:** step 1.
+- **Done:** all of the plan.
+- **Next:** milestone M13, spec 013.
 - **Failing:** nothing.
 - **Blocked:** nothing.
