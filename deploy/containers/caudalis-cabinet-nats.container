@@ -1,8 +1,9 @@
 # The bus between the field processor agent and its drivers (spec 007).
 [Unit]
 Description=Caudalis bus of the cabinet
-Wants=network-online.target
-After=network-online.target
+# Only the agent and the drivers in this cabinet need it, so it does not wait for the way to the
+# sites.
+After=network.target
 StartLimitIntervalSec=0
 
 [Container]

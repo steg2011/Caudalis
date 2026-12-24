@@ -152,10 +152,10 @@ value it takes one from the configuration.
 
 - **Added:** the programs `caudalis-node` and `caudalis-fp-agent` with their configuration files,
   `/healthz` and `/readyz`, the systemd watchdog, units and Quadlet files in `deploy/`, a lab of
-  two sites, a witness and two cabinets (`just lab`), and a mark in the lease store that keeps a
-  lab node from the lease of a production network.
+  two sites, a witness and two cabinets (`just lab`), and a mark in the lease store that keeps
+  nodes of a lab, or of another network, from its leases.
 - **Confirm:** 009 A2 (a text format of our own for configuration), A5 (a program that hangs for
-  10 s is restarted), A7 and A8 (the mark), A9 (images need a signature. The key and the registry
+  10 s is restarted), A7 and A8 (the mark), A12 (limits for times), A9 (images need a signature. The key and the registry
   are placeholders, because who may sign is open).
 - **Read first:** `deploy/README.md`, then `crates/etcd/src/lib.rs` for the mark.
 

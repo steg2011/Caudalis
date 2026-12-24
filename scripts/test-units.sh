@@ -34,6 +34,13 @@ for file in $(grep -rhoE '/etc/caudalis/[a-z.-]+\b(/[a-z-]+)?' deploy/systemd/*.
   [ -e "$root$file" ] || fail "$file has no example in deploy/config"
 done
 
+# Podman refuses every image if it is not told where the signatures of its registry are.
+registry=$(sed -n 's/^  \(registry[^:]*\):$/\1/p' deploy/containers/registries.yaml)
+grep -q "\"$registry\"" deploy/containers/policy.json || fail "policy.json is about another registry"
+for image in $(sed -n 's/^Image=//p' deploy/containers/*.container); do
+  [[ $image == "$registry"/* ]] || fail "$image comes from another registry"
+done
+
 generator=/usr/lib/systemd/system-generators/podman-system-generator
 if [ -x "$generator" ]; then
   made=$(QUADLET_UNIT_DIRS=$PWD/deploy/containers "$generator" --dryrun 2>"$root/errors") ||
@@ -53,6 +60,13 @@ if [ -x "$generator" ]; then
 else
   echo "units: Quadlet files not checked, there is no Podman"
 fi
+
+# systemd says nothing of a unit that another one only wants, or comes after.
+for unit in $(sed -nE 's/^(Wants|After|Requires|BindsTo)=//p' deploy/systemd/*.service deploy/containers/*.container); do
+  [[ $unit == caudalis-* ]] || continue
+  [ -e "deploy/systemd/$unit" ] || [ -e "deploy/containers/${unit%.service}.container" ] ||
+    fail "there is no $unit"
+done
 
 # Targets and mounts of the system itself are not ours to check.
 for unit in "$units"/*.service; do

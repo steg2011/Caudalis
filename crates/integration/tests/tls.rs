@@ -305,7 +305,11 @@ fn inv_01_etcd_answers_only_whom_it_trusts() {
     let members = lab.etcd_seen_from("a1");
     lab.runtime.block_on(async {
         let store = async |members: &[String], tls| {
-            let store = EtcdStore::new(members, Installation::Production, tls);
+            let installation = Installation {
+                lab: false,
+                network: "network".into(),
+            };
+            let store = EtcdStore::new(members, installation, tls);
             store.await.unwrap()
         };
         let known = store(&members, lab.etcd_tls("a1")).await;

@@ -358,23 +358,24 @@ impl Lab {
         Some(self.etcd_pki.of(&format!("node-{node}")))
     }
 
-    /// Makes the member on this machine the leader of etcd. Waits until there is a quorum.
-    pub fn lead_etcd_from(&self, machine: &str) {
+    /// Talks to one member directly.
+    pub async fn etcd_client(&self, member: &str) -> Client {
         let pem = self.etcd_pki.of("node-a1").read().unwrap();
         let tls = TlsOptions::new()
             // Asked at its own address, which is not in the certificate.
             .domain_name("localhost")
             .ca_certificate(Certificate::from_pem(&pem.authorities))
             .identity(Identity::from_pem(&pem.certificate, &pem.key));
+        let address = self.docker.address(&format!("etcd-{member}"));
         let options = ConnectOptions::new().with_tls(tls);
+        let url = format!("https://{address}:2379");
+        Client::connect([url], Some(options)).await.unwrap()
+    }
+
+    /// Makes the member on this machine the leader of etcd. Waits until there is a quorum.
+    pub fn lead_etcd_from(&self, machine: &str) {
         self.runtime.block_on(async {
-            let connect = |member: &str| {
-                let address = self.docker.address(&format!("etcd-{member}"));
-                let url = format!("https://{address}:2379");
-                let options = Some(options.clone());
-                async move { Client::connect([url], options).await.unwrap() }
-            };
-            let mut wanted = connect(machine).await;
+            let mut wanted = self.etcd_client(machine).await;
             for _ in 0..100 {
                 if let Ok(status) = wanted.status().await
                     && status.leader() != 0
@@ -385,7 +386,7 @@ impl Lab {
                     }
                     // Only the leader can hand over.
                     for member in ETCD {
-                        let mut member = connect(member).await;
+                        let mut member = self.etcd_client(member).await;
                         if member.move_leader(id).await.is_ok() {
                             break;
                         }

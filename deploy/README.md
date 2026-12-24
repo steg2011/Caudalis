@@ -17,8 +17,9 @@
 
 Programs go to `/usr/bin`, units to `/etc/systemd/system`, Quadlet files to
 `/etc/containers/systemd`, `caudalis.sysusers` to `/etc/sysusers.d/caudalis.conf`,
-`caudalis.tmpfiles` to `/etc/tmpfiles.d/caudalis.conf`, and `policy.json` to
-`/etc/containers/policy.json`.
+`caudalis.tmpfiles` to `/etc/tmpfiles.d/caudalis.conf`, `policy.json` to
+`/etc/containers/policy.json`, and `registries.yaml` to
+`/etc/containers/registries.d/caudalis.yaml`.
 
 `scripts/test-units.sh` checks all of them, and is a part of `just check`.
 

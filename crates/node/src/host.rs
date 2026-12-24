@@ -264,10 +264,9 @@ pub async fn start(
         token(plugin)?;
     }
     let now = clock.now();
-    let installation = if config.site.lab {
-        Installation::Lab
-    } else {
-        Installation::Production
+    let installation = Installation {
+        lab: config.site.lab,
+        network: config.scope.0.clone(),
     };
     let store = EtcdStore::new(&config.etcd, installation, config.etcd_tls).await?;
     let lease = LeaseConfig::new(
@@ -505,8 +504,8 @@ impl Node {
 
     /// Sends and tells what followed from the last call to the core.
     fn pass_on(&mut self) {
-        if self.store.is_foreign() && !self.said_foreign {
-            self.said_foreign = true;
+        let foreign = self.store.is_foreign();
+        if foreign != std::mem::replace(&mut self.said_foreign, foreign) && foreign {
             self.tell(NodeEvent::Alarm(Alarm::WrongInstallation));
         }
         for alarm in self.core.take_alarms() {
