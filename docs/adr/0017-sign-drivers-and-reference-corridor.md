@@ -35,11 +35,12 @@ Rules for both:
 ### Reference corridor
 
 The South Eastern Freeway in South Australia becomes the reference corridor for the
-simulator, the lab and the golden plan files. It is built only from data published on
-data.sa.gov.au under Creative Commons Attribution:
+simulator, the lab and the golden plan files. It is built only from data that the South
+Australian Government publishes, on data.sa.gov.au and location.sa.gov.au:
 
 | Dataset | Used for |
 |---|---|
+| Location SA dataset 2594, variable speed signs and lane use management signs | Real names and locations of the variable speed and lane-use signs |
 | State Maintained Roads | Centreline and road running distance |
 | Bluetooth Detection Sites | Real detector names and locations |
 | Steep Descent Warning Signs | Real static signs on the descent |
@@ -48,9 +49,15 @@ data.sa.gov.au under Creative Commons Attribution:
 
 - Only the part of each dataset that covers the freeway is committed, under `data/sef/`,
   with a notice that gives the source, the licence and the date it was retrieved.
-- Data SA publishes no dataset of electronic signs. Variable speed, lane-use and message
-  signs on the reference corridor are therefore **synthetic**: placed by a documented
-  spacing rule and named so that nobody can mistake them for real assets.
+- Before any data from a dataset is committed, its licence is read from its metadata page
+  and recorded in the notice. If the licence does not allow redistribution, the data is
+  not committed and is fetched when the corridor is built.
+- Dataset 2594 was named by the owner. It could not be read while this ADR was written,
+  because location.sa.gov.au refuses requests from outside Australia. Its fields and its
+  licence are therefore unconfirmed, and its download has to run from a network in Australia.
+- A sign type with no published dataset is **synthetic**: placed by a documented spacing
+  rule and named so that nobody can mistake it for a real asset. As far as is known this
+  applies to message signs. Variable speed and lane-use signs come from dataset 2594.
 - No source that is not public is used for the corridor, at any time. This repository is
   public.
 
@@ -73,6 +80,7 @@ These are working assumptions, not owner decisions:
 
 ## Alternatives rejected
 
-- **Invent device positions for the whole corridor.** The real centreline, chainage and
-  detector sites are published, so only the electronic signs need to be synthetic.
+- **Invent device positions for the whole corridor.** The real centreline, chainage,
+  detector sites and variable speed and lane-use signs are published, so only sign types
+  without a published dataset need to be synthetic.
 - **Use an internal asset list for sign positions.** Not public, so not for this repository.
