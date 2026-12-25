@@ -147,7 +147,8 @@ impl Projection {
         Some(&entity.event.corridor)
     }
 
-    pub(crate) fn is_deleted(&self, entity: &str) -> bool {
+    /// Whether it existed once.
+    pub fn is_deleted(&self, entity: &str) -> bool {
         self.entities.get(entity).is_some_and(Entity::deleted)
     }
 

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, PoisonError};
 
 use caudalis_control::{RoadModel, SpeedRules, behaviour, speed_step};
 use caudalis_proto::control::{SpeedLimit, SpeedState, SpeedStep};
@@ -107,10 +108,25 @@ pub(crate) struct Shadow {
     untimely: u64,
 }
 
+/// The number for these rules. It takes a millisecond, and a simulation starts nodes by the hundred
+/// thousand, all with the same few rules.
+fn behaviour_of(rules: &SpeedRules) -> u64 {
+    static KNOWN: Mutex<Vec<(SpeedRules, u64)>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, number)) = known.iter().find(|(of, _)| of == rules) {
+        return *number;
+    }
+    let number = behaviour(rules);
+    if known.len() < 10 {
+        known.push((rules.clone(), number));
+    }
+    number
+}
+
 impl Shadow {
     pub fn new(rules: SpeedRules, release: String) -> Self {
         Self {
-            behaviour: behaviour(&rules),
+            behaviour: behaviour_of(&rules),
             rules,
             release,
             open: BTreeMap::new(),

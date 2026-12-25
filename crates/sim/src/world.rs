@@ -1100,8 +1100,8 @@ impl World {
         };
         let disk = self.logs.get(name);
         // Reading a deadly event kills however it came into the picture, counted or not.
-        let picture = node.core.projection().entities();
-        let read = picture.1.contains(DEADLY_ENTITY) && !disk.is_some_and(SimLogDisk::immune);
+        let projection = node.core.projection();
+        let read = projection.is_deleted(DEADLY_ENTITY) && !disk.is_some_and(SimLogDisk::immune);
         let killer = self.injected.iter().find(|r| read && deadly(r));
         let killer = killer.map(LogRecord::event_id);
         let killer = disk.and_then(SimLogDisk::take_killer).or(killer);
