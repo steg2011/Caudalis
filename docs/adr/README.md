@@ -3,8 +3,9 @@
 One file per decision. Each records the context, the decision, its consequences and the
 alternatives that were rejected.
 
-All 12 were reviewed and accepted on 24 December 2026. Changing one needs a new ADR that
-supersedes it.
+0001 to 0012 were reviewed and accepted on 24 December 2026, and 0013 to 0016 on
+25 December 2026. Changing one needs a new ADR that supersedes it. Where a later ADR
+supersedes part of an earlier one, the later one wins.
 
 | ADR | Decision | Status |
 |---|---|---|
@@ -20,3 +21,7 @@ supersedes it.
 | 0010 | Out-of-process plugins with bus-scoped credentials and a lease SDK | Accepted |
 | 0011 | Standby-first upgrades with shadow comparison and lease handover | Accepted |
 | 0012 | Rust, with control algorithms as pure functions | Accepted |
+| 0013 | A sign whose display is unknown shows blank. Supersedes part of 0005 | Accepted |
+| 0014 | Break-glass: an administrator can force one site active | Accepted |
+| 0015 | The shadow gate can be overridden with an audited reason. Supersedes part of 0011 | Accepted |
+| 0016 | Confirmed defaults and product choices of 25 December 2026 | Accepted |

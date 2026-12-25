@@ -193,10 +193,18 @@ See ADR 0011.
 
 ## Open questions
 
-- Break-glass procedure to force one site active when it has lost both the other site and
-  the witness. Deferred on 24 December 2026.
-- Default length of the claim hold time when both sites are unreachable.
-- Default plan acknowledgement timeout.
-- Who may sign plugins for production: the vendor only, or the vendor and the customer.
-- Operator identity and session design, including local break-glass accounts.
-- Operator UI stack.
+The questions that stood here on 24 December 2026 were decided on 25 December 2026. Where
+this file and those ADRs disagree, the ADRs win.
+
+- A sign whose display is unknown shows blank, not its default: ADR 0013.
+- Break-glass, forcing one site active: ADR 0014.
+- Overriding the shadow gate with an audited reason: ADR 0015.
+- Claim hold, algorithm hold and plan timeout defaults, plugin signing, operator identity,
+  the operator UI stack, the configuration database and detector measurements: ADR 0016.
+
+Still open:
+
+- The defaults listed as still provisional in ADR 0016.
+- Traffic values: alert limits, queue-protection thresholds, and the priorities, speeds and
+  texts of plans. These need a traffic engineer and the road authority's tables.
+- What a blank variable speed sign means to a driver at the first customer (ADR 0013).
