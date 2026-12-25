@@ -222,6 +222,7 @@ Once every active plan is fully acknowledged, speeds on consecutive lit signs in
 
 In one crate:
 
+- `control` inv_13_33_a_blank_sign_does_not_end_a_taper
 - `control` inv_13_33_no_drop_when_signs_come_back
 - `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
 - `control` inv_13_a_road_that_is_not_too_steep_has_no_steep_step
@@ -229,6 +230,7 @@ In one crate:
 - `control` inv_13_no_drop_beyond_the_maximum_step
 - `control` inv_13_no_drop_on_a_road_with_zones_and_ramps
 - `core` inv_13_14_an_alarm_when_a_sign_stops_following_its_plan
+- `core` inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends
 - `core` inv_13_a_proposal_goes_out_of_date_when_a_skipped_sign_returns
 - `noded` inv_13_no_plan_shows_more_than_the_published_limit
 
@@ -651,8 +653,10 @@ A sign shows blank, and never its default, when the platform does not know what 
 
 In one crate:
 
+- `control` inv_13_33_a_blank_sign_does_not_end_a_taper
 - `control` inv_13_33_no_drop_when_signs_come_back
 - `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
+- `core` inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends
 - `core` inv_29_33_a_refusal_of_blank_is_not_asked_for_again_all_the_time
 - `core` inv_33_a_sign_that_a_plan_skipped_is_blank_until_the_plan_ends
 - `core` inv_33_a_sign_that_lost_its_part_of_a_plan_is_blank

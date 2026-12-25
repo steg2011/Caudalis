@@ -173,6 +173,26 @@ fn a_plan_goes_on_up_a_ramp() {
     );
 }
 
+/// Spec 019, A13: a sign that is blank for a plan in force does not show its normal limit.
+#[test]
+fn inv_13_33_a_blank_sign_does_not_end_a_taper() {
+    let mut a = corridor("a", 90, &[1_000, 2_000, 3_000]);
+    a.limits = [(1_500, 60)].into();
+    let road = road([("a", a)]);
+    let blank = |blank: &[&str]| {
+        let state = PlanState {
+            road: road.clone(),
+            blank: blank.iter().map(DeviceId::new).collect(),
+            ..PlanState::default()
+        };
+        let accident = incident(IncidentKind::Accident, "a", 3_100);
+        step(state, PlanEvent::Incident(accident)).1.remove(0)
+    };
+    assert_eq!(speeds(&blank(&[])), [("a3000", 40)].into());
+    let lit = [("a1000", 80), ("a2000", 60), ("a3000", 40)];
+    assert_eq!(speeds(&blank(&["a2000"])), lit.into());
+}
+
 /// A road file cannot say this, but a test or a later reader might.
 #[test]
 fn ramps_in_a_circle_end() {
@@ -333,6 +353,9 @@ proptest! {
         for (incident, broken) in steps {
             let broken = broken.iter().filter(|_| !signs.is_empty());
             state.unavailable = broken.map(|n| signs[n.index(signs.len())].clone()).collect();
+            let skipped = plans.iter().flat_map(|p| &p.skipped);
+            let set = |sign: &&DeviceId| plans.iter().any(|p| p.devices.contains_key(*sign));
+            state.blank = skipped.filter(|sign| !set(sign)).cloned().collect();
             let plan = step(state.clone(), PlanEvent::Incident(incident)).1.remove(0);
             let values = plan.devices.iter().map(|(d, p)| (d.clone(), p.value.clone()));
             state.active.insert(format!("p{}", plans.len()).as_str().into(), values.collect());
@@ -359,7 +382,23 @@ proptest! {
                 if let Some((there, ahead)) = next(&road, &lit, (id, gantry.position_m + 1)) {
                     let (then, normal_then) = shown(there, ahead);
                     let idle = then == normal_then && normal > normal_then + 20;
-                    prop_assert!(idle || kmh <= then + 20, "{gantry:?} {kmh}, {ahead:?} {then}");
+                    // A dark sign between the two that failed only after the plan for the second
+                    // had been made (019 A14).
+                    let sign = ahead.speed.as_ref().unwrap();
+                    let made = limits.iter().position(|p| p.get(sign.as_str()) == Some(&then));
+                    let mut passed = Vec::new();
+                    let mut at = (id, gantry.position_m + 1);
+                    while let Some((on, dark)) = next(&road, &|_| true, at) {
+                        if dark.speed == ahead.speed {
+                            break;
+                        }
+                        let on = road.corridors.iter().find(|(_, c)| std::ptr::eq(*c, on));
+                        passed.push(dark.speed.as_ref().unwrap());
+                        at = (on.unwrap().0, dark.position_m + 1);
+                    }
+                    let failed = |s: &&DeviceId| plans.iter().rposition(|p| p.skipped.contains(*s));
+                    let since = made.is_some() && passed.iter().any(|s| failed(s) > made);
+                    prop_assert!(idle || since || kmh <= then + 20, "{gantry:?} {kmh}, {ahead:?} {then}");
                 }
             }
         }
