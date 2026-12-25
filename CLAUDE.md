@@ -22,9 +22,11 @@ control lease, driving roadside field processors.
 - Lease store: etcd. Bus and field link: NATS. Versions of the road: Postgres. History:
   TimescaleDB.
 - Everything has run in simulation and Docker only, never on real machines or signs.
+- Operator UI: TypeScript, React and MapLibre (ADR 0016).
 - Do not decide the open questions in `docs/architecture.md`. They have configurable, provisional
   defaults, listed in `docs/review-queue.md`.
-- All 12 ADRs are Accepted. Changing one needs a new ADR that supersedes it.
+- All 16 ADRs are Accepted. Changing one needs a new ADR that supersedes it. ADRs 0013 to 0016
+  supersede parts of earlier ones and name the changes to `docs/invariants.md` that they require.
 
 ## Commands
 
