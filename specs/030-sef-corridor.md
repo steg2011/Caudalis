@@ -53,6 +53,13 @@ signs. The simulator and the lab run on it, and golden files say what is propose
 - **A11** Ramp signs (VSS 170, LUMS 070 and 177) are not on the road. `places.csv` lists them with the reason.
 - **A12** Static signs are in `static-signs.csv` with their places, because the road model has nothing for them.
 
+- **A13** Traffic in the simulator is that of a busy hour: a tenth of the published volume of a day, half of it in each
+  direction, at 85 km/h in 3 lanes. The published volumes are of both directions together.
+- **A14** The invented roads of the simulator stay for the tests that count on their shape, and for most of the random
+  runs, which cost ten times as much on the freeway. `just sim` runs a tenth of its seeds on the freeway, and
+  `just check` twelve. `just sim-replay SEED sef` repeats one.
+- **A15** The simulator depends on `caudalis-noded` to read the road, so that both read it the same way.
+
 ## What the road model cannot say
 
 For the owner. None of it is decided here.
@@ -68,6 +75,7 @@ For the owner. None of it is decided here.
 
 | ID | How this spec touches it |
 |---|---|
+| INV-12, INV-19 | A plan on the corridor in simulation |
 | INV-13 | Tapers over the real distances between signs |
 | INV-17 | Golden files for incidents on the corridor |
 
@@ -79,7 +87,8 @@ For the owner. None of it is decided here.
 - [x] AC3 (INV-17): Golden plans for incidents on both carriageways. Test: `inv_17_golden_sef_*`.
 - [x] AC4 (INV-13): Wherever an incident is, no plan shows more than the published limit, and neighbouring signs differ
   by 20 km/h at most. Test: `inv_13_no_plan_shows_more_than_the_published_limit`.
-- [ ] AC5: The simulator runs its random workload on the corridor.
+- [x] AC5 (INV-12, INV-19): The simulator runs its random workload on the corridor, and a plan there comes and goes.
+  Tests: `random_runs_on_the_corridor_break_no_rule`, `inv_12_19_a_plan_on_the_descent_comes_and_goes`.
 - [ ] AC6: The lab runs on the corridor, and `just lab-test` passes.
 
 ## Plan
@@ -90,8 +99,9 @@ For the owner. None of it is decided here.
 
 ## Handoff
 
-- **Done:** step 1. `data/sef/` has the cuts, the notice, the road and the golden plans.
-- **Next:** step 2, the simulator, and then step 3, the lab.
+- **Done:** step 1: `data/sef/` has the cuts, the notice, the road and the golden plans. Step 2: `crates/sim/src/sef.rs`
+  makes a world of it, and `just sim` runs it.
+- **Next:** step 3, the lab.
 - **Failing:** nothing.
 - **Blocked:** nothing. Another session changes the simulator and the planner at the same time (ADRs 0013 to 0016). When a
   golden plan changes after a merge of theirs, read the difference before rewriting it.
