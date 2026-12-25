@@ -448,6 +448,20 @@ fn catches_a_field_processor_that_gives_up_too_early_or_too_late() {
     let note = Event::Note("much later".into());
     let never = vec![(21_000, gave_up(AlgorithmTimedOut)), (70_000, note.clone())];
     assert_eq!(run(never), ["INV-16"]);
+    // Once it has given up everything it stops counting, so a restart begins anew (seed 26008).
+    let mut again = good();
+    let (field, crashed) = ("fp1".into(), false);
+    again.extend([
+        (200_000, Event::Stopped { field, crashed }),
+        (
+            201_000,
+            Event::Starting {
+                field: "fp1".into(),
+            },
+        ),
+        (202_000, session(true)),
+    ]);
+    assert_eq!(run(again), Vec::<&str>::new());
     // It gave up, but the sign still shows the claim.
     let mut stuck = good();
     stuck[2] = (62_000, note.clone());

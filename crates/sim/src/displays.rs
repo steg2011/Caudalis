@@ -77,6 +77,8 @@ struct Field<'a> {
     counted: Duration,
     /// How often it has started since.
     starts: u32,
+    /// When it gave up the last thing. It counts no further.
+    done_at: Option<Timestamp>,
     /// Its disk is behind, or was when it stopped, so nobody knows what it has counted.
     disk_behind: bool,
     unsure: bool,
@@ -254,7 +256,7 @@ pub fn displays<'a>(
                     field.running = true;
                     field.alone_since = Some(*at);
                     field.starts += 1;
-                    (field.timed_out, field.hold_expired) = (false, false);
+                    (field.timed_out, field.hold_expired, field.done_at) = (false, false, None);
                     // It knows only what it had saved.
                     if let Some(saved) = field.on_disk.take() {
                         field.wants = saved;
@@ -366,6 +368,7 @@ impl<'a> Field<'a> {
             lonely_since: Some(at),
             counted: Duration::ZERO,
             starts: 0,
+            done_at: None,
             disk_behind: false,
             unsure: false,
             timed_out: false,
@@ -423,7 +426,7 @@ impl<'a> Field<'a> {
             self.sites.insert(site);
             (self.alone_since, self.lonely_since) = (None, None);
             (self.counted, self.starts, self.unsure) = (Duration::ZERO, 0, false);
-            (self.timed_out, self.hold_expired) = (false, false);
+            (self.timed_out, self.hold_expired, self.done_at) = (false, false, None);
         } else {
             self.sites.remove(site);
             if self.running && self.sites.is_empty() && self.alone_since.is_none() {
@@ -436,7 +439,7 @@ impl<'a> Field<'a> {
     /// that was less than a second.
     fn stopped(&mut self, at: Timestamp) {
         if let Some(since) = self.alone_since.take() {
-            let alone = at.since(since);
+            let alone = self.done_at.unwrap_or(at).since(since);
             if self.starts > 0 || alone > SAVED_AFTER {
                 self.counted += alone / 2;
             }
@@ -468,6 +471,9 @@ impl<'a> Field<'a> {
             AgentEvent::HoldExpired => (self.config.claim_hold, &mut self.hold_expired),
         };
         *done = true;
+        if what == AgentEvent::HoldExpired {
+            self.done_at = Some(at);
+        }
         // It counts a second for each restart, which may have been faster.
         let alone = self.lonely_since.map(|since| at.since(since));
         let most = alone.map(|alone| alone + Duration::from_secs(1) * self.starts);

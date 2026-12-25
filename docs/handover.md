@@ -82,6 +82,8 @@ messages cut down to an earlier schema, because there is no previous release (00
 - In the runbooks, "Three members are lost for good", "Both sites are gone", "Change an authority", "Replace a
   node" and "Replace a field processor" have been checked by reading only.
 - Users and plan rules are not versioned, though ADR 0008 lists them (011 A2).
+- A node that the database does not tell of a new version of the road cannot release a sign of it that somebody has set
+  through another node (011 A8). It takes three faults at once, and passes when the database answers.
 - The event log is never trimmed. What that costs is in "The profile" in spec 018.
 - `Cargo.lock` was compared with the advisories of OSV for crates.io on 2026-12-25: 273 packages, none with a known
   one. Nothing repeats that by itself.

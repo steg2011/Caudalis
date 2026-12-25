@@ -98,7 +98,13 @@ pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
             }
         }
     }
-    world.after(Duration::from_secs(90), World::mend_links);
+    world.after(Duration::from_secs(90), |world| {
+        world.mend_links();
+        // Whoever has not heard of a sign cannot put right what the log says of it.
+        for (node, _) in crate::world::NODES {
+            world.read_replica(&node.into(), false);
+        }
+    });
     // Long enough for every message to arrive and every command to expire.
     world.run_for(Duration::from_secs(120));
     let holder = world.holder();
