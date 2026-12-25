@@ -13,6 +13,7 @@ At most one node holds the control lease for a scope at any time.
 
 In one crate:
 
+- `demo` inv_01_an_operator_goes_on_when_the_node_in_control_is_off
 - `fp-agent` inv_01_an_epoch_that_could_not_be_saved_is_not_remembered
 - `lease` inv_01_02_04_one_authority_at_a_time
 - `node` inv_01_a_plugin_reaches_only_its_own_lease
@@ -194,6 +195,12 @@ In one crate:
 - `fp-agent` inv_11_12_a_speed_never_opens_a_closed_lane
 - `fp-agent` inv_11_31_arrival_order_does_not_matter
 
+In simulation:
+
+- `sim` inv_11_12_13_no_sign_goes_back_while_a_plan_is_changed
+- `sim` inv_11_19_a_lost_cabinet_leaves_the_plan_before
+- `sim` inv_11_19_the_next_holder_finds_both_plans
+
 ## INV-12
 
 Removing a claim leaves exactly the value implied by the remaining claims and slots.
@@ -216,6 +223,7 @@ In one crate:
 
 In simulation:
 
+- `sim` inv_11_12_13_no_sign_goes_back_while_a_plan_is_changed
 - `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
 
 ## INV-13
@@ -224,15 +232,19 @@ Once every active plan is fully acknowledged, speeds on consecutive lit signs in
 
 In one crate:
 
+- `control` inv_13_17_30_no_big_drop_goes_unnoticed
 - `control` inv_13_33_a_blank_sign_does_not_end_a_taper
 - `control` inv_13_33_no_drop_when_signs_come_back
 - `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
+- `control` inv_13_a_ramp_follows_a_limit_that_begins_earlier
 - `control` inv_13_a_road_that_is_not_too_steep_has_no_steep_step
+- `control` inv_13_a_sign_set_by_hand_is_checked
 - `control` inv_13_a_steep_drop_is_never_without_a_warning
 - `control` inv_13_limits_never_drop_by_more_than_the_step
 - `control` inv_13_no_drop_beyond_the_maximum_step
 - `control` inv_13_no_drop_on_a_road_with_zones_and_ramps
 - `control` inv_13_no_lane_has_a_steep_drop
+- `control` inv_13_the_limit_at_the_incident_and_where_it_begins
 - `core` inv_13_14_an_alarm_when_a_sign_stops_following_its_plan
 - `core` inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends
 - `core` inv_13_a_proposal_goes_out_of_date_when_a_skipped_sign_returns
@@ -240,6 +252,7 @@ In one crate:
 
 In simulation:
 
+- `sim` inv_11_12_13_no_sign_goes_back_while_a_plan_is_changed
 - `sim` inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan
 - `sim` inv_13_33_a_skipped_sign_that_returns_is_blank_until_the_plan_ends
 - `sim` inv_13_overlapping_plans_never_drop_the_limit_too_fast
@@ -335,6 +348,7 @@ Plan computation is a pure function of the event, the road model version, the ac
 
 In one crate:
 
+- `control` inv_13_17_30_no_big_drop_goes_unnoticed
 - `control` inv_17_30_two_replays_are_identical
 - `control` inv_17_30_two_replays_on_a_road_with_ramps
 - `control` inv_17_30_two_replays_over_lanes
@@ -356,8 +370,11 @@ A confirmed plan contains explicit per-device values. No site recomputes after c
 In one crate:
 
 - `api` inv_18_32_only_what_was_confirmed_reaches_the_road
+- `api` inv_18_a_plan_is_changed_before_and_after_it_is_set
 - `api` inv_18_warnings_need_an_override_with_a_reason
+- `core` inv_18_19_the_plan_before_goes_once_every_sign_has_the_new_one
 - `core` inv_18_what_was_confirmed_is_what_is_sent
+- `core` inv_18_what_was_set_by_hand_is_sent
 - `demo` inv_18_32_somebody_tries_the_demonstration
 - `gateway` inv_18_the_way_to_a_sign_is_kept
 - `noded` inv_18_signs_can_be_reached_after_they_are_gone
@@ -382,14 +399,19 @@ In one crate:
 - `core` inv_02_19_losing_control_ends_the_wait_for_answers
 - `core` inv_05_19_a_cabinet_that_has_seen_a_higher_epoch_is_told_of_once
 - `core` inv_14_19_every_kind_of_alarm_is_counted
+- `core` inv_18_19_the_plan_before_goes_once_every_sign_has_the_new_one
 - `core` inv_19_21_a_plan_cleared_only_in_part_stays_in_force_and_raises_an_alarm
 - `core` inv_19_a_clear_that_nobody_acknowledges
 - `core` inv_19_a_plan_is_not_dropped_without_a_word
+- `core` inv_19_losing_control_leaves_both
 - `core` inv_19_nothing_is_concluded_from_what_a_restart_would_undo
 - `core` inv_19_the_alarm_names_the_signs_that_are_missing
+- `core` inv_19_the_plan_before_stays_if_a_sign_does_not_confirm
 
 In simulation:
 
+- `sim` inv_11_19_a_lost_cabinet_leaves_the_plan_before
+- `sim` inv_11_19_the_next_holder_finds_both_plans
 - `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
 - `sim` inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan
 - `sim` inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed
@@ -410,6 +432,7 @@ In one crate:
 - `control` inv_20_golden_arrow_into_closed_lane
 - `control` inv_20_golden_opposing_arrows
 - `control` inv_20_the_older_plan_may_hold_the_arrow
+- `control` inv_20_the_plan_before_counts_while_it_is_there
 - `core` inv_20_a_proposal_goes_out_of_date_when_more_of_a_plan_comes_to_light
 
 ## INV-21
@@ -605,6 +628,7 @@ In one crate:
 - `cli` inv_30_a_newer_road_needs_the_gate_as_well
 - `cli` inv_30_a_road_is_newer_if_it_was_assigned_later
 - `cli` inv_30_nothing_newer_goes_through_a_gate_that_is_shut
+- `control` inv_13_17_30_no_big_drop_goes_unnoticed
 - `control` inv_17_30_two_replays_are_identical
 - `control` inv_17_30_two_replays_on_a_road_with_ramps
 - `control` inv_17_30_two_replays_over_lanes
