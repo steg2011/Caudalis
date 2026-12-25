@@ -209,11 +209,12 @@ pub fn displays<'a>(
                         field.on_disk = Some(field.wants.clone());
                     }
                     if accepted || (*in_doubt && release) {
-                        let same = |c: &&Command| c.device_id == command.device_id;
-                        let slot =
-                            |c: &Command| (c.source_class, c.plan.clone().map(|p| p.plan_id));
-                        let earlier = field.in_doubt.take().or(field.maybe).filter(same);
                         // The newest command for a slot decides.
+                        let slot = |c: &Command| {
+                            let plan = c.plan.as_ref().map(|plan| plan.plan_id.clone());
+                            (c.device_id.clone(), c.source_class, plan)
+                        };
+                        let earlier = field.in_doubt.take().or(field.maybe);
                         field.maybe = earlier.filter(|c| slot(c) != slot(command));
                         field.on_disk = None;
                         field.obey(command);
