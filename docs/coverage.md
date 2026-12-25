@@ -186,11 +186,12 @@ In one crate:
 
 ## INV-11
 
-With several speed or lane claims in the response plan slot, the most restrictive applies: lowest speed, and closed beats open.
+With several speed or lane claims in the response plan slot, the most restrictive applies: closed, then a merge arrow, then the lowest speed, then open (ADR 0018).
 
 In one crate:
 
 - `fp-agent` inv_10_11_12_15_31_match_the_reference
+- `fp-agent` inv_11_12_a_speed_never_opens_a_closed_lane
 - `fp-agent` inv_11_31_arrival_order_does_not_matter
 
 ## INV-12
@@ -202,6 +203,7 @@ In one crate:
 - `fp-agent` inv_10_11_12_15_31_match_the_reference
 - `fp-agent` inv_10_12_15_signs_slots_and_answers_agree
 - `fp-agent` inv_10_12_what_the_sign_refuses_at_the_cabinet_changes_nothing
+- `fp-agent` inv_11_12_a_speed_never_opens_a_closed_lane
 - `fp-agent` inv_12_14_a_command_is_not_blamed_for_what_the_cabinet_wants
 - `fp-agent` inv_12_15_a_command_waits_for_a_driver_that_starts_late
 - `fp-agent` inv_12_15_a_controller_that_starts_last_loses_no_command
@@ -230,6 +232,7 @@ In one crate:
 - `control` inv_13_limits_never_drop_by_more_than_the_step
 - `control` inv_13_no_drop_beyond_the_maximum_step
 - `control` inv_13_no_drop_on_a_road_with_zones_and_ramps
+- `control` inv_13_no_lane_has_a_steep_drop
 - `core` inv_13_14_an_alarm_when_a_sign_stops_following_its_plan
 - `core` inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends
 - `core` inv_13_a_proposal_goes_out_of_date_when_a_skipped_sign_returns
@@ -333,6 +336,7 @@ In one crate:
 
 - `control` inv_17_30_two_replays_are_identical
 - `control` inv_17_30_two_replays_on_a_road_with_ramps
+- `control` inv_17_30_two_replays_over_lanes
 - `control` inv_17_golden_all_lanes_blocked_near_the_start
 - `control` inv_17_golden_dark_signs
 - `control` inv_17_golden_middle_lane_blocked
@@ -602,6 +606,7 @@ In one crate:
 - `cli` inv_30_nothing_newer_goes_through_a_gate_that_is_shut
 - `control` inv_17_30_two_replays_are_identical
 - `control` inv_17_30_two_replays_on_a_road_with_ramps
+- `control` inv_17_30_two_replays_over_lanes
 - `control` inv_30_golden_queue
 - `control` inv_30_same_rounds_same_bytes
 - `control` inv_30_the_behaviour_is_that_of_the_last_release

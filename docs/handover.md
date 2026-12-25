@@ -84,6 +84,8 @@ Kept by the session that works on ADR 0017.
 - **The road model** has limits by place, a largest distance for speed signs, ramps and static signs:
   `specs/031-road-model.md`. A plan warns where the road has too few signs, and an operator can override that with a
   reason: `specs/032-warnings-and-lane-distance.md`, pull request 40.
+- **Lane-use signs show speeds** as well as arrows and crosses: `specs/033-speeds-over-lanes.md` and ADR 0018, pull request 42.
+  Upgrade field processors before the sites.
 - On a machine that has never run the lab, `docker pull timescale/timescaledb:2.32.3-pg17` first. The tests of `just
   lab-test` are stopped after 3 minutes, and downloading it took most of that.
 - `fetch.py` downloads the data again. That can change `sources/`, and then `build.py` and the golden files have to be

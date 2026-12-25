@@ -172,12 +172,15 @@ fn at(millis: u64) -> Timestamp {
 fn applies_to_each_kind_of_sign() {
     let bench = Bench::new();
     let mut agent = bench.start();
+    let mut sequence = 0;
     for (device, value) in [
         ("s1", Value::SpeedKmh(80)),
         ("l1", Value::Lane(LaneState::Closed.into())),
+        ("l1", Value::SpeedKmh(60)),
         ("m1", Value::Text("ACCIDENT AHEAD".into())),
     ] {
-        let ack = agent.on_command(at(0), &command(device, 1, 1, LATER, value.clone()));
+        sequence += 1;
+        let ack = agent.on_command(at(0), &command(device, 1, sequence, LATER, value.clone()));
         assert_eq!(ack.result(), AckResult::Applied);
         assert_eq!(bench.signs.showing(device), Some(value));
     }
@@ -209,6 +212,14 @@ fn value_must_suit_the_device() {
         Value::Lane(42),
     ] {
         let ack = agent.on_command(at(0), &command("l1", 1, 1, LATER, value));
+        assert_eq!(ack.result(), AckResult::Malformed);
+    }
+    // A lane-use sign has speeds too (ADR 0018), but a speed sign has no cross.
+    for (device, value) in [
+        ("s1", Value::Lane(LaneState::Closed.into())),
+        ("m1", Value::SpeedKmh(80)),
+    ] {
+        let ack = agent.on_command(at(0), &command(device, 1, 1, LATER, value));
         assert_eq!(ack.result(), AckResult::Malformed);
     }
     let ack = agent.on_command(at(0), &command("nope", 1, 1, LATER, Value::SpeedKmh(80)));
@@ -406,7 +417,7 @@ fn start_never_shows_a_saved_value_on_a_removed_or_replaced_device() {
     drop(bench.start_with(|config| {
         config
             .devices
-            .insert("s1".into(), device(Value::Lane(LaneState::Open.into())));
+            .insert("s1".into(), device(Value::Text(String::new())));
     }));
     // Nothing is known of the new one (INV-33).
     let blank = OutputValue::blank().value;

@@ -118,7 +118,8 @@ fn conflicts_need_an_explicit_yes() {
 #[test]
 fn inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends() {
     let mut bench = Bench::new();
-    bench.road.faulty.insert("s5".into());
+    let gantry = ["s5", "l5-1", "l5-2", "l5-3"].map(DeviceId::new);
+    bench.road.faulty.extend(gantry);
     bench.report();
     let (id, first) = bench.propose(incident("i1", 2_600, 3));
     assert!(first.skipped.contains("s5"));

@@ -7,8 +7,8 @@ use std::time::Duration;
 use caudalis_control::{Incident, IncidentKind, PlanEvent, PlanState, Proposal, fixture, step};
 use caudalis_core::{Alarm, PlanStatus};
 use caudalis_fp_agent::{Claim, Slots};
+use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{DeviceId, PlanId};
 use caudalis_sim::{Endpoint, Entry, Event, LinkProfile, World, WorldConfig, check};
 use proptest::prelude::*;
@@ -134,11 +134,7 @@ fn inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed() {
     world.run_for(seconds(1));
     for (device, _) in proposal.devices {
         let shown = world.showing(device.as_str());
-        let defaults = [
-            kmh(100),
-            Value::Lane(LaneState::Open.into()).into(),
-            Value::Text(String::new()).into(),
-        ];
+        let defaults = [kmh(100), Value::Text(String::new()).into()];
         assert!(defaults.contains(&shown.unwrap()), "{device}");
     }
     assert_eq!(check(&world.finish()), []);
@@ -166,7 +162,7 @@ fn inv_19_the_alarm_names_every_sign_that_has_not_confirmed() {
     };
     let silent = on(["7", "8"]);
     let missing: BTreeSet<_> = silent.union(&on(["5", "6"])).cloned().collect();
-    assert_eq!(silent.len() + 2, missing.len());
+    assert_eq!(silent.len() + 5, missing.len());
     let alarm = Alarm::NotAcknowledged {
         plan: plan.clone(),
         devices: missing,

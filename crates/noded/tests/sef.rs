@@ -180,29 +180,39 @@ fn inv_13_no_plan_shows_more_than_the_published_limit() {
         .collect();
     let mut speeds = 0;
     for (id, corridor) in &road.corridors {
-        let mut signs: Vec<_> = corridor
-            .gantries
-            .iter()
-            .filter_map(|g| Some((g.position_m, g.speed.as_ref()?)))
-            .collect();
-        signs.sort();
+        let mut gantries: Vec<_> = corridor.gantries.iter().collect();
+        gantries.sort_by_key(|g| g.position_m);
         for kind in PlanRules::default().responses.into_keys() {
             for position in (0..=73_740).step_by(100) {
                 let proposal = propose(id.as_str(), kind, position, &[1]);
-                let shown = signs.iter().map(|(at, sign)| {
-                    match proposal.devices.get(*sign).map(|p| &p.value.value) {
-                        Some(Some(Value::SpeedKmh(kmh))) => {
-                            speeds += 1;
-                            assert!(Some(*kmh) <= limits[sign.as_str()], "{sign}: {kmh}");
-                            *kmh
+                for lane in 1..=corridor.lanes {
+                    // 033 A6: what the traffic in a lane reads. An arrow or a cross begins anew.
+                    let mut before = None;
+                    for gantry in &gantries {
+                        let own = gantry.lanes.get(&lane);
+                        let beside = gantry.lanes.values().filter(|_| own.is_none());
+                        for sign in gantry.speed.iter().chain(own).chain(beside) {
+                            let shown = match proposal.devices.get(sign).map(|p| &p.value.value) {
+                                Some(Some(Value::SpeedKmh(kmh))) => {
+                                    speeds += 1;
+                                    assert!(Some(*kmh) <= limits[sign.as_str()], "{sign}: {kmh}");
+                                    *kmh
+                                }
+                                Some(_) if own == Some(sign) => {
+                                    before = None;
+                                    continue;
+                                }
+                                Some(_) => continue,
+                                None => corridor.normal_at(gantry.position_m),
+                            };
+                            let drop = before.map_or(0, |kmh: u32| kmh.saturating_sub(shown));
+                            assert!(
+                                drop <= corridor.max_step_kmh,
+                                "{id} {position}, lane {lane}: {shown} at {sign}"
+                            );
+                            before = Some(shown);
                         }
-                        _ => corridor.normal_at(*at),
                     }
-                });
-                let shown: Vec<_> = shown.collect();
-                for pair in shown.windows(2) {
-                    let drop = pair[0].saturating_sub(pair[1]);
-                    assert!(drop <= corridor.max_step_kmh, "{id} {position}: {shown:?}");
                 }
             }
         }
@@ -221,28 +231,18 @@ fn golden(name: &str, proposal: &Proposal) {
     assert_eq!(actual, expected, "{} is out of date", path.display());
 }
 
-/// 031 AC8: an accident that far from any speed sign leaves them alone.
+/// 031 AC8: an accident that far from any sign with a speed leaves them alone.
 #[test]
 fn an_accident_beyond_the_signs_sets_no_speed_sign() {
-    let road = road();
-    let speed_signs: BTreeSet<_> = road
-        .corridors
-        .values()
-        .flat_map(|c| &c.gantries)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .filter_map(|g| g.speed.clone())
-        .collect();
     let used = |position| {
         let proposal = propose("sef-outbound", IncidentKind::Accident, position, &[]);
-        proposal
-            .devices
-            .keys()
-            .filter(|d| speed_signs.contains(*d))
+        let values = proposal.devices.values().map(|p| &p.value.value);
+        values
+            .filter(|v| matches!(v, Some(Value::SpeedKmh(_))))
             .count()
     };
-    // The last one outbound is at 7,664.
-    assert_eq!((used(12_664), used(12_665), used(40_000)), (3, 0, 0));
+    // The last lane-use signs outbound are at 9,176. Three gantries slow traffic down.
+    assert_eq!((used(14_176), used(14_177), used(40_000)), (7, 0, 0));
 }
 
 /// 031 AC3: the sign on the ramp from Crafers takes part.

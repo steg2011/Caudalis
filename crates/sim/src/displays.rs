@@ -631,21 +631,16 @@ fn together(plans: &[&Want]) -> Option<OutputValue> {
     let knowing: Vec<_> = knowing.collect();
     let plans = if knowing.is_empty() { plans } else { &knowing };
     let values = || plans.iter().filter_map(|want| want.value.value.as_ref());
-    let speeds = values().filter_map(|v| match v {
-        Value::SpeedKmh(kmh) => Some(*kmh),
-        _ => None,
-    });
-    if let Some(lowest) = speeds.min() {
-        return Some(Value::SpeedKmh(lowest).into());
-    }
+    // ADR 0018: closed, an arrow, the lowest speed, open. Text has no order of its own.
     let lane = |state: LaneState| Value::Lane(state.into());
     if values().any(|v| *v == lane(LaneState::Closed)) {
         return Some(lane(LaneState::Closed).into());
     }
+    let plain = |v: &Value| matches!(v, Value::SpeedKmh(_)) || *v == lane(LaneState::Open);
     // Text, or arrows that may disagree. A later one must be strictly better to win.
     let mut best: Option<&Want> = None;
     for want in plans {
-        if want.value.value == Some(lane(LaneState::Open)) {
+        if want.value.value.as_ref().is_some_and(plain) {
             continue;
         }
         let better = best.is_none_or(|best| {
@@ -655,6 +650,13 @@ fn together(plans: &[&Want]) -> Option<OutputValue> {
         if better {
             best = Some(want);
         }
+    }
+    let speeds = values().filter_map(|v| match v {
+        Value::SpeedKmh(kmh) => Some(*kmh),
+        _ => None,
+    });
+    if let (None, Some(lowest)) = (best, speeds.min()) {
+        return Some(Value::SpeedKmh(lowest).into());
     }
     best.or(plans.first().copied())
         .map(|want| want.value.clone())

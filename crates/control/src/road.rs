@@ -76,10 +76,17 @@ pub struct Gantry {
     pub position_m: u32,
     /// The speed sign, if there is one.
     pub speed: Option<DeviceId>,
-    /// Lane-use signs by lane. Lane 1 is the leftmost in the direction of travel.
+    /// Lane-use signs by lane: each shows a speed, an arrow or a cross. Lane 1 is the leftmost in the direction of travel.
     pub lanes: BTreeMap<u8, DeviceId>,
     /// The message sign, if there is one.
     pub message: Option<DeviceId>,
+}
+
+impl Gantry {
+    /// The signs that can show a speed: the speed sign, and then those over the lanes (ADR 0018).
+    pub(crate) fn with_speeds(&self) -> impl Iterator<Item = &DeviceId> {
+        self.speed.iter().chain(self.lanes.values())
+    }
 }
 
 impl Corridor {
@@ -167,15 +174,18 @@ impl Corridor {
 }
 
 impl RoadModel {
-    /// Two speed signs that traffic passes one after the other, on whose way the normal limit
-    /// drops by more than the largest step. INV-13 cannot hold on such a road.
+    /// Two signs that show the normal limit and that traffic passes one after the other, on whose way
+    /// it drops by more than the largest step. INV-13 cannot hold on such a road.
     pub fn too_steep(&self) -> Option<(&DeviceId, &DeviceId)> {
         self.corridors.values().find_map(|corridor| {
-            corridor.speed_signs().into_iter().find_map(|(at, sign)| {
-                let ahead = self.speed_signs_from(corridor, at.checked_add(1)?);
+            self.gantries_of(corridor).into_iter().find_map(|gantry| {
+                let at = gantry.position_m;
+                let ahead = self.gantries_from(corridor, at.checked_add(1)?);
                 let (kmh, next) = ahead.into_iter().next()?;
                 let most = kmh.saturating_add(corridor.max_step_kmh);
-                (corridor.normal_at(at) > most).then_some((sign, next))
+                let steep = corridor.normal_at(at) > most;
+                let signs = gantry.with_speeds().next().zip(next.with_speeds().next());
+                signs.filter(|_| steep)
             })
         })
     }
@@ -199,19 +209,29 @@ impl RoadModel {
         ramps
     }
 
-    /// The speed signs that traffic meets from a position on, with their normal limits. Ramps
-    /// lead on.
-    pub(crate) fn speed_signs_from<'a>(
+    /// The gantries of a corridor that can show a speed, in the direction of travel.
+    fn gantries_of<'a>(&self, corridor: &'a Corridor) -> Vec<&'a Gantry> {
+        let gantries = corridor.gantries.iter();
+        let mut gantries: Vec<_> = gantries
+            .filter(|g| g.with_speeds().next().is_some())
+            .collect();
+        gantries.sort_by_key(|g| g.position_m);
+        gantries
+    }
+
+    /// The gantries with a speed that traffic meets from a position on, with their normal limits.
+    /// Ramps lead on.
+    pub(crate) fn gantries_from<'a>(
         &'a self,
         mut corridor: &'a Corridor,
         mut from_m: u32,
-    ) -> Vec<(u32, &'a DeviceId)> {
+    ) -> Vec<(u32, &'a Gantry)> {
         let mut found = Vec::new();
         // Ramps that lead in a circle end the search.
         for _ in &self.corridors {
-            let signs = corridor.speed_signs().into_iter();
-            let ahead = signs.filter(|(at, _)| *at >= from_m);
-            found.extend(ahead.map(|(at, sign)| (corridor.normal_at(at), sign)));
+            let gantries = self.gantries_of(corridor).into_iter();
+            let ahead = gantries.filter(|g| g.position_m >= from_m);
+            found.extend(ahead.map(|g| (corridor.normal_at(g.position_m), g)));
             let onto = corridor.joins.as_ref();
             let onto = onto.and_then(|j| Some((self.corridors.get(&j.corridor)?, j.position_m)));
             let Some(onto) = onto else { break };
@@ -240,7 +260,7 @@ impl RoadModel {
         });
         let (speed, lane, message) = known.unwrap_or((true, true, true));
         match &value.value {
-            Some(Value::SpeedKmh(kmh)) => speed && (1..=MAX_KMH).contains(kmh),
+            Some(Value::SpeedKmh(kmh)) => (speed || lane) && (1..=MAX_KMH).contains(kmh),
             Some(Value::Lane(state)) => {
                 let state = LaneState::try_from(*state);
                 lane && state.is_ok_and(|state| state != LaneState::Unspecified)
@@ -281,7 +301,7 @@ mod tests {
         let kmh = |kmh| OutputValue::from(Value::SpeedKmh(kmh));
         let text = |text: &str| OutputValue::from(Value::Text(text.to_owned()));
         for (value, can) in [
-            (kmh(80), [true, false, false, true]),
+            (kmh(80), [true, true, false, true]),
             (kmh(0), [false; 4]),
             (kmh(4_000_000_000), [false; 4]),
             (lane(LaneState::Closed.into()), [false, true, false, true]),

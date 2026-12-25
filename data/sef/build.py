@@ -159,8 +159,8 @@ class Road:
         self.wire(corridor, running_m, [device for _, device in signs])
         for kind, device in signs:
             kmh = limit_at(corridor, at)
-            idle = {"speed": f"speed {kmh} {kmh - STEP}", "message": 'message ""'}
-            self.shows[device] = idle.get(kind, "lane open")
+            idle = {"speed": f"speed {kmh} {kmh - STEP}", "message": 'message ""', "lane": f"lane {kmh}"}
+            self.shows[device] = idle[kind.split()[0]]
 
     def note(self, site, corridor, at="", limit="", aadt="", devices=()):
         self.places.append([site, corridor, at, limit, aadt, " ".join(devices)])

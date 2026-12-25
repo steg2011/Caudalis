@@ -200,13 +200,15 @@ impl DeviceKind {
                 Value::SpeedKmh(kmh.map_err(|_| format!("{word:?} is not a speed in km/h"))?)
             }
             Self::Message => Value::Text(word.to_owned()),
-            Self::Lane => Value::Lane(match word {
-                "open" => LaneState::Open.into(),
-                "merge-left" => LaneState::MergeLeft.into(),
-                "merge-right" => LaneState::MergeRight.into(),
-                "closed" => LaneState::Closed.into(),
-                _ => return Err("a lane is open, merge-left, merge-right or closed".into()),
-            }),
+            Self::Lane => match word {
+                "open" => Value::Lane(LaneState::Open.into()),
+                "merge-left" => Value::Lane(LaneState::MergeLeft.into()),
+                "merge-right" => Value::Lane(LaneState::MergeRight.into()),
+                "closed" => Value::Lane(LaneState::Closed.into()),
+                _ => Value::SpeedKmh(word.parse().map_err(
+                    |_| "a lane is open, merge-left, merge-right or closed, or has a speed in km/h",
+                )?),
+            },
         };
         Ok(value.into())
     }

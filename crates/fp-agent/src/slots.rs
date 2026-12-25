@@ -114,18 +114,17 @@ impl Slots {
 /// it gives way to every plan that does (spec 019, A3).
 fn strongest(claims: &BTreeMap<PlanId, Claim>) -> Option<(&PlanId, &Claim)> {
     claims.iter().max_by_key(|(id, claim)| {
+        // Closed beats an arrow, an arrow beats the lowest speed, and a speed beats open (ADR 0018).
+        // Opposite arrows fall through to the plan's priority, like text.
         let restriction = match &claim.value.value {
-            // The lowest speed.
-            Some(Value::SpeedKmh(kmh)) => u32::MAX - kmh,
-            // Closed beats an arrow, and an arrow beats open. Opposite arrows fall through
-            // to the plan's priority, like text.
             Some(Value::Lane(lane)) => match LaneState::try_from(*lane) {
-                Ok(LaneState::Closed) => 3,
-                Ok(LaneState::MergeLeft | LaneState::MergeRight) => 2,
-                Ok(LaneState::Open) => 1,
-                Ok(LaneState::Unspecified) | Err(_) => 0,
+                Ok(LaneState::Closed) => (4, 0),
+                Ok(LaneState::MergeLeft | LaneState::MergeRight) => (3, 0),
+                Ok(LaneState::Open) => (1, 0),
+                Ok(LaneState::Unspecified) | Err(_) => (0, 0),
             },
-            Some(Value::Text(_) | Value::Blank(_)) | None => 0,
+            Some(Value::SpeedKmh(kmh)) => (2, u32::MAX - kmh),
+            Some(Value::Text(_) | Value::Blank(_)) | None => (0, 0),
         };
         // Ends with the ID so that there is never a tie.
         (

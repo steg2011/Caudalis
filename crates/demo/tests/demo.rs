@@ -124,14 +124,19 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
     };
     let proposal: Proposal = kim.post("/v1/incidents", &incident).await.unwrap();
     let expected = [
-        ("VSS-177-178", 40),
-        ("VSS-175-176", 60),
-        ("VSS-173-174", 80),
+        ("LUMS-6409-2", 40),
+        ("LUMS-6409-3", 40),
+        ("LUMS-6408-2", 60),
+        ("LUMS-6408-3", 60),
+        ("VSS-177-178", 80),
     ];
     assert_eq!(speeds(&proposal), expected);
     let closed: OutputValue = Value::Lane(LaneState::Closed.into()).into();
-    let lane = proposal.signs.iter().find(|s| s.device_id == "LUMS-6409-1");
-    assert_eq!(lane.unwrap().value.as_ref(), Some(&closed));
+    let arrow: OutputValue = Value::Lane(LaneState::MergeRight.into()).into();
+    for (sign, value) in [("LUMS-6409-1", &closed), ("LUMS-6408-1", &arrow)] {
+        let lane = proposal.signs.iter().find(|s| s.device_id == sign);
+        assert_eq!(lane.unwrap().value.as_ref(), Some(value));
+    }
     let working = format!("/v1/proposals/{}/working", proposal.proposal_id);
     let working: Working = kim.get(&working).await.unwrap();
     assert_eq!(working.warnings, []);
@@ -157,7 +162,7 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(shown(&kim).await, before);
 
-    // AC3: without its nearest sign the taper is one sign shorter, and there are not enough.
+    // AC3: the ramp from Crafers has one sign, which is not enough.
     let failed = "/demo/failed/VSS-177-178";
     assert_eq!(
         stranger(&address, "PUT", "/demo/failed/nothing").await.0,
@@ -178,7 +183,7 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
     let path = |end: &str| format!("/v1/proposals/{}/{end}", proposal.proposal_id);
     let working: Working = kim.get(&path("working")).await.unwrap();
     let kinds: Vec<_> = working.warnings.iter().map(|w| w.kind.as_str()).collect();
-    assert_eq!(kinds, ["steep_drop", "fast_ramp"]);
+    assert_eq!(kinds, ["steep_drop"]);
     let plain = kim
         .post::<Confirmed>(&path("confirm"), &Confirm::default())
         .await;
@@ -199,5 +204,6 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
     incident.incident_id = "i2".into();
     let proposal: Proposal = kim.post("/v1/incidents", &incident).await.unwrap();
     assert_eq!(proposal.skipped, ["VSS-177-178"]);
-    assert_eq!(speeds(&proposal)[0], ("VSS-175-176", 40));
+    // The step moves to the next sign that works.
+    assert_eq!(speeds(&proposal)[4], ("VSS-175-176", 80));
 }

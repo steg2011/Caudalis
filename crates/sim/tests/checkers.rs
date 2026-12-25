@@ -7,7 +7,7 @@ use caudalis_core::{Alarm, CommandId, CommandStatus};
 use caudalis_fp_agent::{AgentConfig, AgentEvent, DeviceConfig, DeviceKind};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
-    AckResult, Command, CommandAction, OutputValue, PlanClaim, SourceClass,
+    AckResult, Command, CommandAction, LaneState, OutputValue, PlanClaim, SourceClass,
 };
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::{Deletion, Event as LogEvent, LogRecord, Override};
@@ -894,6 +894,43 @@ fn catches_a_step_that_is_too_steep() {
     assert_eq!(skipped_by("1-9", "1-10", true), Vec::<&str>::new());
     assert_eq!(skipped_by("1-9", "1-10", false), ["INV-13"]);
     assert_eq!(skipped_by("1-10", "1-9", true), ["INV-13"]);
+
+    // Over the lanes (spec 033, A6): 100 km/h, then a cross over some lane, then 60.
+    let over_lanes = |crossed: u8, operator: bool| {
+        let Event::Road(mut lanes) = road(30, false) else {
+            unreachable!()
+        };
+        let corridor = lanes.corridors.get_mut("c").unwrap();
+        corridor.lanes = crossed;
+        for gantry in &mut corridor.gantries {
+            let lane = if gantry.position_m == 150 { crossed } else { 1 };
+            let sign = gantry.speed.take();
+            gantry.lanes = sign.map(|sign| (lane, sign)).into_iter().collect();
+        }
+        let closed: OutputValue = Value::Lane(LaneState::Closed.into()).into();
+        let mut claim = on_gap(1, "p1", closed.clone());
+        if let (true, Event::Decided { command, .. }) = (operator, &mut claim) {
+            command.source_class = Some(SourceClass::Operator.into());
+            command.plan = None;
+        }
+        let shows = Event::Showed {
+            field: "fp2".into(),
+            device: "gap".into(),
+            value: closed,
+        };
+        let events = other()
+            .into_iter()
+            .chain([Event::Road(lanes), claim, shows]);
+        let mut found = planned(true, events);
+        found.retain(|rule| *rule == "INV-13");
+        found
+    };
+    // The lane is to be empty behind the cross.
+    assert_eq!(over_lanes(1, false), Vec::<&str>::new());
+    // A cross over the other lane is nothing to the traffic in lane 1.
+    assert_eq!(over_lanes(2, false), ["INV-13"]);
+    // But an operator's cross hides the speed that a plan has there.
+    assert_eq!(over_lanes(2, true), Vec::<&str>::new());
 }
 
 /// Spec 019, A9: a node of the release before takes a blank claim for the part of the plan that the

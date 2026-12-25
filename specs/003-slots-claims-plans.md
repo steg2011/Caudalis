@@ -63,7 +63,7 @@ Plans:
 
 - A12. Lanes are numbered from the left in the direction of travel. The nearest working lane
   sign upstream of the incident shows closed for each blocked lane, and the next one shows a
-  merge arrow towards the nearest open lane, or the left one if two are equally near.
+  merge arrow towards the nearest open lane, or the left one if two are equally near. The other lanes show speeds: spec 033.
 - A13. The speed rises by the maximum step from each working sign to the next one upstream
   until it reaches the normal limit. A dark or unreachable sign is skipped.
 - A14. A proposal is out of date once what is known of the active plans or the road model

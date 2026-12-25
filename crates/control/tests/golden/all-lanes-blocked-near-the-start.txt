@@ -1,5 +1,8 @@
 Accident on north at 1000 m, lanes blocked {1, 2, 3}
 road model 1, priority 40
+l1-1 at 500 m: 60 km/h
+l1-2 at 500 m: 60 km/h
+l1-3 at 500 m: 60 km/h
 l2-1 at 0 m: Closed
 l2-2 at 0 m: Closed
 l2-3 at 0 m: Closed

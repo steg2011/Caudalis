@@ -37,11 +37,11 @@ export function why(sign: WorkedSign, value: OutputValue | undefined, on: Corrid
   const kmh = value?.speedKmh;
   switch (sign.reason) {
     case "at_incident":
-      return `First limit before the incident: ${kmh} km/h`;
+      return `The limit at the incident: ${kmh} km/h`;
     case "step_above":
       return kmh !== undefined && kmh < sign.kmh + (on?.maxStepKmh ?? 20)
-        ? `The next sign has ${sign.kmh}, and the usual limit here is ${kmh}`
-        : `The next sign has ${sign.kmh}: one step of ${on?.maxStepKmh ?? 20} up`;
+        ? `Next is ${sign.kmh}, and the usual limit here is ${kmh}`
+        : `Next is ${sign.kmh}: one step of ${on?.maxStepKmh ?? 20} up`;
     case "held_low":
       return "Kept low, because another plan has a low limit further on";
     case "closes_lane":

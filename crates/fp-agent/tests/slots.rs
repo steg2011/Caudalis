@@ -706,7 +706,10 @@ const LANES: [LaneState; 4] = [
 fn value(device: usize, n: u32) -> OutputValue {
     match device {
         0 => kmh(10 * (n + 1)),
-        1 => lane(LANES[n as usize % 4]),
+        1 => match n % 6 {
+            n @ 4..6 => kmh(20 * n - 40),
+            n => lane(LANES[n as usize]),
+        },
         _ => text(&format!("TEXT {n}")),
     }
 }
@@ -756,15 +759,17 @@ fn reference(wants: &Wants, device: usize) -> OutputValue {
     match device {
         0 => kmh(plans.iter().map(|(_, n)| 10 * (n + 1)).min().unwrap()),
         1 => {
-            let states: Vec<_> = plans.iter().map(|(_, n)| LANES[*n as usize % 4]).collect();
-            let arrow = states
-                .iter()
-                .find(|s| matches!(s, LaneState::MergeLeft | LaneState::MergeRight));
-            if states.contains(&LaneState::Closed) {
-                lane(LaneState::Closed)
-            } else {
-                lane(arrow.copied().unwrap_or(LaneState::Open))
-            }
+            // ADR 0018: closed, the arrow of the best plan, the lowest speed, open.
+            let wanted: Vec<_> = plans.iter().map(|(_, n)| value(1, *n)).collect();
+            let arrows = [LaneState::MergeLeft, LaneState::MergeRight].map(lane);
+            let order = [
+                wanted.iter().find(|v| **v == lane(LaneState::Closed)),
+                wanted.iter().find(|v| arrows.contains(v)),
+                wanted.iter().find(|v| **v == kmh(40)),
+                wanted.iter().find(|v| **v == kmh(60)),
+            ];
+            let first = order.into_iter().flatten().next();
+            first.cloned().unwrap_or(lane(LaneState::Open))
         }
         _ => value(2, best),
     }
@@ -837,6 +842,26 @@ proptest! {
         });
         prop_assert_eq!(&shown[0], &shown[1]);
     }
+}
+
+/// ADR 0018: a plan that slows traffic down never opens a lane that another one has closed.
+#[test]
+fn inv_11_12_a_speed_never_opens_a_closed_lane() {
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
+    let mut agent = bench.start(0);
+    let mut plan = |plan: &str, value| {
+        apply(&mut agent, &centre.plan("l1", plan, value));
+        bench.showing("l1")
+    };
+    let (closed, arrow) = (lane(LaneState::Closed), lane(LaneState::MergeRight));
+    assert_eq!(plan("a", Some(closed.clone())), closed);
+    assert_eq!(plan("b", Some(kmh(40))), closed);
+    assert_eq!(plan("c", Some(arrow.clone())), closed);
+    assert_eq!(plan("a", None), arrow);
+    assert_eq!(plan("d", Some(kmh(60))), arrow);
+    assert_eq!(plan("c", None), kmh(40));
+    assert_eq!(plan("b", None), kmh(60));
+    assert_eq!(plan("e", Some(lane(LaneState::Open))), kmh(60));
 }
 
 /// The controller refuses the plan's frame, but nobody can see that yet.

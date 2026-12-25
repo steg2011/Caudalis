@@ -100,7 +100,7 @@ command still arrives through the other site.
 - Keeps a priority slot per source class for each output: local maintenance, operator,
   response plan, algorithm, local fallback. The highest occupied slot drives the device.
 - Holds each active plan as a separate claim. Speeds and lane states take the most
-  restrictive claim. Message sign text takes the claim from the highest-priority plan.
+  restrictive claim: closed, an arrow, the lowest speed, open (ADR 0018). Message sign text takes the claim from the highest-priority plan.
 - Is the source of truth for device state and active claims. It sends a full snapshot on
   every connect.
 - With both sites unreachable, holds operator and plan claims for a configurable time,
