@@ -5,7 +5,7 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{CorridorId, DeviceId, IncidentId, PlanId};
 
-use crate::{Gantry, RoadModel};
+use crate::{Corridor, Gantry, RoadModel};
 
 /// What has happened on the road.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -206,16 +206,21 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
     };
 
     // The limit rises by one step per working sign until it is back to normal. A sign that
-    // does not work is passed over, so the taper shifts around it.
+    // does not work is passed over, so the taper shifts around it. It starts lower where a plan
+    // in force has a limit further on, but none for this sign: that plan skipped it (INV-13).
     let mut kmh = response.speed_kmh;
     for gantry in &upstream {
         if kmh >= corridor.normal_kmh {
             break;
         }
-        if let Some(sign) = &gantry.speed
-            && draft.set(gantry, sign, Value::SpeedKmh(kmh))
-        {
-            kmh = kmh.saturating_add(corridor.max_step_kmh);
+        if let Some(sign) = &gantry.speed {
+            let ahead = state.active.values().filter(|v| !v.contains_key(sign));
+            let ahead = ahead.filter_map(|values| next_limit(values, corridor, gantry.position_m));
+            let most = ahead.map(|limit| limit.saturating_add(corridor.max_step_kmh));
+            let limit = most.fold(kmh, u32::min);
+            if draft.set(gantry, sign, Value::SpeedKmh(limit)) {
+                kmh = limit.saturating_add(corridor.max_step_kmh);
+            }
         }
     }
 
@@ -252,6 +257,22 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
     (proposal.devices, proposal.skipped) = (draft.devices, draft.skipped);
     proposal.conflicts = conflicts(state, &corridor.gantries, &proposal.devices);
     proposal
+}
+
+/// The first limit of a plan that traffic meets after a position.
+fn next_limit(values: &PlanValues, corridor: &Corridor, position_m: u32) -> Option<u32> {
+    let further = corridor
+        .gantries
+        .iter()
+        .filter(|g| g.position_m > position_m);
+    let limits =
+        further.filter_map(
+            |gantry| match values.get(gantry.speed.as_ref()?)?.value.as_ref()? {
+                Value::SpeedKmh(kmh) => Some((gantry.position_m, *kmh)),
+                _ => None,
+            },
+        );
+    limits.min().map(|(_, kmh)| kmh)
 }
 
 struct Draft<'a> {

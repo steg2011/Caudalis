@@ -41,6 +41,15 @@ runs out with both sites out of reach; a field processor starts with nothing sav
 - A9. State saved by the previous release has no mark, so it counts as known. A field processor
   that connects to a site of the previous release drops its marks and shows defaults, as that
   release did, because nobody would ever send `SHOW_DEFAULT` (INV-29).
+- A10. A proposal allows for the plans that skipped a sign it uses: its limit there is at most one
+  step above the first limit of such a plan further on. Without this, a plan for another incident
+  would put 80 on a sign that was blank before 40 (INV-13). No other proposal changes.
+- A11. The other way round stays open. If a plan holds a sign that a later plan skipped, the sign
+  goes on showing the earlier plan's value when it comes back, and the operator gets the alarm. It
+  can be more than one step above the later plan's next limit. Blank would win only if it also
+  took away a closed lane or a text of the earlier plan, which is worse. For people to decide.
+- A12. A sign that has left the road can only be released (spec 011, A8), so it gets no blank claim
+  and no `SHOW_DEFAULT` while a plan still names it. It keeps what it shows until that plan ends.
 
 ## Invariants touched
 
@@ -68,7 +77,9 @@ runs out with both sites out of reach; a field processor starts with nothing sav
 - [x] AC5 (INV-33): in the simulator, for each of the three cases, no device shows its default.
   Test: `inv_33_*` in `crates/sim/tests/plans.rs`, and the display checker over all seeds.
 - [x] AC6 (INV-13): the checker compares consecutive lit signs, and no longer excuses signs that
-  came back. Test: `inv_13_*` in `crates/sim/tests/checkers.rs`.
+  came back, but for the case of A11. A proposal allows for signs that others skipped (A10).
+  Tests: `inv_13_*` in `crates/sim/tests/checkers.rs`, and `inv_13_33_*` in
+  `crates/control/tests/plan.rs`.
 - [x] AC7 (INV-29): a site and a field processor of the previous release work with this one.
   Test: the mixed-release seeds, and `inv_29_33_*` in `crates/fp-agent/tests/slots.rs`.
 - [x] AC8: every driver must show blank. Test: the conformance check of `crates/plugin-sdk`.
@@ -83,16 +94,25 @@ runs out with both sites out of reach; a field processor starts with nothing sav
 
 ## Handoff
 
-- **Done:** all plan steps. `just check`, `just sim`, `just integration` and `just lab-test` pass.
-- **Next:** nothing in this spec.
-- **Failing:** nothing.
+- **Done:** all plan steps. `just check`, 5,000 seeds and `just integration` pass.
+- **Next:** pull request 33 has to be green, and is then merged.
+- **Failing:** at 20c2211 `inv_15_26_the_lab_plays_outages` failed twice in CI at "the cabinet has heard it". The test
+  wanted a line of `cabinet signs` to end after the override, but a sign whose mark is not taken away yet has
+  more to say there. The test has been changed, and only CI can tell whether that was all.
 - **Blocked:** nothing.
 - **For people to decide:** what a blank speed sign means to a driver (ADR 0013 asks for the first
-  customer to confirm it).
+  customer to confirm it), and whether a speed sign should go blank if the latest plan skipped it
+  but an earlier one did not (A11).
 - **Known limits:**
   - A sign that a cabinet could not reach the centre for may show its default for the round trip
     between its return and the blank claim, if it kept no claim and its hold had not run out: the
     cabinet cannot know that a plan has skipped it.
   - The hold runs only while no site is connected. If gateways answer but nobody holds the lease,
     signs keep what they show.
+  - A sign of an earlier plan that a later plan skipped can break the step of INV-13 (A11).
+  - A node that takes over before it has heard that a plan was cleared may hold signs blank for that
+    plan until it hears of it. That takes seconds, and only blank is ever sent.
+  - A node of the release before cannot read blank, and takes a blank claim for a sign that follows
+    the plan. If it takes over during an upgrade, it does not repeat the alarm for a sign that lost
+    its part, and it keeps a plan that no sign follows any more until somebody clears it.
   - With a field processor or a node of the release before, INV-33 holds only as far as A9 says.

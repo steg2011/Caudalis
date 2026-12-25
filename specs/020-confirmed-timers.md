@@ -46,7 +46,7 @@ They stay settings.
   `crates/sim/tests/plans.rs`. With a shorter algorithm hold the fallback is seen:
   `inv_16_both_sites_unreachable`.
 - [x] AC4 (INV-19): the alarm of a plan that is not acknowledged comes after 5 s. Test:
-  `inv_19_an_alarm_when_a_field_processor_is_lost_during_confirmation` in `crates/sim/tests/plans.rs`.
+  `inv_19_the_alarm_names_every_sign_that_has_not_confirmed` in `crates/sim/tests/plans.rs`.
 
 ## Plan
 

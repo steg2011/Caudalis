@@ -263,6 +263,50 @@ proptest! {
         prop_assert_eq!(text(events.clone()), text(events));
     }
 
+    /// INV-13 and INV-33: the same if signs fail and come back between the plans. One that every
+    /// plan skipped is blank, and does not count. One that an earlier plan holds and the latest
+    /// skipped may be too high for what follows: the operator is told of it (spec 019, A11).
+    #[test]
+    fn inv_13_33_no_drop_when_signs_come_back(
+        steps in prop::collection::vec((any_incident(), any_devices()), 0..5),
+        cleared in any::<prop::sample::Index>(),
+    ) {
+        let corridor = &fixture::road().corridors[fixture::CORRIDOR];
+        let mut state = PlanState { road: fixture::road(), ..PlanState::default() };
+        let mut plans: Vec<Proposal> = Vec::new();
+        for (incident, broken) in steps {
+            let active = plans.iter().enumerate();
+            state.active = active.map(|(n, p)| (format!("p{n}").as_str().into(), values(p))).collect();
+            state.unavailable = broken;
+            plans.extend(step(state.clone(), PlanEvent::Incident(incident)).1);
+        }
+        // Clearing one uncovers nothing that the others did not allow for.
+        for without in [None, (!plans.is_empty()).then(|| cleared.index(plans.len()))] {
+            let left = plans.iter().enumerate().filter(|(n, _)| Some(*n) != without);
+            let left: Vec<_> = left.map(|(_, plan)| plan).collect();
+            let limits: Vec<(u32, bool)> = corridor.gantries.iter()
+                .filter_map(|g| g.speed.as_ref())
+                .filter_map(|sign| {
+                    let latest = left.iter().rfind(|p| p.devices.contains_key(sign) || p.skipped.contains(sign));
+                    let excused = latest.is_some_and(|p| p.skipped.contains(sign));
+                    let claims = left.iter().filter_map(|p| p.devices.get(sign));
+                    let speeds = claims.filter_map(|p| match p.value.value {
+                        Some(Value::SpeedKmh(kmh)) => Some(kmh),
+                        _ => None,
+                    });
+                    match speeds.min() {
+                        None if excused => None,
+                        limit => Some((limit.unwrap_or(corridor.normal_kmh), excused)),
+                    }
+                })
+                .collect();
+            for pair in limits.windows(2) {
+                let ((from, excused), (to, _)) = (pair[0], pair[1]);
+                prop_assert!(excused || from <= to + corridor.max_step_kmh, "{limits:?}");
+            }
+        }
+    }
+
     /// INV-13: on the signs that work, any number of plans together never drop the limit by
     /// more than one step.
     #[test]

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bc0070273a3db54f5ecafc3924ee9d1781b88847dbf32fd20b9c9868d5c5563a # shrinks to steps = [(Incident { id: i1, kind: Accident, corridor: north, position_m: 2000, blocked_lanes: {} }, {s3}), (Incident { id: i1, kind: Breakdown, corridor: north, position_m: 2000, blocked_lanes: {} }, {})], cleared = Index(0)
+cc 0601da308b2c0385d4c0c5feacfae40c305edfd7b6590c64bec454c072e4a19a # shrinks to steps = [(Incident { id: i1, kind: Accident, corridor: north, position_m: 4000, blocked_lanes: {} }, {}), (Incident { id: i1, kind: Breakdown, corridor: north, position_m: 4000, blocked_lanes: {} }, {s7})], cleared = Index(0)

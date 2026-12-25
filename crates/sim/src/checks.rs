@@ -3,6 +3,7 @@ use std::fmt;
 
 use caudalis_core::{CommandId, CommandStatus};
 use caudalis_proto::field::{AckResult, CommandAction, OutputValue};
+use caudalis_proto::log::event::Change;
 use caudalis_proto::{DeviceId, Timestamp};
 
 use crate::displays::displays;
@@ -216,21 +217,32 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
 /// INV-18, INV-19 and INV-32: a plan command leaves only at the moment an operator confirms
 /// or clears that plan on that node.
 ///
-/// Blank for a sign that the plan does not know may come later (INV-33), and may go later.
+/// Blank for a sign that the plan does not know may come later (INV-33), and may go later. It
+/// comes from any node that is not yet told that the plan was cleared.
 fn plans(history: &History, found: &mut Vec<Violation>) {
     let mut confirmed = None;
     let mut cleared = None;
-    let mut in_force = BTreeSet::new();
+    let mut ever = BTreeSet::new();
+    let mut over = BTreeSet::new();
     let mut blank = BTreeSet::new();
     for Entry { at, event } in &history.entries {
         match event {
             Event::Confirmed { node, plan } => {
                 confirmed = Some((*at, node, plan.as_str()));
-                in_force.insert(plan.as_str());
+                ever.insert(plan.as_str());
             }
             Event::Cleared { node, plan } => {
                 cleared = Some((*at, node, plan.as_str()));
-                in_force.remove(plan.as_str());
+                over.insert((node, plan.to_string()));
+            }
+            Event::Logged { node, record } => {
+                let event = record.read().ok();
+                let deleted = event.filter(|e| matches!(e.change, Some(Change::Deletion(_))));
+                if let Some(plan) =
+                    deleted.and_then(|e| e.entity_id.strip_prefix("plan/").map(str::to_owned))
+                {
+                    over.insert((node, plan));
+                }
             }
             Event::Issued { node, command } => {
                 let Some(plan) = &command.plan else { continue };
@@ -239,7 +251,7 @@ fn plans(history: &History, found: &mut Vec<Violation>) {
                 let part = (plan.plan_id.as_str(), command.device_id.as_str());
                 let of_blank = if command.value.as_ref().is_some_and(OutputValue::is_blank) {
                     blank.insert(part);
-                    in_force.contains(part.0)
+                    ever.contains(part.0) && !over.contains(&(node, plan.plan_id.clone()))
                 } else {
                     release && blank.contains(&part)
                 };

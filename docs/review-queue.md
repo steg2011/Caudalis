@@ -406,6 +406,12 @@ value it takes one from the configuration.
 - **Confirm:** how INV-13 is read. The step is measured across blank signs, from one lit sign to the next. If a
   sign has lost its part of a plan, that plan is no longer fully acknowledged, so the hole that it leaves is
   reported by an alarm and is not a breach.
+- **Confirm:** 019 A11, a gap that is left. An earlier plan holds a speed sign, and a later plan skipped it because
+  it was dark. When it comes back it shows the earlier plan's limit, which can be more than one step above the
+  later plan's next one. The operator gets the alarm. Blank would close the gap for speeds, but the same rule
+  would take away a closed lane or a text that the earlier plan still wants.
+- **Confirm:** 019 A10, a change to how proposals are worked out: next to a plan that skipped a sign, the limit on
+  that sign can be lower than the table of responses says.
 - **Read first:** `crates/core/src/site/blank.rs`, then `change` and `on_connect` in `crates/fp-agent/src/agent.rs`.
 
 ## The timers, spec 020: pull request 34

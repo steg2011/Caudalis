@@ -71,6 +71,8 @@ It is green for every merge in the table. The simulation with many seeds is run 
 
 - `inv_18_26_the_history_tells_what_happened` (lab). It believed a node that had just started and said that its
   history was well, before the database had been asked. The node was wrong, and is corrected.
+- `the_sample_keeps_to_the_contract` (slow tier). One answer took more than 300 ms while two installations and three
+  other tests shared the machine of CI. The tests of the sample driver now take turns with the installations.
 - `an_agent_without_a_site_lives_and_is_not_ready`. It expected telemetry to wait for exactly 0 seconds, and failed in
   the ARM emulator. The test was wrong.
 - `inv_28_30_an_upgrade_goes_from_one_site_to_the_other` (lab). The database was called healthy before it took
@@ -91,6 +93,10 @@ messages cut down to an earlier schema, because there is no previous release (00
 - No real sign protocol, no operator UI, no signed plugins, no break-glass procedure: out of scope or undecided.
 - A blank sign can stand inside a speed taper (ADR 0013). What that means to a driver has to be confirmed with the
   first road authority.
+- A speed sign that an earlier plan holds and a later plan skipped can be more than one step above the next limit
+  when it comes back. The operator gets the alarm for the sign, and has to decide (019 A11).
+- During an upgrade, a node of the release before that takes over does not repeat the alarm for a sign that has lost
+  its part of a plan, because it cannot read the blank claim that the sign has instead (019).
 - A missing member of the lease store shows in the metric `caudalis_lease_store_answers` only. Operators and `caudalis
   status` say nothing of it.
 - In the runbooks, "Three members are lost for good", "Both sites are gone", "Change an authority", "Replace a
@@ -494,6 +500,9 @@ drivers see: look at them first.
 - A7 If no sign holds a plan after an outage, the plan is deleted with its alarm, and the signs show their defaults.
 - A8 A device that a new configuration adds to a running field processor starts blank as well.
 - A9 State saved by the previous release counts as known, and a site of that release leaves no sign blank.
+- A10 A proposal's limit on a sign that a plan in force skipped is at most one step above that plan's next limit.
+- **A11** A sign that an earlier plan holds and a later plan skipped goes on showing the earlier plan's value.
+- A12 A sign that has left the road is not blanked or set to its default while a plan still names it.
 
 ### Spec 020: The timers that the owner confirmed (`specs/020-confirmed-timers.md`)
 

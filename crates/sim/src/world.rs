@@ -988,6 +988,16 @@ impl World {
     /// signs. For use when all has been quiet for a while.
     pub fn record_knowledge(&mut self) {
         let mut known = Vec::new();
+        if let Some(node) = self.controller()
+            && let Some(site_node) = self.nodes.get(&node)
+        {
+            let left = |sign: &&DeviceId| !site_node.core.may_set(sign);
+            let left = self.road.signs().filter(left).cloned();
+            known.extend(left.map(|device| Event::OffRoad {
+                node: node.clone(),
+                device,
+            }));
+        }
         for (node, site_node) in &self.nodes {
             let projection = site_node.core.projection();
             known.push(Event::Entities {
