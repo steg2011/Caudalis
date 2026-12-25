@@ -18,8 +18,14 @@ pub struct RoadModel {
 /// One direction of travel on one road.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Corridor {
-    /// The speed limit when nothing is wrong, which is also the signs' default display.
+    /// The speed limit at the start when nothing is wrong, which is also the signs' default
+    /// display. `limits` says where it changes.
     pub normal_kmh: u32,
+    /// The normal limit from each of these positions on, in metres from the start.
+    pub limits: BTreeMap<u32, u32>,
+    /// How far before an incident or a queue the nearest speed sign may be to respond to it.
+    /// `None` for any distance.
+    pub max_distance_m: Option<u32>,
     /// The most the limit may drop from one sign to the next (INV-13).
     pub max_step_kmh: u32,
     /// How many lanes there are.
@@ -28,6 +34,39 @@ pub struct Corridor {
     pub gantries: Vec<Gantry>,
     /// The detector stations, with their distance in metres from the start.
     pub stations: BTreeMap<DeviceId, u32>,
+    /// Where its traffic goes on, if this is a ramp onto another corridor.
+    pub joins: Option<Join>,
+    /// Signs that always show the same. For people to see: nothing is worked out from them.
+    pub static_signs: Vec<StaticSign>,
+}
+
+/// Where a ramp enters another corridor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Join {
+    /// How long the ramp is, in metres.
+    pub length_m: u32,
+    /// The corridor it enters.
+    pub corridor: CorridorId,
+    /// Metres from the start of that corridor.
+    pub position_m: u32,
+}
+
+/// A sign that always shows the same.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StaticSign {
+    /// Metres from the start of the corridor.
+    pub position_m: u32,
+    /// What is on it.
+    pub plate: Plate,
+}
+
+/// What a static sign shows.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Plate {
+    /// A speed limit in km/h.
+    Limit(u32),
+    /// Words.
+    Text(String),
 }
 
 /// Signs at one place on a corridor.
@@ -44,6 +83,22 @@ pub struct Gantry {
 }
 
 impl Corridor {
+    /// The speed limit at a place when nothing is wrong.
+    pub fn normal_at(&self, position_m: u32) -> u32 {
+        let before = self.limits.range(..=position_m).next_back();
+        before.map_or(self.normal_kmh, |(_, kmh)| *kmh)
+    }
+
+    /// The speed signs with their positions, in the direction of travel.
+    pub(crate) fn speed_signs(&self) -> Vec<(u32, &DeviceId)> {
+        let signs = self.gantries.iter();
+        let mut signs: Vec<_> = signs
+            .filter_map(|g| Some((g.position_m, g.speed.as_ref()?)))
+            .collect();
+        signs.sort_unstable();
+        signs
+    }
+
     /// The same number for the same corridor, in every release (spec 011, A10). A release that
     /// gives corridors something new must leave it out while it is not used.
     pub fn digest(&self) -> u64 {
@@ -75,6 +130,27 @@ impl Corridor {
         for (station, position) in &self.stations {
             add(*position, station.as_str());
         }
+        // From here on, only what a release before spec 031 could not have (031 A11).
+        for (position, kmh) in &self.limits {
+            add(*position, "limit");
+            add(*kmh, "");
+        }
+        if let Some(metres) = self.max_distance_m {
+            add(metres, "max-distance");
+        }
+        if let Some(join) = &self.joins {
+            add(join.length_m, "joins");
+            add(join.position_m, join.corridor.as_str());
+        }
+        let mut plates: Vec<_> = self.static_signs.iter().collect();
+        plates.sort();
+        for sign in plates {
+            add(sign.position_m, "static");
+            match &sign.plate {
+                Plate::Limit(kmh) => add(*kmh, "limit"),
+                Plate::Text(text) => add(0, text),
+            }
+        }
         hash
     }
 
@@ -91,6 +167,55 @@ impl Corridor {
 }
 
 impl RoadModel {
+    /// Two speed signs that traffic passes one after the other, on whose way the normal limit
+    /// drops by more than the largest step. INV-13 cannot hold on such a road.
+    pub fn too_steep(&self) -> Option<(&DeviceId, &DeviceId)> {
+        self.corridors.values().find_map(|corridor| {
+            corridor.speed_signs().into_iter().find_map(|(at, sign)| {
+                let (kmh, next) = self.next_speed_sign(corridor, at.checked_add(1)?)?;
+                let most = kmh.saturating_add(corridor.max_step_kmh);
+                (corridor.normal_at(at) > most).then_some((sign, next))
+            })
+        })
+    }
+
+    /// The ramps onto the last of these corridors, up to a position and nearest to it first, with
+    /// where they join. Not those among the corridors themselves, which would lead in a circle.
+    pub(crate) fn ramps_onto<'a>(
+        &'a self,
+        seen: &[&CorridorId],
+        end_m: u32,
+    ) -> Vec<(&'a CorridorId, u32, &'a Corridor)> {
+        let ramps = self.corridors.iter().filter(|(id, _)| !seen.contains(id));
+        let mut ramps: Vec<_> = ramps
+            .filter_map(|(id, ramp)| {
+                let join = ramp.joins.as_ref()?;
+                let here = Some(&&join.corridor) == seen.last() && join.position_m <= end_m;
+                here.then_some((id, join.position_m, ramp))
+            })
+            .collect();
+        ramps.sort_by_key(|(_, at, _)| std::cmp::Reverse(*at));
+        ramps
+    }
+
+    /// The first speed sign from a position on, and its normal limit. Ramps lead on.
+    fn next_speed_sign<'a>(
+        &'a self,
+        mut corridor: &'a Corridor,
+        mut from_m: u32,
+    ) -> Option<(u32, &'a DeviceId)> {
+        // Ramps that lead in a circle end the search.
+        for _ in &self.corridors {
+            let mut signs = corridor.speed_signs().into_iter();
+            if let Some((at, sign)) = signs.find(|(at, _)| *at >= from_m) {
+                return Some((corridor.normal_at(at), sign));
+            }
+            let join = corridor.joins.as_ref()?;
+            (corridor, from_m) = (self.corridors.get(&join.corridor)?, join.position_m);
+        }
+        None
+    }
+
     /// Every sign on every corridor.
     pub fn signs(&self) -> impl Iterator<Item = &DeviceId> {
         let gantries = self.corridors.values().flat_map(|c| &c.gantries);
@@ -184,6 +309,29 @@ mod tests {
         let mut turned = corridor();
         turned.gantries.reverse();
         assert_eq!(turned.digest(), digest);
+        let join = |position_m| Join {
+            length_m: 5,
+            corridor: "x".into(),
+            position_m,
+        };
+        type Change = Box<dyn Fn(&mut Corridor)>;
+        let more: Vec<Change> = vec![
+            Box::new(|c| _ = c.limits.insert(5, 80)),
+            Box::new(|c| _ = c.limits.insert(5, 90)),
+            Box::new(|c| _ = c.limits.insert(6, 80)),
+            Box::new(|c| c.max_distance_m = Some(5)),
+            Box::new(|c| c.max_distance_m = Some(6)),
+            Box::new(move |c| c.joins = Some(join(5))),
+            Box::new(move |c| c.joins = Some(join(6))),
+            Box::new(|c| c.static_signs = vec![plate(5, Plate::Limit(80))]),
+            Box::new(|c| c.static_signs = vec![plate(5, Plate::Limit(90))]),
+            Box::new(|c| c.static_signs = vec![plate(5, Plate::Text("80".into()))]),
+        ];
+        let more = more.iter().map(|change| {
+            let mut corridor = corridor();
+            change(&mut corridor);
+            corridor.digest()
+        });
         let changes: [fn(&mut Corridor); 10] = [
             |c| c.normal_kmh += 1,
             |c| c.max_step_kmh += 1,
@@ -202,7 +350,73 @@ mod tests {
             corridor.digest()
         });
         let different: std::collections::BTreeSet<_> =
-            digests.into_iter().chain([digest]).collect();
-        assert_eq!(different.len(), 11);
+            digests.into_iter().chain(more).chain([digest]).collect();
+        assert_eq!(different.len(), 21);
+        // Nor does it matter in which order static signs were written down.
+        let signs = [plate(5, Plate::Limit(80)), plate(4, Plate::Limit(80))];
+        let of = |signs: Vec<StaticSign>| {
+            let mut corridor = corridor();
+            corridor.static_signs = signs;
+            corridor.digest()
+        };
+        assert_eq!(of(signs.to_vec()), of(signs.into_iter().rev().collect()));
+    }
+
+    fn plate(position_m: u32, plate: Plate) -> StaticSign {
+        StaticSign { position_m, plate }
+    }
+
+    #[test]
+    fn the_normal_limit_is_that_of_the_place() {
+        let mut road = road();
+        let corridor = road.corridors.get_mut(crate::fixture::CORRIDOR).unwrap();
+        corridor.limits = [(1_000, 80), (2_000, 110)].into();
+        let limits = [0, 999, 1_000, 1_999, 2_000, 9_999].map(|at| corridor.normal_at(at));
+        assert_eq!(limits, [100, 100, 80, 80, 110, 110]);
+    }
+
+    /// Spec 031, A2.
+    #[test]
+    fn a_road_that_is_too_steep_is_found() {
+        let ids = |road: &RoadModel| {
+            let pair = road.too_steep()?;
+            Some((pair.0.as_str().to_owned(), pair.1.as_str().to_owned()))
+        };
+        let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+        let mut road = road();
+        let north = crate::fixture::CORRIDOR;
+        assert_eq!(ids(&road), None);
+        // Signs stand every 500 m.
+        road.corridors.get_mut(north).unwrap().limits = [(1_100, 80), (2_100, 110)].into();
+        assert_eq!(ids(&road), None);
+        road.corridors.get_mut(north).unwrap().limits = [(1_100, 79)].into();
+        assert_eq!(ids(&road), pair("s2", "s3"));
+
+        // A ramp of 100 that enters where the next sign has 79.
+        road.corridors.get_mut(north).unwrap().normal_kmh = 90;
+        let mut ramp = road.corridors[north].clone();
+        (ramp.normal_kmh, ramp.limits) = (100, [].into());
+        ramp.gantries.truncate(1);
+        ramp.gantries[0].speed = Some("r".into());
+        ramp.joins = Some(Join {
+            length_m: 600,
+            corridor: north.into(),
+            position_m: 1_500,
+        });
+        road.corridors.insert("ramp".into(), ramp);
+        assert_eq!(ids(&road), pair("r", "s3"));
+        let joins = |road: &mut RoadModel, corridor: &str| {
+            let join = Join {
+                length_m: 600,
+                corridor: corridor.into(),
+                position_m: 1_000,
+            };
+            road.corridors.get_mut("ramp").unwrap().joins = Some(join);
+        };
+        joins(&mut road, north);
+        assert_eq!(ids(&road), None);
+        // In a circle, with no sign on it.
+        joins(&mut road, "ramp");
+        assert_eq!(ids(&road), None);
     }
 }

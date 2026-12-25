@@ -412,3 +412,19 @@ value it takes one from the configuration.
   as before on signs of the freeway. No code of a program changed.
 - **Confirm:** 030 A10 (three made-up cabinets, two of them with about 50 signs each) and A16.
 - **Read first:** `deploy/lab/road.conf` and the names at the top of `crates/integration/tests/compose.rs`.
+
+## The road model, spec 031: limits by place, a largest distance, ramps and static signs: pull request 37
+
+- **Added:** four optional lines of a road file: `limit`, `max-distance`, `joins` and `static`. A road without them does what
+  it did, with the same digest. The planner, queue protection and the check of INV-13 in the simulator changed.
+- **Confirm:** 031 A4. The distance decides whether speed signs respond at all. Once one does, the limit goes on rising
+  step by step beyond that distance, because INV-13 forbids 110 straight before 40.
+- **Confirm:** 5 km as the largest distance on the freeway. It is PROVISIONAL (031 A5).
+- **Decide:** whether lane-use and message signs need a largest distance as well. They have none (031 A6), so an accident at
+  40 km outbound still closes a lane at the last lane-use sign, 30 km before it.
+- **Decide:** whether an incident on the carriageway should close the lane-use sign of a ramp (031 A8), and what one on an
+  exit ramp does to the carriageway (031 A9).
+- **Known limit:** queue protection works on one corridor at a time. A queue just after the Crafers ramp sets 60 on the
+  carriageway, and `VSS-170` on the ramp, 242 m before that sign, goes on showing 90.
+- **Before an upgrade:** a release older than this one refuses a road file with the new lines (031 A11).
+- **Read first:** `Respond` in `crates/control/src/plan.rs`, then `crates/control/tests/zones.rs`.

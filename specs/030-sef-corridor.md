@@ -16,8 +16,8 @@ signs. The simulator and the lab run on it, and golden files say what is propose
 
 - Control of the real freeway. Nothing here is connected to anything, and cabinets, lanes and message signs are
   assumptions.
-- Ramps. The road model has no place for them.
-- Changes to the road model in `crates/control`. "What the road model cannot say" lists what is missing.
+- Ramps, and changes to the road model in `crates/control`. `specs/031-road-model.md` made them later, and replaces A3,
+  A6, A11 and A12 below.
 
 ## The data
 
@@ -66,7 +66,7 @@ signs. The simulator and the lab run on it, and golden files say what is propose
 
 ## What the road model cannot say
 
-For the owner. None of it is decided here.
+The owner asked for 1, 2 and 4 on 25 December 2026: `specs/031-road-model.md`. 3 is still open.
 
 1. **One normal limit for a corridor.** Inbound the published limits are 110, 100, 90 and 80. A taper that ends at
    the normal limit of 90 leaves signs further up at 90 as well, where 110 is published.
@@ -86,7 +86,7 @@ For the owner. None of it is decided here.
 ## Acceptance criteria
 
 - [x] AC1: Every published site in the cuts is on the road or is left out with a reason, and nothing else on the
-  road looks like a published one. Test: `every_published_sign_is_on_the_road_or_left_out`.
+  road looks like a published one. Test: `every_published_sign_is_on_the_road`.
 - [x] AC2: The committed road is what `build.py` makes of the cuts. Test: `scripts/test-sef.sh`.
 - [x] AC3 (INV-17): Golden plans for incidents on both carriageways. Test: `inv_17_golden_sef_*`.
 - [x] AC4 (INV-13): Wherever an incident is, no plan shows more than the published limit, and neighbouring signs differ
@@ -105,7 +105,7 @@ For the owner. None of it is decided here.
 
 - **Done:** step 1: `data/sef/` has the cuts, the notice, the road and the golden plans. Step 2: `crates/sim/src/sef.rs`
   makes a world of it, and `just sim` runs it. Step 3: the lab runs on it.
-- **Next:** nothing, until the owner has decided what "What the road model cannot say" asks.
+- **Next:** nothing here. `specs/031-road-model.md` goes on with the road model.
 - **Failing:** nothing.
 - **Measured:** 1,000 random seeds on the freeway, and 200 on mixed releases, on 2026-12-25, broke no rule.
 - **Blocked:** nothing. Another session changes the simulator and the planner at the same time (ADRs 0013 to 0016). When a

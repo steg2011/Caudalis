@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use caudalis_control::{Corridor, Gantry, RoadModel};
+use caudalis_control::{Corridor, Gantry, Join, Plate, RoadModel, StaticSign};
 use caudalis_gateway::Routes;
 use caudalis_host::{BadSettings, Line, Once, read_settings, token};
 use caudalis_proto::{CorridorId, DeviceId};
@@ -13,6 +13,8 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
     let mut routes = Routes::new();
     // Every device on a road, and the line that puts it there.
     let mut placed: Vec<(DeviceId, Line)> = Vec::new();
+    // Every ramp, and the line that says where it leads.
+    let mut ramps: Vec<(CorridorId, Line)> = Vec::new();
     for line in read_settings(text)? {
         match line.key() {
             "version" => {
@@ -25,6 +27,10 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
                     normal_kmh: at_least_one(&line, normal)?,
                     max_step_kmh: at_least_one(&line, step)?,
                     lanes: line.parse(lanes)?,
+                    limits: BTreeMap::new(),
+                    max_distance_m: None,
+                    joins: None,
+                    static_signs: Vec::new(),
                     gantries: Vec::new(),
                     stations: Default::default(),
                 };
@@ -32,6 +38,50 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
                 if road.corridors.insert(id, corridor).is_some() {
                     return Err(line.wrong("this corridor is there already"));
                 }
+            }
+            "limit" => {
+                let [id, from, kmh] = line.exactly()?;
+                let corridor = corridor(&mut road, &line, id)?;
+                let (from, kmh) = (line.parse(from)?, at_least_one(&line, kmh)?);
+                if corridor.limits.insert(from, kmh).is_some() {
+                    return Err(line.wrong("a second limit from one place on"));
+                }
+            }
+            "max-distance" => {
+                let [id, metres] = line.exactly()?;
+                let corridor = corridor(&mut road, &line, id)?;
+                let metres = at_least_one(&line, metres)?;
+                if corridor.max_distance_m.replace(metres).is_some() {
+                    return Err(line.wrong("this corridor has one already"));
+                }
+            }
+            "joins" => {
+                let [id, length, onto, position] = line.exactly()?;
+                corridor(&mut road, &line, onto)?;
+                let join = Join {
+                    length_m: line.parse(length)?,
+                    corridor: onto.into(),
+                    position_m: line.parse(position)?,
+                };
+                if corridor(&mut road, &line, id)?
+                    .joins
+                    .replace(join)
+                    .is_some()
+                {
+                    return Err(line.wrong("this corridor leads somewhere already"));
+                }
+                ramps.push((id.into(), line));
+            }
+            "static" => {
+                let [id, position, kind, shows] = line.exactly()?;
+                let plate = match kind {
+                    "limit" => Plate::Limit(at_least_one(&line, shows)?),
+                    "text" => Plate::Text(shows.to_owned()),
+                    _ => return Err(line.wrong(format!("{kind:?}: use limit or text"))),
+                };
+                let position_m = line.parse(position)?;
+                let sign = StaticSign { position_m, plate };
+                corridor(&mut road, &line, id)?.static_signs.push(sign);
             }
             "gantry" => {
                 let ([id, position], signs) = line.first()?;
@@ -89,7 +139,48 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
             problem: format!("{device} is wired, but not on any road"),
         });
     }
+    for (id, line) in &ramps {
+        check_ramp(&road, id, line)?;
+    }
+    if let Some((sign, next)) = road.too_steep() {
+        return Err(BadSettings {
+            line: 0,
+            problem: format!(
+                "the normal limit drops from {sign} to {next} by more than the largest step"
+            ),
+        });
+    }
     Ok((road, routes))
+}
+
+/// Everything on a ramp is before its end, and it does not lead back to itself (spec 031, A8).
+fn check_ramp(road: &RoadModel, id: &CorridorId, line: &Line) -> Result<(), BadSettings> {
+    let joins = |id: &CorridorId| road.corridors.get(id).and_then(|c| c.joins.as_ref());
+    let Some((ramp, end)) = road.corridors.get(id).zip(joins(id).map(|j| j.length_m)) else {
+        return Ok(());
+    };
+    let gantries = ramp.gantries.iter().map(|g| g.position_m);
+    let signs = ramp.static_signs.iter().map(|s| s.position_m);
+    let ramps = road.corridors.values().filter_map(|c| c.joins.as_ref());
+    let ramps = ramps.filter(|join| join.corridor == *id);
+    let places = gantries.chain(signs).chain(ramp.stations.values().copied());
+    let mut places = places
+        .chain(ramp.limits.keys().copied())
+        .chain(ramps.map(|join| join.position_m));
+    if let Some(place) = places.find(|place| *place > end) {
+        return Err(line.wrong(format!("something is at {place}, after the end of {id}")));
+    }
+    let mut next = id;
+    for _ in &road.corridors {
+        match joins(next) {
+            Some(join) if join.corridor == *id => {
+                return Err(line.wrong(format!("{id} leads back to itself")));
+            }
+            Some(join) => next = &join.corridor,
+            None => break,
+        }
+    }
+    Ok(())
 }
 
 /// Why two versions cannot run side by side: a device is on one field processor in the one and on
@@ -204,6 +295,40 @@ mod tests {
                 "wired already",
             ),
             ("tunnel t", "no such setting"),
+            ("limit n 100", "3 words expected"),
+            ("limit n 100 0", "zero"),
+            ("limit s 100 80", "no corridor s"),
+            ("limit n 100 80\nlimit n 100 90", "line 4: limit: a second"),
+            ("max-distance n 0", "zero"),
+            ("max-distance n 5\nmax-distance n 6", "one already"),
+            ("joins n 5 m 5", "no corridor m"),
+            ("joins m 5 n 5", "no corridor m"),
+            ("joins n 5 n 5", "line 3: joins: n leads back"),
+            (
+                "corridor m 100 20 2\njoins n 5 m 5\njoins n 5 m 6",
+                "somewhere already",
+            ),
+            ("corridor m 100 20 2\njoins n 5 m 5\njoins m 5 n 5", "back"),
+            (
+                "corridor m 100 20 2\njoins m 5 n 5\nstatic m 6 text X",
+                "at 6, after the end of m",
+            ),
+            (
+                "corridor m 100 20 2\njoins m 5 n 5\ncorridor o 100 20 2\njoins o 5 m 6",
+                "at 6, after the end of m",
+            ),
+            ("static n 5 limit 0", "zero"),
+            ("static n 5 door 1", "door"),
+            (
+                "limit n 150 79\ngantry n 100 speed s\ngantry n 200 speed t\n\
+                 field-processor f s t",
+                "from s to t by more",
+            ),
+            (
+                "corridor m 121 20 2\njoins m 150 n 90\ngantry m 100 speed s\n\
+                 gantry n 100 speed t\nfield-processor f s t",
+                "from s to t by more",
+            ),
             ("canary c", "c is not wired"),
             ("canary c\ncanary d\nfield-processor f c d", "only once"),
             (
@@ -217,11 +342,45 @@ mod tests {
         assert!(read_road("corridor n 100 20 2").is_err());
     }
 
+    /// What the example says about the optional lines can be read, too.
+    #[test]
+    fn the_optional_lines_of_the_example_are_read() {
+        let example = include_str!("../../../deploy/config/road.conf");
+        let known = ["limit ", "max-distance ", "corridor ", "joins ", "static "];
+        let lines = example.lines().map(|line| {
+            let hidden = line.strip_prefix('#').unwrap_or(line);
+            let used = known.iter().any(|key| hidden.starts_with(key));
+            if used { hidden } else { line }
+        });
+        let (road, _) = read_road(&lines.collect::<Vec<_>>().join("\n")).unwrap();
+        let north = &road.corridors["north"];
+        assert_eq!((north.normal_at(1_200), north.static_signs.len()), (80, 2));
+        assert_eq!(north.max_distance_m, Some(5_000));
+        assert!(road.corridors["north-ramp"].joins.is_some());
+    }
+
+    /// Spec 031, AC6.
+    #[test]
+    fn limits_ramps_and_static_signs_are_read() {
+        let text = "version 1\ncorridor n 100 20 2\nlimit n 500 80\nmax-distance n 3000\n\
+                    static n 40 text \"LOW GEAR\"\nstatic n 50 limit 80\n\
+                    corridor ramp 60 20 1\njoins ramp 250 n 700\n";
+        let (road, _) = read_road(text).unwrap();
+        let north = &road.corridors["n"];
+        assert_eq!([499, 500].map(|at| north.normal_at(at)), [100, 80]);
+        assert_eq!((north.max_distance_m, &north.joins), (Some(3_000), &None));
+        let plates: Vec<_> = north.static_signs.iter().map(|s| s.plate.clone()).collect();
+        assert_eq!(plates, [Plate::Text("LOW GEAR".into()), Plate::Limit(80)]);
+        let join = road.corridors["ramp"].joins.clone().unwrap();
+        assert_eq!((join.length_m, join.position_m), (250, 700));
+        assert_eq!(join.corridor, "n".into());
+    }
+
     proptest! {
         #[test]
         fn no_file_makes_it_panic(
             lines in proptest::collection::vec(
-                "(version|corridor|gantry|station|field-processor)( n| [0-9]{1,12}| speed| lane| s| \"\")*",
+                "(version|corridor|gantry|station|field-processor|limit|joins|static|max-distance)( n| [0-9]{1,12}| speed| lane| s| \"\")*",
                 0..10,
             )
         ) {

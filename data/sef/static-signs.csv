@@ -1,162 +1,162 @@
-corridor,position_m,running_m,kind,text
-sef-inbound,238,73502,R4-1C,110
-sef-inbound,239,73501,R4-1C,110
-sef-inbound,4358,69382,R4-1A,110
-sef-inbound,4358,69382,R4-1A,110
-sef-inbound,10158,63582,R4-1C,110
-sef-inbound,10159,63581,R4-1C,110
-sef-inbound,19493,54247,R4-1C,110
-sef-inbound,19494,54246,R4-1C,110
-sef-inbound,27509,46231,R4-1B,110
-sef-inbound,27513,46227,R4-1B,110
-sef-inbound,27605,46135,R4-1A,110
-sef-inbound,28185,45555,R4-1C,110
-sef-inbound,28187,45553,R4-1C,110
-sef-inbound,41427,32313,R4-1B,110
-sef-inbound,41432,32308,R4-1B,110
-sef-inbound,45890,27850,R4-1B,110
-sef-inbound,45891,27849,R4-1A,110
-sef-inbound,49243,24497,R4-1C,110
-sef-inbound,49243,24497,R4-1C,110
-sef-inbound,56351,17389,steep descent,Very long steep descent 10km ahead
-sef-inbound,57329,16411,R4-1C,110
-sef-inbound,57329,16411,R4-1C,110
-sef-inbound,59229,14511,steep descent,Very long steep descent 7km ahead
-sef-inbound,60656,13084,R4-1C,110
-sef-inbound,60658,13082,R4-1C,110
-sef-inbound,62081,11659,R4-1,not given
-sef-inbound,62081,11659,R4-1,not given
-sef-inbound,62257,11483,steep descent,Very long steep descent 4km ahead
-sef-inbound,62528,11212,R4-1,not given
-sef-inbound,62529,11211,R4-1,not given
-sef-inbound,63023,10717,R4-1,not given
-sef-inbound,63025,10715,R4-1,not given
-sef-inbound,63522,10218,R4-1,not given
-sef-inbound,63522,10218,R4-1,not given
-sef-inbound,64073,9667,R4-1,not given
-sef-inbound,64246,9494,steep descent,Trucks & Buses Must Use Low Gear 2km Ahead Penalties Apply
-sef-inbound,64449,9291,R4-1,not given
-sef-inbound,64503,9237,R4-1,not given
-sef-inbound,64510,9230,R4-1,not given
-sef-inbound,64625,9115,R4-1,not given
-sef-inbound,64877,8863,R4-1,not given
-sef-inbound,65050,8690,steep descent,All Trucks and Buses Use Left Lane Ahead
-sef-inbound,65110,8630,steep descent,60 Ahead All Trucks and Buses 500m
-sef-inbound,65429,8311,R4-1,not given
-sef-inbound,65475,8265,steep descent,All Trucks and Buses Use Left Lane
-sef-inbound,65553,8187,steep descent,60 Ahead All Trucks and Buses 100m
-sef-inbound,65649,8091,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,65650,8090,R4-1C,60
-sef-inbound,65716,8024,steep descent,Long steep descent 500m Ahead Prepare to use low gear
-sef-inbound,65922,7818,R4-1,not given
-sef-inbound,66077,7663,steep descent,All Trucks and Buses Use Left Lane
-sef-inbound,66216,7524,steep descent,Very long steep descent Trucks & Buses Must Use Low Gear Next 7 km
-sef-inbound,66338,7402,R4-1,not given
-sef-inbound,66367,7373,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,66368,7372,R4-1C,60
-sef-inbound,66737,7003,steep descent,End All Trucks and Buses Use Left Lane
-sef-inbound,66877,6863,R4-1,not given
-sef-inbound,66905,6835,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,66907,6833,R4-1C,60
-sef-inbound,67399,6341,steep descent,Very long steep descent Trucks & Buses Must Use Low Gear Next 6.3 km
-sef-inbound,67663,6077,R4-1C,60
-sef-inbound,67664,6076,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,68406,5334,R4-1,not given
-sef-inbound,68467,5273,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,68468,5272,R4-1C,60
-sef-inbound,69016,4724,R4-1,not given
-sef-inbound,69047,4693,R4-1,not given
-sef-inbound,69111,4629,R4-1C,60
-sef-inbound,69113,4627,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,69752,3988,R4-1,not given
-sef-inbound,69784,3956,R4-1C,60
-sef-inbound,69786,3954,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,70049,3691,steep descent,Very long steep descent Trucks & Buses Must Use Low Gear Next 3.8 km
-sef-inbound,70306,3434,steep descent,Long Steep Descent Continues Next 3.4 km
-sef-inbound,70332,3408,R4-1,not given
-sef-inbound,70382,3358,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,70383,3357,R4-1C,60
-sef-inbound,71023,2717,R4-1,not given
-sef-inbound,71068,2672,R4-1,not given
-sef-inbound,71118,2622,R4-1C,60
-sef-inbound,71119,2621,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,71671,2069,steep descent,Steep Descent Continues into City
-sef-inbound,72086,1654,R4-1,not given
-sef-inbound,72118,1622,R4-1C,60
-sef-inbound,72119,1621,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,72346,1394,steep descent,Steep Descent Continues into City 1.4km Reduce Speed
-sef-inbound,72501,1239,R4-1,not given
-sef-inbound,72531,1209,R4-1C,60
-sef-inbound,72531,1209,steep descent,60 All Trucks and Buses Unless 40km/h Applies
-sef-inbound,72995,745,R4-1D,60
-sef-inbound,73140,600,R4-1C,60
-sef-outbound,180,180,R4-1B,60
-sef-outbound,230,230,R4-1B,60
-sef-outbound,466,466,R4-1B,100
-sef-outbound,466,466,R4-1B,100
-sef-outbound,556,556,R4-1,not given
-sef-outbound,560,560,R4-1,not given
-sef-outbound,626,626,R4-1B,60
-sef-outbound,762,762,R4-1B,60
-sef-outbound,1266,1266,R4-1,not given
-sef-outbound,1695,1695,R4-1,not given
-sef-outbound,1696,1696,R4-1,not given
-sef-outbound,1696,1696,R4-1,not given
-sef-outbound,2689,2689,R4-1,not given
-sef-outbound,2690,2690,R4-1,VMS
-sef-outbound,2966,2966,R4-1A,60
-sef-outbound,3360,3360,R4-1,VMS
-sef-outbound,3360,3360,R4-1,not given
-sef-outbound,3361,3361,R4-1,not given
-sef-outbound,3961,3961,R4-1,not given
-sef-outbound,3984,3984,R4-1,not given
-sef-outbound,4664,4664,R4-1,not given
-sef-outbound,4666,4666,R4-1,not given
-sef-outbound,5371,5371,R4-1,not given
-sef-outbound,5374,5374,R4-1,not given
-sef-outbound,6059,6059,R4-1,not given
-sef-outbound,6059,6059,R4-1,not given
-sef-outbound,6873,6873,R4-1,not given
-sef-outbound,6873,6873,R4-1,not given
-sef-outbound,6885,6885,R4-1,not given
-sef-outbound,7423,7423,R4-1,not given
-sef-outbound,7664,7664,R4-1,not given
-sef-outbound,8318,8318,R4-1,not given
-sef-outbound,8318,8318,R4-1,not given
-sef-outbound,8321,8321,R4-1,not given
-sef-outbound,8679,8679,R4-1,not given
-sef-outbound,8683,8683,R4-1,not given
-sef-outbound,8892,8892,R4-1,not given
-sef-outbound,9160,9160,R4-1,not given
-sef-outbound,9683,9683,R4-1,not given
-sef-outbound,9723,9723,R4-1C,110
-sef-outbound,9724,9724,R4-1C,110
-sef-outbound,14603,14603,R4-1C,110
-sef-outbound,14604,14604,R4-1C,110
-sef-outbound,16775,16775,R4-1A,80
-sef-outbound,26230,26230,R4-1C,110
-sef-outbound,26230,26230,R4-1C,110
-sef-outbound,30459,30459,R4-1C,110
-sef-outbound,30460,30460,R4-1C,110
-sef-outbound,31771,31771,R4-1B,110
-sef-outbound,31775,31775,R4-1B,110
-sef-outbound,45518,45518,R4-1B,110
-sef-outbound,45522,45522,R4-1B,110
-sef-outbound,46129,46129,R4-1A,110
-sef-outbound,46129,46129,R4-1A,110
-sef-outbound,46540,46540,R4-1C,110
-sef-outbound,46542,46542,R4-1C,110
-sef-outbound,55179,55179,R4-1C,110
-sef-outbound,55179,55179,R4-1C,110
-sef-outbound,70973,70973,R4-1C,80
-sef-outbound,70974,70974,R4-1C,80
-sef-outbound,70975,70975,R4-1B,110
-sef-outbound,71062,71062,R4-1C,110
-sef-outbound,71062,71062,R4-1C,110
-sef-outbound,71110,71110,R4-1A,80
-sef-outbound,72097,72097,R4-1A,80
-sef-outbound,72107,72107,R4-1C,80
-sef-outbound,72279,72279,R4-1C,110
-sef-outbound,72279,72279,R4-1C,80
-sef-outbound,72280,72280,R4-1C,110
-sef-outbound,72280,72280,R4-1C,80
+corridor,position_m,running_m,kind,published_text,on_road,shows
+sef-inbound,238,73502,R4-1C,110,limit,110
+sef-inbound,239,73501,R4-1C,110,limit,110
+sef-inbound,4358,69382,R4-1A,110,limit,110
+sef-inbound,4358,69382,R4-1A,110,limit,110
+sef-inbound,10158,63582,R4-1C,110,limit,110
+sef-inbound,10159,63581,R4-1C,110,limit,110
+sef-inbound,19493,54247,R4-1C,110,limit,110
+sef-inbound,19494,54246,R4-1C,110,limit,110
+sef-inbound,27509,46231,R4-1B,110,limit,110
+sef-inbound,27513,46227,R4-1B,110,limit,110
+sef-inbound,27605,46135,R4-1A,110,limit,110
+sef-inbound,28185,45555,R4-1C,110,limit,110
+sef-inbound,28187,45553,R4-1C,110,limit,110
+sef-inbound,41427,32313,R4-1B,110,limit,110
+sef-inbound,41432,32308,R4-1B,110,limit,110
+sef-inbound,45890,27850,R4-1B,110,limit,110
+sef-inbound,45891,27849,R4-1A,110,limit,110
+sef-inbound,49243,24497,R4-1C,110,limit,110
+sef-inbound,49243,24497,R4-1C,110,limit,110
+sef-inbound,56351,17389,steep descent,Very long steep descent 10km ahead,text,Very long steep descent 10km ahead
+sef-inbound,57329,16411,R4-1C,110,limit,110
+sef-inbound,57329,16411,R4-1C,110,limit,110
+sef-inbound,59229,14511,steep descent,Very long steep descent 7km ahead,text,Very long steep descent 7km ahead
+sef-inbound,60656,13084,R4-1C,110,limit,110
+sef-inbound,60658,13082,R4-1C,110,limit,110
+sef-inbound,62081,11659,R4-1,not given,,
+sef-inbound,62081,11659,R4-1,not given,,
+sef-inbound,62257,11483,steep descent,Very long steep descent 4km ahead,text,Very long steep descent 4km ahead
+sef-inbound,62528,11212,R4-1,not given,,
+sef-inbound,62529,11211,R4-1,not given,,
+sef-inbound,63023,10717,R4-1,not given,,
+sef-inbound,63025,10715,R4-1,not given,,
+sef-inbound,63522,10218,R4-1,not given,,
+sef-inbound,63522,10218,R4-1,not given,,
+sef-inbound,64073,9667,R4-1,not given,,
+sef-inbound,64246,9494,steep descent,Trucks & Buses Must Use Low Gear 2km Ahead Penalties Apply,text,Trucks & Buses Must Use Low Gear 2km Ahead Penalties Apply
+sef-inbound,64449,9291,R4-1,not given,,
+sef-inbound,64503,9237,R4-1,not given,,
+sef-inbound,64510,9230,R4-1,not given,,
+sef-inbound,64625,9115,R4-1,not given,,
+sef-inbound,64877,8863,R4-1,not given,,
+sef-inbound,65050,8690,steep descent,All Trucks and Buses Use Left Lane Ahead,text,All Trucks and Buses Use Left Lane Ahead
+sef-inbound,65110,8630,steep descent,60 Ahead All Trucks and Buses 500m,text,60 Ahead All Trucks and Buses 500m
+sef-inbound,65429,8311,R4-1,not given,,
+sef-inbound,65475,8265,steep descent,All Trucks and Buses Use Left Lane,text,All Trucks and Buses Use Left Lane
+sef-inbound,65553,8187,steep descent,60 Ahead All Trucks and Buses 100m,text,60 Ahead All Trucks and Buses 100m
+sef-inbound,65649,8091,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,65650,8090,R4-1C,60,,
+sef-inbound,65716,8024,steep descent,Long steep descent 500m Ahead Prepare to use low gear,text,Long steep descent 500m Ahead Prepare to use low gear
+sef-inbound,65922,7818,R4-1,not given,,
+sef-inbound,66077,7663,steep descent,All Trucks and Buses Use Left Lane,text,All Trucks and Buses Use Left Lane
+sef-inbound,66216,7524,steep descent,Very long steep descent Trucks & Buses Must Use Low Gear Next 7 km,text,Very long steep descent Trucks & Buses Must Use Low Gear Next 7 km
+sef-inbound,66338,7402,R4-1,not given,,
+sef-inbound,66367,7373,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,66368,7372,R4-1C,60,,
+sef-inbound,66737,7003,steep descent,End All Trucks and Buses Use Left Lane,text,End All Trucks and Buses Use Left Lane
+sef-inbound,66877,6863,R4-1,not given,,
+sef-inbound,66905,6835,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,66907,6833,R4-1C,60,,
+sef-inbound,67399,6341,steep descent,Very long steep descent Trucks & Buses Must Use Low Gear Next 6.3 km,text,Very long steep descent Trucks & Buses Must Use Low Gear Next 6.3 km
+sef-inbound,67663,6077,R4-1C,60,,
+sef-inbound,67664,6076,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,68406,5334,R4-1,not given,,
+sef-inbound,68467,5273,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,68468,5272,R4-1C,60,,
+sef-inbound,69016,4724,R4-1,not given,,
+sef-inbound,69047,4693,R4-1,not given,,
+sef-inbound,69111,4629,R4-1C,60,,
+sef-inbound,69113,4627,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,69752,3988,R4-1,not given,,
+sef-inbound,69784,3956,R4-1C,60,,
+sef-inbound,69786,3954,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,70049,3691,steep descent,Very long steep descent Trucks & Buses Must Use Low Gear Next 3.8 km,text,Very long steep descent Trucks & Buses Must Use Low Gear Next 3.8 km
+sef-inbound,70306,3434,steep descent,Long Steep Descent Continues Next 3.4 km,text,Long Steep Descent Continues Next 3.4 km
+sef-inbound,70332,3408,R4-1,not given,,
+sef-inbound,70382,3358,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,70383,3357,R4-1C,60,,
+sef-inbound,71023,2717,R4-1,not given,,
+sef-inbound,71068,2672,R4-1,not given,,
+sef-inbound,71118,2622,R4-1C,60,,
+sef-inbound,71119,2621,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,71671,2069,steep descent,Steep Descent Continues into City,text,Steep Descent Continues into City
+sef-inbound,72086,1654,R4-1,not given,,
+sef-inbound,72118,1622,R4-1C,60,,
+sef-inbound,72119,1621,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,72346,1394,steep descent,Steep Descent Continues into City 1.4km Reduce Speed,text,Steep Descent Continues into City 1.4km Reduce Speed
+sef-inbound,72501,1239,R4-1,not given,,
+sef-inbound,72531,1209,R4-1C,60,,
+sef-inbound,72531,1209,steep descent,60 All Trucks and Buses Unless 40km/h Applies,text,60 All Trucks and Buses Unless 40km/h Applies
+sef-inbound,72995,745,R4-1D,60,limit,60
+sef-inbound,73140,600,R4-1C,60,limit,60
+sef-outbound,180,180,R4-1B,60,limit,60
+sef-outbound,230,230,R4-1B,60,limit,60
+sef-outbound,466,466,R4-1B,100,limit,100
+sef-outbound,466,466,R4-1B,100,limit,100
+sef-outbound,556,556,R4-1,not given,,
+sef-outbound,560,560,R4-1,not given,,
+sef-outbound,626,626,R4-1B,60,limit,60
+sef-outbound,762,762,R4-1B,60,limit,60
+sef-outbound,1266,1266,R4-1,not given,,
+sef-outbound,1695,1695,R4-1,not given,,
+sef-outbound,1696,1696,R4-1,not given,,
+sef-outbound,1696,1696,R4-1,not given,,
+sef-outbound,2689,2689,R4-1,not given,,
+sef-outbound,2690,2690,R4-1,VMS,,
+sef-outbound,2966,2966,R4-1A,60,limit,60
+sef-outbound,3360,3360,R4-1,VMS,,
+sef-outbound,3360,3360,R4-1,not given,,
+sef-outbound,3361,3361,R4-1,not given,,
+sef-outbound,3961,3961,R4-1,not given,,
+sef-outbound,3984,3984,R4-1,not given,,
+sef-outbound,4664,4664,R4-1,not given,,
+sef-outbound,4666,4666,R4-1,not given,,
+sef-outbound,5371,5371,R4-1,not given,,
+sef-outbound,5374,5374,R4-1,not given,,
+sef-outbound,6059,6059,R4-1,not given,,
+sef-outbound,6059,6059,R4-1,not given,,
+sef-outbound,6873,6873,R4-1,not given,,
+sef-outbound,6873,6873,R4-1,not given,,
+sef-outbound,6885,6885,R4-1,not given,,
+sef-outbound,7423,7423,R4-1,not given,,
+sef-outbound,7664,7664,R4-1,not given,,
+sef-outbound,8318,8318,R4-1,not given,,
+sef-outbound,8318,8318,R4-1,not given,,
+sef-outbound,8321,8321,R4-1,not given,,
+sef-outbound,8679,8679,R4-1,not given,,
+sef-outbound,8683,8683,R4-1,not given,,
+sef-outbound,8892,8892,R4-1,not given,,
+sef-outbound,9160,9160,R4-1,not given,,
+sef-outbound,9683,9683,R4-1,not given,,
+sef-outbound,9723,9723,R4-1C,110,limit,110
+sef-outbound,9724,9724,R4-1C,110,limit,110
+sef-outbound,14603,14603,R4-1C,110,limit,110
+sef-outbound,14604,14604,R4-1C,110,limit,110
+sef-outbound,16775,16775,R4-1A,80,limit,80
+sef-outbound,26230,26230,R4-1C,110,limit,110
+sef-outbound,26230,26230,R4-1C,110,limit,110
+sef-outbound,30459,30459,R4-1C,110,limit,110
+sef-outbound,30460,30460,R4-1C,110,limit,110
+sef-outbound,31771,31771,R4-1B,110,limit,110
+sef-outbound,31775,31775,R4-1B,110,limit,110
+sef-outbound,45518,45518,R4-1B,110,limit,110
+sef-outbound,45522,45522,R4-1B,110,limit,110
+sef-outbound,46129,46129,R4-1A,110,limit,110
+sef-outbound,46129,46129,R4-1A,110,limit,110
+sef-outbound,46540,46540,R4-1C,110,limit,110
+sef-outbound,46542,46542,R4-1C,110,limit,110
+sef-outbound,55179,55179,R4-1C,110,limit,110
+sef-outbound,55179,55179,R4-1C,110,limit,110
+sef-outbound,70973,70973,R4-1C,80,limit,80
+sef-outbound,70974,70974,R4-1C,80,limit,80
+sef-outbound,70975,70975,R4-1B,110,limit,110
+sef-outbound,71062,71062,R4-1C,110,limit,110
+sef-outbound,71062,71062,R4-1C,110,limit,110
+sef-outbound,71110,71110,R4-1A,80,limit,80
+sef-outbound,72097,72097,R4-1A,80,limit,80
+sef-outbound,72107,72107,R4-1C,80,limit,80
+sef-outbound,72279,72279,R4-1C,110,limit,110
+sef-outbound,72279,72279,R4-1C,80,limit,80
+sef-outbound,72280,72280,R4-1C,110,limit,110
+sef-outbound,72280,72280,R4-1C,80,limit,80

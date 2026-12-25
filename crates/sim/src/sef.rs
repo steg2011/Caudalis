@@ -59,7 +59,7 @@ pub(crate) fn busy_hour(station: &DeviceId) -> Option<Reading> {
         .lines()
         .map(|line| line.split(',').collect::<Vec<_>>());
     let aadt: u32 = places.find_map(|place| {
-        let [_, _, _, _, aadt, devices, _] = place.as_slice() else {
+        let [_, _, _, _, aadt, devices] = place.as_slice() else {
             return None;
         };
         let here = devices.split(' ').any(|device| device == station.as_str());

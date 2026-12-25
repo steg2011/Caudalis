@@ -29,6 +29,10 @@ pub fn behaviour(rules: &SpeedRules) -> u64 {
         normal_kmh: 120,
         max_step_kmh: DEFAULT_MAX_STEP_KMH,
         lanes: 2,
+        limits: BTreeMap::new(),
+        max_distance_m: None,
+        joins: None,
+        static_signs: Vec::new(),
         gantries: (1..=5).map(gantry).collect(),
         stations: BTreeMap::from([("d1".into(), 1_250), ("d2".into(), 2_600)]),
     };

@@ -30,8 +30,9 @@ DOWNLOADS = {
     "steep": DATA_SA + "a4c79f32-fcc4-4104-8c7b-fedab8a0fe01/resource/"
     "fc0214c9-1399-4b2f-991f-8c6b5364af88/download/steep-descent-warning-signs-may-2018.csv",
 }
-# The road, and the ramp at Crafers with a sign of its own.
-ROAD, RAMP = "04500", "04524"
+ROAD = "04500"
+# The ramps with signs of their own: Crafers to Swanport, Crafers to Adelaide and Stirling to Adelaide.
+RAMPS = ("04522", "04524", "04534")
 END_KM = 73.74
 
 
@@ -95,11 +96,12 @@ def main():
     SOURCES.mkdir(exist_ok=True)
     log = []
     signs = features(download("signs", log))
-    numbers = (int(ROAD), int(RAMP))
+    numbers = [int(road) for road in (ROAD, *RAMPS)]
     save("signs.geojson", [f for f in signs if f["properties"]["ssn_road_no"] in numbers])
 
-    roads = features(download("roads", log))
-    roads = [f for f in roads if f["properties"]["crrs_road_no"] == ROAD]
+    everywhere = features(download("roads", log))
+    save("ramps.geojson", [f for f in everywhere if f["properties"]["crrs_road_no"] in RAMPS])
+    roads = [f for f in everywhere if f["properties"]["crrs_road_no"] == ROAD]
     roads = [f for f in roads if f["properties"]["end_rrd"] <= END_KM]
     save("centreline.geojson", roads)
     lines = [line for f in roads for line in f["geometry"]["coordinates"]]

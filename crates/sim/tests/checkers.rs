@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use caudalis_control::{Corridor, Gantry, RoadModel};
+use caudalis_control::{Corridor, Gantry, Join, RoadModel};
 use caudalis_core::{Alarm, CommandId, CommandStatus};
 use caudalis_fp_agent::{AgentConfig, AgentEvent, DeviceConfig, DeviceKind};
 use caudalis_proto::field::output_value::Value;
@@ -695,23 +695,40 @@ fn catches_a_sign_that_silently_fails_to_follow_its_plan() {
 
 #[test]
 fn catches_a_step_that_is_too_steep() {
-    let road = |max_step_kmh| {
+    // On one corridor, or with the first sign on a ramp that joins before the second.
+    let road = |max_step_kmh, ramp| {
         let gantry = |position_m, sign: &str| Gantry {
             position_m,
             speed: Some(sign.into()),
             lanes: [].into(),
             message: None,
         };
-        let corridor = Corridor {
-            gantries: vec![gantry(100, "s0"), gantry(200, "s1")],
+        let corridor = |gantries| Corridor {
+            gantries,
             stations: std::collections::BTreeMap::new(),
             normal_kmh: 100,
             max_step_kmh,
             lanes: 1,
+            limits: std::collections::BTreeMap::new(),
+            max_distance_m: None,
+            joins: None,
+            static_signs: Vec::new(),
+        };
+        let (first, second) = (gantry(100, "s0"), gantry(200, "s1"));
+        let corridors = if ramp {
+            let mut ramp = corridor(vec![first]);
+            ramp.joins = Some(Join {
+                length_m: 100,
+                corridor: "c".into(),
+                position_m: 150,
+            });
+            [("c".into(), corridor(vec![second])), ("r".into(), ramp)].into()
+        } else {
+            [("c".into(), corridor(vec![first, second]))].into()
         };
         Event::Road(RoadModel {
             version: 1,
-            corridors: [("c".into(), corridor)].into(),
+            corridors,
             canary: None,
         })
     };
@@ -731,9 +748,18 @@ fn catches_a_step_that_is_too_steep() {
         };
         vec![Event::Configured(config), showed]
     };
-    let run = |step| planned(true, other().into_iter().chain([road(step)]));
-    assert_eq!(run(40), Vec::<&str>::new());
-    assert_eq!(run(30), ["INV-13"]);
+    let run = |road| planned(true, other().into_iter().chain([road]));
+    for ramp in [false, true] {
+        assert_eq!(run(road(40, ramp)), Vec::<&str>::new());
+        assert_eq!(run(road(30, ramp)), ["INV-13"]);
+        // If the second shows what is normal there, no plan is to blame.
+        let Event::Road(mut zones) = road(30, ramp) else {
+            return;
+        };
+        let onto = zones.corridors.get_mut("c").unwrap();
+        onto.limits = [(200, 60)].into();
+        assert_eq!(run(Event::Road(zones)), Vec::<&str>::new());
+    }
 }
 
 fn node_up(node: &str) -> Event {

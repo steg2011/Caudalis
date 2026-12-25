@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use caudalis_control::Corridor;
 use caudalis_core::Alarm;
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
@@ -133,35 +134,66 @@ pub fn outcome(
     let Some(road) = road.filter(|_| signs.values().all(own)) else {
         return;
     };
-    for corridor in road.corridors.values() {
+    // The speed signs that show a limit, in the direction of travel.
+    let limits_on = |corridor: &Corridor| {
         let limits = corridor.gantries.iter().filter_map(|gantry| {
             let device = gantry.speed.as_ref()?;
             let sign = signs.get(device).filter(|sign| !sign.dark)?;
             match sign.shown?.value {
-                Some(Value::SpeedKmh(kmh)) => Some((device, sign, kmh)),
+                Some(Value::SpeedKmh(kmh)) => Some(Limit {
+                    position_m: gantry.position_m,
+                    normal: corridor.normal_at(gantry.position_m),
+                    device: device.clone(),
+                    // An operator or somebody at the cabinet may want a step that no plan would
+                    // make.
+                    planned: sign.by_plan_or_default && !told_of.contains(device),
+                    kmh,
+                }),
                 _ => None,
             }
         });
-        let limits: Vec<_> = limits.collect();
-        // An operator or somebody at the cabinet may want a step that no plan would make.
-        let planned = |(device, sign, _): &(&DeviceId, &Sign, u32)| {
-            sign.by_plan_or_default && !told_of.contains(device)
-        };
-        if !limits.iter().all(planned) {
+        let mut limits: Vec<_> = limits.collect();
+        limits.sort_by_key(|limit| limit.position_m);
+        limits
+    };
+    for corridor in road.corridors.values() {
+        let mut limits = limits_on(corridor);
+        // Traffic on a ramp comes to the first sign after its end (spec 031, A8).
+        if let Some(join) = &corridor.joins
+            && let Some(onto) = road.corridors.get(&join.corridor)
+        {
+            let mut after = limits_on(onto).into_iter();
+            limits.extend(after.find(|limit| limit.position_m >= join.position_m));
+        }
+        if !limits.iter().all(|limit| limit.planned) {
             continue;
         }
         for pair in limits.windows(2) {
-            if let [(first, _, from), (second, _, to)] = pair
-                && *from > to + corridor.max_step_kmh
-            {
+            let [first, second] = pair else { continue };
+            // Over a dark sign, the normal limits may differ by more. No plan did that.
+            let most = second.kmh + corridor.max_step_kmh;
+            let idle = second.kmh == second.normal && first.normal > most;
+            if first.kmh > most && !idle {
                 found.push(Violation {
                     rule: "INV-13",
                     at: end,
-                    detail: format!("{from} km/h at {first}, then {to} at {second}, and no alarm"),
+                    detail: format!(
+                        "{} km/h at {}, then {} at {}, and no alarm",
+                        first.kmh, first.device, second.kmh, second.device
+                    ),
                 });
             }
         }
     }
+}
+
+/// What a speed sign shows, and where it stands.
+struct Limit {
+    position_m: u32,
+    normal: u32,
+    device: DeviceId,
+    planned: bool,
+    kmh: u32,
 }
 
 /// A plan that an operator confirmed and nobody cleared.
