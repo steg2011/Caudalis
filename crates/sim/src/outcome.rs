@@ -44,6 +44,8 @@ pub fn outcome(
     let mut previous = BTreeSet::new();
     let mut unreported = BTreeSet::new();
     let mut off_road = BTreeSet::new();
+    // Plans that others were to replace.
+    let mut replaced: BTreeSet<&PlanId> = BTreeSet::new();
     for Entry { at, event } in &history.entries {
         match event {
             Event::Decided { .. }
@@ -81,6 +83,7 @@ pub fn outcome(
         }
         match event {
             Event::Road(model) => road = Some(model),
+            Event::Replaces { before, .. } => drop(replaced.insert(before)),
             Event::OffRoad { device, .. } => drop(off_road.insert(device)),
             // It cannot report a refusal that comes after its answer.
             Event::Runs {
@@ -153,6 +156,10 @@ pub fn outcome(
     let Some(road) = road.filter(|_| signs.values().all(own)) else {
         return;
     };
+    let unfinished = |sign: &Sign| {
+        let mut plans = sign.plans.iter().map(PlanId::new);
+        plans.any(|plan| replaced.contains(&plan))
+    };
     // What the traffic in a lane reads, in the direction of travel. `None` is an arrow or a cross: the
     // lane is to be empty behind it, so the limits begin anew (spec 033, A6).
     let limits_on = |corridor: &Corridor, lane: u8| {
@@ -172,7 +179,11 @@ pub fn outcome(
                             device: device.clone(),
                             // An operator or somebody at the cabinet may want a step that no plan
                             // would make.
-                            planned: sign.by_plan_or_default && !told_of.contains(device),
+                            // Nor may a plan fit one that it was to replace, if that is still there
+                            // because the change was not finished (spec 034, A5).
+                            planned: sign.by_plan_or_default
+                                && !told_of.contains(device)
+                                && !unfinished(sign),
                             skipped_later: ever_told.iter().any(|(_, told)| *told == device)
                                 && skipped_later(sign),
                             kmh: *kmh,
@@ -354,7 +365,9 @@ fn named(alarm: &Alarm) -> Vec<(&PlanId, &DeviceId)> {
         | Alarm::OverrideRefused { .. }
         | Alarm::HandoverFailed { .. }
         | Alarm::EpochRefused { .. }
-        | Alarm::WarningsOverridden { .. } => Vec::new(),
+        | Alarm::WarningsOverridden { .. }
+        | Alarm::PlanReplaced { .. }
+        | Alarm::ChangeIncomplete { .. } => Vec::new(),
     }
 }
 

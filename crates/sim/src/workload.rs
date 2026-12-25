@@ -1,12 +1,13 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
-use caudalis_control::{Incident, IncidentKind, RoadModel, fixture};
+use caudalis_control::{Changes, Incident, IncidentKind, RoadModel, fixture};
 use caudalis_fp_agent::{DeviceKind, Reading};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::{Deletion, Event};
-use caudalis_proto::{CorridorId, IncidentId, Message};
+use caudalis_proto::{CorridorId, IncidentId, Message, PlanId};
 
 use crate::sef::busy_hour;
 use crate::{
@@ -163,8 +164,12 @@ fn random_step(world: &mut World) {
             if let Some(node) = world.controller() {
                 let plans = world.active_plans(&node);
                 if let Some(plan) = world.rng.pick(&plans).cloned() {
-                    // It may be a plan that is gone already.
-                    let _ = world.clear_plan(&plan);
+                    if world.rng.chance(400) {
+                        change_plan(world, &node, plan);
+                    } else {
+                        // It may be a plan that is gone already.
+                        let _ = world.clear_plan(&plan);
+                    }
                 }
             }
         }
@@ -289,6 +294,50 @@ fn random_plan(world: &mut World) {
             let _ = world.confirm(&node, id, true);
         });
     }
+}
+
+/// An operator changes a plan in force: other lanes, another limit, or one that begins further back
+/// (spec 034). Nothing is set by hand, because that may break INV-13 on purpose.
+fn change_plan(world: &mut World, node: &Endpoint, plan: PlanId) {
+    let Some((mut incident, lanes)) = incident_of(world, node, &plan) else {
+        return;
+    };
+    let blocked = (1..=lanes).filter(|_| world.rng.chance(400));
+    incident.blocked_lanes = blocked.collect();
+    let limits = [None, Some(40), Some(60), Some(80)];
+    let changes = Changes {
+        incident_kmh: world.rng.pick(&limits).copied().flatten(),
+        hold_m: world.rng.between(0, 2_000) as u32,
+        replaces: Some(plan),
+        ..Changes::default()
+    };
+    if let Ok((id, _)) = world.propose_changed(node, incident, changes) {
+        let node = node.clone();
+        let wait = Duration::from_millis(world.rng.between(0, 3_000));
+        world.after(wait, move |world| {
+            // Out of date by now, perhaps.
+            let _ = world.confirm(&node, id, true);
+        });
+    }
+}
+
+/// What a plan in the log was made for, and how many lanes there are. The lanes that were blocked are
+/// left out.
+fn incident_of(world: &World, node: &Endpoint, plan: &PlanId) -> Option<(Incident, u8)> {
+    let core = world.core(node)?;
+    let logged = core.projection();
+    let plans = logged.plans();
+    let id = &plans.get(plan)?.incident_id;
+    let (corridor, logged) = logged.incidents().find(|(_, i)| i.incident_id == *id)?;
+    let incident = Incident {
+        id: id.as_str().into(),
+        kind: IncidentKind::Accident,
+        corridor: corridor.into(),
+        position_m: logged.position_m,
+        blocked_lanes: BTreeSet::new(),
+    };
+    let lanes = core.road().corridors.get(&incident.corridor)?.lanes;
+    Some((incident, lanes))
 }
 
 /// Somewhere on the first road: a corridor, a position near its signs, and how many lanes it has.

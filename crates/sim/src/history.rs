@@ -98,6 +98,13 @@ pub enum Event {
         /// The plan.
         plan: PlanId,
     },
+    /// The plan just confirmed is to take the place of another (spec 034).
+    Replaces {
+        /// The plan.
+        plan: PlanId,
+        /// The one that goes once every sign has confirmed the other.
+        before: PlanId,
+    },
     /// An operator cleared a plan. Its commands follow at the same moment.
     Cleared {
         /// The node.
@@ -401,6 +408,7 @@ impl fmt::Display for Event {
                 write!(f, "{field} disk {what}")
             }
             Self::Confirmed { node, plan } => write!(f, "{node} confirmed plan {plan}"),
+            Self::Replaces { plan, before } => write!(f, "plan {plan} is to replace {before}"),
             Self::Cleared { node, plan } => write!(f, "{node} cleared plan {plan}"),
             Self::Alarm { node, alarm } => write!(f, "{node} alarm: {alarm:?}"),
             Self::OtherRules { node } => write!(f, "{node} has other rules for speed limits"),
