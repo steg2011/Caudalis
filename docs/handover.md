@@ -44,6 +44,19 @@ spec that you work on.
 `docs/review-queue.md` says what each brought, what to confirm, and lists the pull requests that belong to no
 milestone.
 
+## ADR 0017: the sign drivers and the corridor
+
+Kept by the session that works on ADR 0017.
+
+- **`plugins/rta-sign` has not been started.** `refs/` was empty on 2026-12-25, so TSI-SP-003 and TCS 060 could not be
+  read. Put both documents there, and a session can begin.
+- **`plugins/ntcip-dms` has not been started**, for the same reason: NTCIP 1203 is not in `refs/`.
+- So no driver for a real sign protocol exists, and none has ever driven a real controller.
+- **The South Eastern Freeway** is in `data/sef/`, made from public data: `specs/030-sef-corridor.md`. Its Handoff says
+  how far the simulator and the lab are. `data/sef/NOTICE.md` has the sources and licences.
+- `fetch.py` downloads the data again. That can change `sources/`, and then `build.py` and the golden files have to be
+  run again. Nothing needs it.
+
 ## Tests
 
 CI runs `just check`, `just integration`, `just lab-test` and `just arm` for every pull request and for `main`.

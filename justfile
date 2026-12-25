@@ -89,3 +89,4 @@ _hooks:
     scripts/test-claude-hooks.sh
     scripts/test-control-lints.sh
     scripts/test-units.sh
+    scripts/test-sef.sh
