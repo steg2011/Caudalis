@@ -26,6 +26,10 @@ pub fn road() -> RoadModel {
         normal_kmh: 100,
         max_step_kmh: DEFAULT_MAX_STEP_KMH,
         lanes: 3,
+        limits: BTreeMap::new(),
+        max_distance_m: None,
+        joins: None,
+        static_signs: Vec::new(),
         gantries: (1..=10).map(gantry).collect(),
         stations: (1..=10)
             .map(|n| (DeviceId::new(format!("d{n}")), n * 500 + 250))

@@ -23,9 +23,13 @@ control lease, driving roadside field processors.
   TimescaleDB.
 - Everything has run in simulation and Docker only, never on real machines or signs.
 - Operator UI: TypeScript, React and MapLibre (ADR 0016).
+- Sign drivers: the RTA protocol and NTCIP 1203. Reference corridor: the South Eastern Freeway,
+  only from datasets the South Australian Government publishes on Data SA and Location SA. A
+  sign type with no published dataset is synthetic (ADR 0017). Never commit a specification
+  document, or data from a source that is not public.
 - Do not decide the open questions in `docs/architecture.md`. They have configurable, provisional
   defaults, listed in `docs/review-queue.md`.
-- All 16 ADRs are Accepted. Changing one needs a new ADR that supersedes it. ADRs 0013 to 0016
+- All 17 ADRs are Accepted. Changing one needs a new ADR that supersedes it. ADRs 0013 to 0016
   supersede parts of earlier ones and name the changes to `docs/invariants.md` that they require.
 
 ## Commands

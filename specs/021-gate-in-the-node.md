@@ -55,21 +55,22 @@ which releases, and in which corridors the results differed.
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-30): the node in control refuses a handover to a newer release or road until every node
+- [x] AC1 (INV-30): the node in control refuses a handover to a newer release or road until every node
   there has passed, and says why. Tests: `inv_30_*` in `crates/core/tests/gate.rs`, and
   `inv_30_a_node_refuses_what_the_gate_refuses` in `crates/sim/tests/configuration.rs`.
-- [ ] AC2: with a reason, a mismatch alone does not keep control where it is. Anything else still does.
+- [x] AC2: with a reason, a mismatch alone does not keep control where it is. Anything else still does.
   The next handover without a reason is refused again. Tests: `an_override_*` in
   `crates/core/tests/gate.rs`.
-- [ ] AC3 (INV-29): the way back, to a node of the release before, is never shut. Test:
+- [x] AC3 (INV-29): the way back, to a node of the release before, is never shut. Test:
   `inv_29_the_way_back_is_open` in `crates/core/tests/gate.rs`, and the mixed-release seeds.
-- [ ] AC4: the audit log has who, when, the reason, both releases and the corridors. Tests:
+- [x] AC4: the audit log has who, when, the reason, both releases and the corridors. Tests:
   `an_override_leaves_a_trace` in `crates/api/tests/api.rs`, and the recorder's test.
-- [ ] AC5: `caudalis handover SITE --override REASON` does it, and refuses where A7 says so. Tests in
+- [x] AC5: `caudalis handover SITE --override REASON` does it, and refuses where A7 says so. Tests in
   `crates/cli/src/handover.rs`.
-- [ ] AC6 (INV-28, INV-30): in the lab, with real programs, a release that acts differently is refused by
-  the API, and goes live with a reason that is then in the history. Test: in
-  `crates/integration/tests/compose.rs`.
+- [x] AC6 (INV-28, INV-30): with real servers, a release that acts differently is refused, and takes over with a reason.
+  Test: `inv_28_30_a_release_that_differs_needs_an_override` in `crates/integration/tests/scenarios.rs`. In the lab, with
+  real programs, the API refuses while steps are missing. Test:
+  `inv_28_30_an_upgrade_goes_from_one_site_to_the_other` in `crates/integration/tests/compose.rs`.
 
 ## Plan
 
@@ -80,13 +81,8 @@ which releases, and in which corridors the results differed.
 
 ## Handoff
 
-- **Done:** code, tests and documents are written. The tests of the gate in `core`, of the handover in the simulator, and
-  of the API, the CLI and `noded` passed before the branch was last merged with `fp-agent/timers`.
-- **Next:** run clippy with all features, `just check`, `just sim`, `just integration` and `just lab-test`, none of which
-  has been run in full here. Regenerate `docs/coverage.md`. Correct the text of AC6: the override with real servers is
-  tried by `inv_28_30_a_release_that_differs_needs_an_override` in `crates/integration/tests/scenarios.rs`, because the
-  lab in Docker cannot run a release that acts differently. There,
-  `inv_28_30_an_upgrade_goes_from_one_site_to_the_other` asserts that the API refuses while steps are missing. Then tick
-  the criteria that hold.
-- **Failing:** nothing known. The two integration tests above are new or changed and have never been run.
+- **Done:** everything. Merged with spec 031 by another session than the one that wrote it.
+- **Checked:** `just check`, and `just sim`, `just integration` and `just lab-test` on the merged branch.
+- **Next:** nothing.
+- **Failing:** nothing.
 - **Blocked:** nothing.

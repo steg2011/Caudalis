@@ -461,6 +461,7 @@ dependencies = [
  "caudalis-fp-agent",
  "caudalis-gateway",
  "caudalis-lease",
+ "caudalis-noded",
  "caudalis-proto",
  "proptest",
  "prost-types",

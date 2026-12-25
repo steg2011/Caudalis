@@ -25,3 +25,4 @@ supersedes part of an earlier one, the later one wins.
 | 0014 | Break-glass: an administrator can force one site active | Accepted |
 | 0015 | The shadow gate can be overridden with an audited reason. Supersedes part of 0011 | Accepted |
 | 0016 | Confirmed defaults and product choices of 25 December 2026 | Accepted |
+| 0017 | Sign drivers for the RTA protocol and NTCIP, and the South Eastern Freeway as reference corridor | Accepted |

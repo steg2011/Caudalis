@@ -1,0 +1,403 @@
+//! Limits by place, a largest distance and ramps: INV-13, INV-17 and INV-30 (spec 031).
+#![allow(clippy::unwrap_used)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use caudalis_control::{
+    Corridor, Gantry, Incident, IncidentKind, Join, PlanEvent, PlanState, PlanValues, Proposal,
+    RoadModel, SpeedRules, speed_step, step,
+};
+use caudalis_proto::control::SpeedState;
+use caudalis_proto::field::output_value::Value;
+use caudalis_proto::field::{LaneState, Measurement};
+use caudalis_proto::{CorridorId, DeviceId};
+use proptest::prelude::*;
+
+/// A corridor whose speed signs are named after it and their positions.
+fn corridor(id: &str, normal_kmh: u32, speed_signs: &[u32]) -> Corridor {
+    let gantry = |at: &u32| Gantry {
+        position_m: *at,
+        speed: Some(format!("{id}{at}").as_str().into()),
+        ..Gantry::default()
+    };
+    Corridor {
+        normal_kmh,
+        limits: BTreeMap::new(),
+        max_distance_m: None,
+        max_step_kmh: 20,
+        lanes: 2,
+        gantries: speed_signs.iter().map(gantry).collect(),
+        stations: BTreeMap::new(),
+        joins: None,
+        static_signs: Vec::new(),
+    }
+}
+
+fn road(corridors: impl IntoIterator<Item = (&'static str, Corridor)>) -> RoadModel {
+    let corridors = corridors.into_iter().map(|(id, c)| (id.into(), c));
+    RoadModel {
+        version: 1,
+        corridors: corridors.collect(),
+        canary: None,
+    }
+}
+
+fn incident(kind: IncidentKind, corridor: &str, position_m: u32) -> Incident {
+    Incident {
+        id: "i1".into(),
+        kind,
+        corridor: corridor.into(),
+        position_m,
+        blocked_lanes: [1].into(),
+    }
+}
+
+fn propose(road: &RoadModel, broken: &[&str], incident: Incident) -> Proposal {
+    let state = PlanState {
+        road: road.clone(),
+        unavailable: broken.iter().map(DeviceId::new).collect(),
+        ..PlanState::default()
+    };
+    step(state, PlanEvent::Incident(incident)).1.remove(0)
+}
+
+fn speeds(proposal: &Proposal) -> BTreeMap<&str, u32> {
+    let devices = proposal.devices.iter();
+    let speed = |(d, p): (&'_ DeviceId, &caudalis_control::Proposed)| match p.value.value {
+        Some(Value::SpeedKmh(kmh)) => Some((d.as_str().to_owned(), kmh)),
+        _ => None,
+    };
+    let speeds: Vec<_> = devices.filter_map(speed).collect();
+    let find = |id: &str| proposal.devices.keys().find(|d| d.as_str() == id);
+    speeds
+        .into_iter()
+        .filter_map(|(id, kmh)| Some((find(&id)?.as_str(), kmh)))
+        .collect()
+}
+
+#[test]
+fn a_taper_ends_at_the_limit_of_the_place() {
+    let mut a = corridor("a", 110, &[1_000, 2_000, 3_000, 4_000, 5_000]);
+    a.limits = [(3_500, 90), (4_500, 80)].into();
+    let road = road([("a", a)]);
+    // 80 is less than an accident calls for further up, and is shown until then.
+    let accident = propose(&road, &[], incident(IncidentKind::Accident, "a", 5_100));
+    let all = [("a2000", 100), ("a3000", 80), ("a4000", 60), ("a5000", 40)];
+    assert_eq!(speeds(&accident), all.into());
+    // At 80, the limit of the last sign is right as it is.
+    let queue = propose(&road, &[], incident(IncidentKind::Queue, "a", 5_100));
+    assert_eq!(speeds(&queue), [].into());
+    // If that one does not work, the one before it is the first, and has a higher limit.
+    let queue = propose(&road, &["a5000"], incident(IncidentKind::Queue, "a", 5_100));
+    assert_eq!(speeds(&queue), [("a3000", 100), ("a4000", 80)].into());
+}
+
+/// AC2.
+#[test]
+fn the_nearest_speed_sign_has_to_be_near_enough() {
+    let mut a = corridor("a", 100, &[1_000, 2_000, 6_000]);
+    a.gantries[2].message = Some("message".into());
+    a.max_distance_m = Some(3_000);
+    let road = road([("a", a)]);
+    let at = |position, broken: &[&str]| {
+        let proposal = propose(
+            &road,
+            broken,
+            incident(IncidentKind::Accident, "a", position),
+        );
+        let speeds = speeds(&proposal);
+        speeds
+            .into_iter()
+            .map(|(id, kmh)| (id.to_owned(), kmh))
+            .collect::<Vec<_>>()
+    };
+    let signs = |signs: &[(&str, u32)]| -> Vec<(String, u32)> {
+        signs
+            .iter()
+            .map(|(id, kmh)| ((*id).to_owned(), *kmh))
+            .collect()
+    };
+    assert_eq!(at(5_001, &[]), []);
+    assert_eq!(at(5_000, &[]), signs(&[("a1000", 60), ("a2000", 40)]));
+    // Once it has begun, it is finished, however far that is (INV-13).
+    assert_eq!(
+        at(9_000, &[]),
+        signs(&[("a1000", 80), ("a2000", 60), ("a6000", 40)])
+    );
+    // One that does not work is no reason to use the next, which is too far away.
+    assert_eq!(at(9_000, &["a6000"]), []);
+    // The distance is for speed signs only.
+    let far = propose(&road, &[], incident(IncidentKind::Accident, "a", 60_000));
+    let devices: Vec<_> = far.devices.keys().map(|d| d.as_str()).collect();
+    assert_eq!(devices, ["message"]);
+}
+
+/// AC3.
+#[test]
+fn a_plan_goes_on_up_a_ramp() {
+    let mut ramp = corridor("r", 80, &[100, 300]);
+    ramp.gantries[1].message = Some("words".into());
+    ramp.gantries[1].lanes = [(1, "lane".into())].into();
+    ramp.joins = Some(Join {
+        length_m: 400,
+        corridor: "a".into(),
+        position_m: 2_500,
+    });
+    let mut a = corridor("a", 100, &[1_000, 2_000, 3_000]);
+    a.gantries[2].lanes = [(1, "closed".into())].into();
+    let road = road([("a", a), ("r", ramp)]);
+    let after = propose(&road, &[], incident(IncidentKind::Accident, "a", 3_200));
+    // Both ways to the sign at 3,000 rise by one step for each sign.
+    let all = [("a1000", 80), ("a2000", 60), ("a3000", 40), ("r300", 60)];
+    assert_eq!(speeds(&after), all.into());
+    assert_eq!(after.devices["r300"].distance_m, 700 + 100);
+    let text = Value::Text("ACCIDENT 800 M".into());
+    assert_eq!(after.devices["words"].value, text.into());
+    // Lane 1 of the ramp is another one.
+    let closed = Value::Lane(LaneState::Closed.into());
+    assert_eq!(after.devices["closed"].value, closed.into());
+    assert!(!after.devices.contains_key("lane"));
+    // Where the ramp has joined, but no sign follows it.
+    let between = propose(&road, &[], incident(IncidentKind::Accident, "a", 2_500));
+    assert_eq!(between.devices["r300"].value, Value::SpeedKmh(40).into());
+    assert_eq!(between.devices["r100"].value, Value::SpeedKmh(60).into());
+    // Before the ramp.
+    let before = propose(&road, &[], incident(IncidentKind::Accident, "a", 2_499));
+    assert_eq!(speeds(&before), [("a1000", 60), ("a2000", 40)].into());
+    // On it.
+    let on_it = propose(&road, &[], incident(IncidentKind::Accident, "r", 350));
+    assert_eq!(speeds(&on_it), [("r100", 60), ("r300", 40)].into());
+    assert_eq!(
+        on_it.devices["lane"].value.value,
+        Some(Value::Lane(LaneState::Closed.into()))
+    );
+}
+
+/// A road file cannot say this, but a test or a later reader might.
+#[test]
+fn ramps_in_a_circle_end() {
+    let onto = |corridor: &str| Join {
+        length_m: 5_000,
+        corridor: corridor.into(),
+        position_m: 100,
+    };
+    let (mut a, mut b) = (corridor("a", 100, &[50]), corridor("b", 100, &[60]));
+    (a.joins, b.joins) = (Some(onto("b")), Some(onto("a")));
+    let road = road([("a", a), ("b", b)]);
+    let proposal = propose(&road, &[], incident(IncidentKind::Accident, "a", 200));
+    assert_eq!(proposal.devices["a50"].distance_m, 150);
+}
+
+/// AC4.
+#[test]
+fn a_queue_far_from_any_sign_sets_none() {
+    let mut a = corridor("a", 100, &[1_000, 2_000]);
+    a.limits = [(1_500, 90)].into();
+    a.max_distance_m = Some(500);
+    a.stations = [("near".into(), 2_500), ("far".into(), 2_501)].into();
+    let queue = |station: &str| {
+        let mut state = SpeedState::default();
+        let mut limits = Vec::new();
+        for round in 1..=2 {
+            let slow = [Measurement {
+                station_id: station.into(),
+                round,
+                occupancy_permille: 1_000,
+                ..Measurement::default()
+            }];
+            (state, limits) = speed_step(&SpeedRules::default(), &a, &state, round, &slow);
+        }
+        assert!(state.stations.iter().any(|s| s.queue));
+        limits
+            .into_iter()
+            .map(|l| (l.device_id, l.kmh))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(queue("far"), []);
+    let both = [("a1000".to_owned(), 80), ("a2000".to_owned(), 60)];
+    assert_eq!(queue("near"), both);
+}
+
+const CORRIDORS: [&str; 4] = ["a", "b", "c", "d"];
+
+prop_compose! {
+    /// Any corridor, with a ramp's end that leads onto one of those before it.
+    fn any_corridor(n: usize)(
+        signs in prop::collection::btree_set(0..5_000u32, 0..8),
+        normal in 4..=13u32,
+        limits in prop::collection::btree_map(0..5_000u32, (4..=13u32).prop_map(|l| l * 10), 0..4),
+        max_distance_m in prop::option::of(0..4_000u32),
+        onto in prop::option::of((any::<prop::sample::Index>(), 0..=5_000u32)),
+    ) -> Corridor {
+        let signs: Vec<_> = signs.into_iter().collect();
+        let joins = onto.filter(|_| n > 0).map(|(onto, position_m)| Join {
+            length_m: 5_000,
+            corridor: CORRIDORS[onto.index(n)].into(),
+            position_m,
+        });
+        Corridor { limits, max_distance_m, joins, ..corridor(CORRIDORS[n], normal * 10, &signs) }
+    }
+}
+
+fn any_road() -> impl Strategy<Value = RoadModel> {
+    let four = (
+        any_corridor(0),
+        any_corridor(1),
+        any_corridor(2),
+        any_corridor(3),
+    );
+    four.prop_map(|(a, b, c, d)| road(CORRIDORS.into_iter().zip([a, b, c, d])))
+}
+
+fn any_incident() -> impl Strategy<Value = Incident> {
+    let kinds = [
+        IncidentKind::Accident,
+        IncidentKind::Breakdown,
+        IncidentKind::Roadworks,
+        IncidentKind::Queue,
+    ];
+    let kind = prop::sample::select(kinds.to_vec());
+    let corridor = prop::sample::select(CORRIDORS.to_vec());
+    (kind, corridor, 0..6_000u32).prop_map(|(kind, corridor, at)| incident(kind, corridor, at))
+}
+
+/// The working sign that traffic meets next, from a position on.
+fn next<'a>(
+    road: &'a RoadModel,
+    works: &dyn Fn(&DeviceId) -> bool,
+    from: (&'a CorridorId, u32),
+) -> Option<(&'a Corridor, &'a Gantry)> {
+    let (id, after) = from;
+    let corridor = &road.corridors[id];
+    let ahead = corridor.gantries.iter().filter(|g| g.position_m >= after);
+    let working = ahead.filter(|g| g.speed.as_ref().is_some_and(works));
+    if let Some(gantry) = working.min_by_key(|g| g.position_m) {
+        return Some((corridor, gantry));
+    }
+    let join = corridor.joins.as_ref()?;
+    next(road, works, (&join.corridor, join.position_m))
+}
+
+proptest! {
+    /// AC1.
+    #[test]
+    fn inv_13_no_drop_on_a_road_with_zones_and_ramps(
+        road in any_road(),
+        incidents in prop::collection::vec(any_incident(), 0..4),
+        broken in prop::collection::vec(any::<prop::sample::Index>(), 0..6),
+    ) {
+        let signs: Vec<DeviceId> = road.signs().cloned().collect();
+        let broken: BTreeSet<&str> = broken.iter()
+            .filter(|_| !signs.is_empty())
+            .map(|n| signs[n.index(signs.len())].as_str())
+            .collect();
+        let broken: Vec<_> = broken.into_iter().collect();
+        let plans: Vec<_> = incidents.into_iter().map(|i| propose(&road, &broken, i)).collect();
+        let plans: Vec<_> = plans.iter().map(speeds).collect();
+        let works = |sign: &DeviceId| !broken.contains(&sign.as_str());
+        let shown = |corridor: &Corridor, gantry: &Gantry| {
+            let sign = gantry.speed.as_ref().unwrap().as_str();
+            let normal = corridor.normal_at(gantry.position_m);
+            let planned = plans.iter().filter_map(|p| p.get(sign)).min().copied();
+            (planned.unwrap_or(normal), normal)
+        };
+        for (id, corridor) in &road.corridors {
+            for gantry in &corridor.gantries {
+                if !works(gantry.speed.as_ref().unwrap()) {
+                    continue;
+                }
+                let (kmh, normal) = shown(corridor, gantry);
+                prop_assert!(kmh <= normal);
+                if let Some((there, ahead)) = next(&road, &works, (id, gantry.position_m + 1)) {
+                    let (then, normal_then) = shown(there, ahead);
+                    // Too steep already, without any plan: that is not made worse.
+                    let idle = then == normal_then && normal > normal_then + 20;
+                    prop_assert!(idle || kmh <= then + 20, "{gantry:?} {kmh}, {ahead:?} {then}");
+                }
+            }
+        }
+    }
+
+    /// The same if signs fail and come back between the plans, as spec 019 has it: one that every
+    /// plan skipped is blank and does not count, and one that only the latest skipped is a known
+    /// gap (019 A11).
+    #[test]
+    fn inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back(
+        road in any_road(),
+        steps in prop::collection::vec(
+            (any_incident(), prop::collection::vec(any::<prop::sample::Index>(), 0..5)), 0..4),
+    ) {
+        let signs: Vec<DeviceId> = road.signs().cloned().collect();
+        let mut state = PlanState { road: road.clone(), ..PlanState::default() };
+        let mut plans: Vec<Proposal> = Vec::new();
+        for (incident, broken) in steps {
+            let broken = broken.iter().filter(|_| !signs.is_empty());
+            state.unavailable = broken.map(|n| signs[n.index(signs.len())].clone()).collect();
+            let plan = step(state.clone(), PlanEvent::Incident(incident)).1.remove(0);
+            let values = plan.devices.iter().map(|(d, p)| (d.clone(), p.value.clone()));
+            state.active.insert(format!("p{}", plans.len()).as_str().into(), values.collect());
+            plans.push(plan);
+        }
+        let excused = |sign: &DeviceId| {
+            let knows = |p: &&Proposal| p.devices.contains_key(sign) || p.skipped.contains(sign);
+            plans.iter().rfind(knows).is_some_and(|p| p.skipped.contains(sign))
+        };
+        let limits: Vec<_> = plans.iter().map(speeds).collect();
+        let planned = |sign: &DeviceId| limits.iter().filter_map(|p| p.get(sign.as_str())).min().copied();
+        let lit = |sign: &DeviceId| planned(sign).is_some() || !excused(sign);
+        let shown = |corridor: &Corridor, gantry: &Gantry| {
+            let normal = corridor.normal_at(gantry.position_m);
+            (planned(gantry.speed.as_ref().unwrap()).unwrap_or(normal), normal)
+        };
+        for (id, corridor) in &road.corridors {
+            for gantry in &corridor.gantries {
+                let sign = gantry.speed.as_ref().unwrap();
+                if !lit(sign) || excused(sign) {
+                    continue;
+                }
+                let (kmh, normal) = shown(corridor, gantry);
+                if let Some((there, ahead)) = next(&road, &lit, (id, gantry.position_m + 1)) {
+                    let (then, normal_then) = shown(there, ahead);
+                    let idle = then == normal_then && normal > normal_then + 20;
+                    prop_assert!(idle || kmh <= then + 20, "{gantry:?} {kmh}, {ahead:?} {then}");
+                }
+            }
+        }
+    }
+
+    /// A road that is not too steep has no step that is, even while nothing happens.
+    #[test]
+    fn inv_13_a_road_that_is_not_too_steep_has_no_steep_step(road in any_road()) {
+        let steep = road.corridors.iter().any(|(id, corridor)| {
+            corridor.gantries.iter().any(|gantry| {
+                let ahead = next(&road, &|_| true, (id, gantry.position_m + 1));
+                ahead.is_some_and(|(there, ahead)| {
+                    corridor.normal_at(gantry.position_m) > there.normal_at(ahead.position_m) + 20
+                })
+            })
+        });
+        prop_assert_eq!(steep, road.too_steep().is_some());
+    }
+
+    /// AC5.
+    #[test]
+    fn inv_17_30_two_replays_on_a_road_with_ramps(
+        road in any_road(),
+        incidents in prop::collection::vec(any_incident(), 0..5),
+    ) {
+        let run = || {
+            let mut state = PlanState { road: road.clone(), ..PlanState::default() };
+            let mut text = String::new();
+            for (n, incident) in incidents.iter().enumerate() {
+                let proposals;
+                (state, proposals) = step(state, PlanEvent::Incident(incident.clone()));
+                let devices = proposals[0].devices.iter();
+                let values: PlanValues = devices.map(|(d, p)| (d.clone(), p.value.clone())).collect();
+                state.active.insert(format!("p{n}").as_str().into(), values);
+                text += &format!("{}{:?}", proposals[0], proposals[0]);
+            }
+            text
+        };
+        prop_assert_eq!(run(), run());
+    }
+}

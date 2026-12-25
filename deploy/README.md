@@ -260,11 +260,14 @@ is several lines a second.
 - `just lab-play kill a1` turns a machine off, and `just lab-play start a1` on again. There is
   also `cut` and `mend` for the links between sites, `signs`, and `cabinet fp1 signs` for what
   somebody at a cabinet can do.
-- To add a gantry, which `fp3` drives:
+- Its road is the South Eastern Freeway, from public data (`specs/030-sef-corridor.md`). Its lanes, message signs and
+  cabinets are made up, and nothing in it reaches the real one. `fp1` has the signs away from Adelaide, `fp2` those on the
+  descent. `data/sef/build.py` makes `road.conf`, `road-2.conf` and `fp1.conf` to `fp3.conf`, with the `.env` beside each.
+- To add the inbound signs east of Crafers, which `fp3` drives:
 
   ```sh
   just lab-play admin config migrate
-  just lab-play admin config add /lab/road-2.conf "one more gantry"
+  just lab-play admin config add /lab/road-2.conf "the signs east of Crafers"
   just lab-play admin config stage 1
   just lab-play users
   docker compose -f deploy/lab/compose.yaml up --detach --wait fp3 nats-fp3 driver-fp3 agent-fp3

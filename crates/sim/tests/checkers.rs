@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use caudalis_control::{Corridor, Gantry, RoadModel};
+use caudalis_control::{Corridor, Gantry, Join, RoadModel};
 use caudalis_core::{Alarm, CommandId, CommandStatus};
 use caudalis_fp_agent::{AgentConfig, AgentEvent, DeviceConfig, DeviceKind};
 use caudalis_proto::field::output_value::Value;
@@ -743,23 +743,42 @@ fn catches_a_sign_that_silently_fails_to_follow_its_plan() {
 
 #[test]
 fn catches_a_step_that_is_too_steep() {
-    let road = |max_step_kmh| {
+    // On one corridor, or with the first sign on a ramp that joins before the second.
+    let road = |max_step_kmh, ramp| {
         let gantry = |position_m, sign: &str| Gantry {
             position_m,
             speed: Some(sign.into()),
             lanes: [].into(),
             message: None,
         };
-        let corridor = Corridor {
-            gantries: vec![gantry(100, "s0"), gantry(150, "gap"), gantry(200, "s1")],
+        let corridor = |gantries| Corridor {
+            gantries,
             stations: std::collections::BTreeMap::new(),
             normal_kmh: 100,
             max_step_kmh,
             lanes: 1,
+            limits: std::collections::BTreeMap::new(),
+            max_distance_m: None,
+            joins: None,
+            static_signs: Vec::new(),
+        };
+        let first = gantry(100, "s0");
+        let after = [gantry(150, "gap"), gantry(200, "s1")];
+        let corridors = if ramp {
+            let mut ramp = corridor(vec![first]);
+            ramp.joins = Some(Join {
+                length_m: 100,
+                corridor: "c".into(),
+                position_m: 120,
+            });
+            let onto = corridor(after.to_vec());
+            [("c".into(), onto), ("r".into(), ramp)].into()
+        } else {
+            [("c".into(), corridor([&[first][..], &after].concat()))].into()
         };
         Event::Road(RoadModel {
             version: 1,
-            corridors: [("c".into(), corridor)].into(),
+            corridors,
             canary: None,
         })
     };
@@ -785,9 +804,18 @@ fn catches_a_step_that_is_too_steep() {
         let settled = ran_before("fp2");
         vec![Event::Configured(config), settled, gap, first]
     };
-    let run = |step| planned(true, other().into_iter().chain([road(step)]));
-    assert_eq!(run(40), Vec::<&str>::new());
-    assert_eq!(run(30), ["INV-13"]);
+    let run = |road| planned(true, other().into_iter().chain([road]));
+    for ramp in [false, true] {
+        assert_eq!(run(road(40, ramp)), Vec::<&str>::new());
+        assert_eq!(run(road(30, ramp)), ["INV-13"]);
+        // If the second shows what is normal there, no plan is to blame.
+        let Event::Road(mut zones) = road(30, ramp) else {
+            return;
+        };
+        let onto = zones.corridors.get_mut("c").unwrap();
+        onto.limits = [(200, 60)].into();
+        assert_eq!(run(Event::Road(zones)), Vec::<&str>::new());
+    }
     // That a sign came back is no excuse, for it should be blank then.
     let returned = |device: &str| {
         alarm(Alarm::SkippedSignReturned {
@@ -795,7 +823,7 @@ fn catches_a_step_that_is_too_steep() {
             device: device.into(),
         })
     };
-    let events = other().into_iter().chain([road(30), returned("s0")]);
+    let events = other().into_iter().chain([road(30, false), returned("s0")]);
     assert_eq!(planned(true, events), ["INV-13"]);
     // Blank is not a speed: the step is the one between the lit signs on both sides of it. Only a
     // sign that lost its part of a plan excuses it, because that plan is not in force as confirmed.
@@ -811,7 +839,10 @@ fn catches_a_step_that_is_too_steep() {
         for event in events.iter_mut().filter(|e| gap(e)) {
             *event = blank("gap");
         }
-        let mut found = planned(true, events.into_iter().chain([road(30)]).chain(more));
+        let mut found = planned(
+            true,
+            events.into_iter().chain([road(30, false)]).chain(more),
+        );
         // The other sign should be blank as well, but that is another rule.
         found.retain(|rule| *rule == "INV-13");
         found
@@ -855,7 +886,7 @@ fn catches_a_step_that_is_too_steep() {
             on_gap(1, knows, speed(100)),
             on_gap(2, skipped, OutputValue::blank()),
         ];
-        let events = other().into_iter().chain([road(30)]).chain(claims);
+        let events = other().into_iter().chain([road(30, false)]).chain(claims);
         let mut found = planned(true, events.chain(told.then(|| returned("gap"))));
         found.retain(|rule| *rule == "INV-13");
         found

@@ -414,7 +414,7 @@ value it takes one from the configuration.
   that sign can be lower than the table of responses says.
 - **Read first:** `crates/core/src/site/blank.rs`, then `change` and `on_connect` in `crates/fp-agent/src/agent.rs`.
 
-## The timers, spec 020: pull request 34
+## The timers, spec 020: pull request 38
 
 - **Changed:** the defaults that ADR 0016 decides. Algorithm hold 60 s (it was 20), plan timeout 5 s (it was 3),
   claim hold 60 s as before. They are no longer called provisional.
@@ -422,7 +422,7 @@ value it takes one from the configuration.
   fallback of a sign, unless `algorithm-timeout` is set shorter than `claim-hold`.
 - **Read first:** `inv_16_33_everything_is_held_for_a_minute` in `crates/sim/tests/plans.rs`.
 
-## The gate in the node, spec 021: pull request 35
+## The gate in the node, spec 021: pull request 39
 
 - **Added:** ADR 0015. The node in control asks the gate of ADR 0011 itself, so nobody goes around it through the
   API. `caudalis handover SITE --override REASON` goes past different results, once. The audit log has who, when,
@@ -432,3 +432,44 @@ value it takes one from the configuration.
   minds), A9 (refused tries are recorded).
 - **Confirm:** until spec 026 brings roles, any supervisor may override.
 - **Read first:** `crates/core/src/gate.rs`, then `hand_over` in `crates/core/src/site.rs`.
+
+## The South Eastern Freeway, step 1 of spec 030, the data and the road: pull request 34, merged 2026-12-25 as b33bd19
+
+- **Added:** `data/sef/`: cuts of six public datasets with their licences, the scripts that fetch them and make a road
+  version from them, and golden plans for five incidents. No program changed.
+- **Confirm:** the download of dataset 2594. No page links to it: `data/sef/NOTICE.md`, "How dataset 2594 was found".
+- **Confirm:** 030 A4 (a left sign and a median sign are one device), A5 (3 lanes where the dataset does not say, and which
+  two where it says 2), A6 (normal limits of 100 and 90), A8 (where the made-up message signs are).
+- **Decide:** "What the road model cannot say" in spec 030. A real road has several normal limits, and the planner has
+  no largest or smallest distance: in the Heysen Tunnels a merge arrow stands 60 m before the closed lane.
+- **Read first:** `data/sef/NOTICE.md`, then `data/sef/golden/`.
+
+## The South Eastern Freeway, step 2 of spec 030, the simulator: pull request 35, merged 2026-12-25 as fadd5d4
+
+- **Added:** `WorldConfig::sef` and `run_sef_seed` in `crates/sim`, and the freeway in `just sim`. Known seeds of the other
+  runs mean what they did. No code of a program changed.
+- **Confirm:** 030 A14 (the invented roads stay beside it), A15 (the simulator depends on `caudalis-noded`).
+- **Read first:** `crates/sim/src/sef.rs`.
+
+## The South Eastern Freeway, step 3 of spec 030, the lab: pull request 36
+
+- **Added:** the lab runs on the freeway, with files that `data/sef/build.py` makes. `just lab-test` plays the same outages
+  as before on signs of the freeway. No code of a program changed.
+- **Confirm:** 030 A10 (three made-up cabinets, two of them with about 50 signs each) and A16.
+- **Read first:** `deploy/lab/road.conf` and the names at the top of `crates/integration/tests/compose.rs`.
+
+## The road model, spec 031: limits by place, a largest distance, ramps and static signs: pull request 37
+
+- **Added:** four optional lines of a road file: `limit`, `max-distance`, `joins` and `static`. A road without them does what
+  it did, with the same digest. The planner, queue protection and the check of INV-13 in the simulator changed.
+- **Confirm:** 031 A4. The distance decides whether speed signs respond at all. Once one does, the limit goes on rising
+  step by step beyond that distance, because INV-13 forbids 110 straight before 40.
+- **Confirm:** 5 km as the largest distance on the freeway. It is PROVISIONAL (031 A5).
+- **Decide:** whether lane-use and message signs need a largest distance as well. They have none (031 A6), so an accident at
+  40 km outbound still closes a lane at the last lane-use sign, 30 km before it.
+- **Decide:** whether an incident on the carriageway should close the lane-use sign of a ramp (031 A8), and what one on an
+  exit ramp does to the carriageway (031 A9).
+- **Known limit:** queue protection works on one corridor at a time. A queue just after the Crafers ramp sets 60 on the
+  carriageway, and `VSS-170` on the ramp, 242 m before that sign, goes on showing 90.
+- **Before an upgrade:** a release older than this one refuses a road file with the new lines (031 A11).
+- **Read first:** `Respond` in `crates/control/src/plan.rs`, then `crates/control/tests/zones.rs`.

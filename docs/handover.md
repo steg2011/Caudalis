@@ -59,9 +59,9 @@ each with a spec, a branch and a pull request of its own:
 
 | Step | Spec | Pull request | State |
 | --- | --- | --- | --- |
-| 1. Blank when unknown (ADR 0013) | 019 | 33 | Open, waits for CI |
-| 2. Timers (ADR 0016) | 020 | none yet | On branch `fp-agent/timers`, not checked in full |
-| 3. The gate in the node, with the audited override (ADR 0015) | 021 | none yet | On branch `core/gate-in-the-node`, not checked in full |
+| 1. Blank when unknown (ADR 0013) | 019 | 33 | Merged |
+| 2. Timers (ADR 0016) | 020 | 38 | Merged |
+| 3. The gate in the node, with the audited override (ADR 0015) | 021 | 39 | Merged |
 | 4. Break-glass (ADR 0014) | 022 | | Not begun |
 | 5. Detector measurements | 023 | | |
 | 6. Availability accounting in the probe | 024 | | |
@@ -72,6 +72,29 @@ each with a spec, a branch and a pull request of its own:
 
 `docs/review-queue.md` says what each brought, what to confirm, and lists the pull requests that belong to no
 milestone.
+
+## ADR 0017: the sign drivers and the corridor
+
+Kept by the session that works on ADR 0017.
+
+- **`plugins/ntcip-dms` has not been started, and can be.** NTCIP 1203 version 03, which ADR 0017 names, is published at
+  <https://www.ntcip.org/file/2018/11/NTCIP1203v03f.pdf>.
+- **`plugins/rta-sign` has not been started.** Transport for NSW publishes TSI-SP-003, but in version 5.0 of 28 June 2017,
+  and ADR 0017 names 3.1: <https://standards.transport.nsw.gov.au/_entity/annotation/80962df5-b735-ed11-9db1-000d3ae011f9>.
+  Its record of amendments lists what changed since 3.1. The owner decides which version the driver is written for.
+- TCS 060 could not be downloaded: the site of VicRoads answers 403 to a program. A person can open it in a browser:
+  <https://www.vicroads.vic.gov.au/-/media/files/technical-documents-new/its-specifications-tcs/specification-tcs-060--vr-extensions-to-rta-protocol.ashx>.
+  It extends version 2.1 of TSI-SP-003.
+- The documents are in `refs/` on the laptop only. Git ignores that folder there, and none of them may be committed.
+- So no driver for a real sign protocol exists, and none has ever driven a real controller.
+- **The South Eastern Freeway** is in `data/sef/`, made from public data: `specs/030-sef-corridor.md`. The simulator and
+  the lab run on it (pull requests 34 to 36). `data/sef/NOTICE.md` has the sources and licences.
+- **The road model** has limits by place, a largest distance for speed signs, ramps and static signs:
+  `specs/031-road-model.md`.
+- On a machine that has never run the lab, `docker pull timescale/timescaledb:2.32.3-pg17` first. The tests of `just
+  lab-test` are stopped after 3 minutes, and downloading it took most of that.
+- `fetch.py` downloads the data again. That can change `sources/`, and then `build.py` and the golden files have to be
+  run again. Nothing needs it.
 
 ## Tests
 

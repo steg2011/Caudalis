@@ -12,6 +12,15 @@ use caudalis_proto::api::{CommandSent, Done, HandOver, NodeStatus, RoadStatus, S
 use caudalis_proto::field::LaneState;
 use caudalis_proto::field::output_value::Value;
 
+// Signs of the South Eastern Freeway, on which the lab runs (spec 030). The first three are on fp1.
+const OUTBOUND: &str = "VSS-055-056";
+const LANE: &str = "LUMS-6111-1";
+const MESSAGE: &str = "SYNTH-VMS-OUT-01";
+/// On fp2.
+const INBOUND: &str = "VSS-177-178";
+/// On fp3, which only the second version of the road has.
+const NEW: &str = "VSS-157-158";
+
 struct Lab {
     project: String,
     runtime: tokio::runtime::Runtime,
@@ -148,13 +157,13 @@ fn inv_15_26_the_lab_plays_outages() {
         let node = lab.in_control(&clients);
         let holder = clients.iter().find(|(name, _)| Some(*name) == node);
         sent = holder.and_then(|(node, client)| {
-            let sent = lab.set(client, "speed1", Value::SpeedKmh(60));
+            let sent = lab.set(client, OUTBOUND, Value::SpeedKmh(60));
             sent.ok().map(|sent| (*node, sent))
         });
         sent.is_some()
     });
     lab.wait_until("the sign shows it", 5, || {
-        lab.sign("fp1", "speed1").0 == "speed 60"
+        lab.sign("fp1", OUTBOUND).0 == "speed 60"
     });
     let (node, sent) = sent.unwrap();
     the_logs_tell_its_way(&lab, node, &sent);
@@ -165,41 +174,41 @@ fn inv_15_26_the_lab_plays_outages() {
     lab.play(&["kill", first]);
     clients.retain(|(node, _)| *node != first);
     let waited = lab.wait_until("another node takes the command", 10, || {
-        set(&clients, "speed2", Value::SpeedKmh(80))
+        set(&clients, INBOUND, Value::SpeedKmh(80))
     });
     println!("{first} was turned off. Commands were taken again {waited:?} later.");
     lab.wait_until("the other sign shows it", 5, || {
-        lab.sign("fp2", "speed2").0 == "speed 80"
+        lab.sign("fp2", INBOUND).0 == "speed 80"
     });
 
     // INV-15.
-    let before = lab.sign("fp1", "speed1");
+    let before = lab.sign("fp1", OUTBOUND);
     assert_eq!(before.0, "speed 60");
     for program in ["agent-fp1", "driver-fp1", "nats-fp1"] {
         lab.compose(&["kill", program]);
         lab.compose(&["up", "--detach", "--wait", "--no-recreate", program]);
     }
     lab.wait_until("the cabinet can be reached again", 20, || {
-        set(&clients, "message1", Value::Text("BACK".into()))
+        set(&clients, MESSAGE, Value::Text("BACK".into()))
     });
     lab.wait_until("it carries out commands", 10, || {
-        lab.sign("fp1", "message1").0.contains("BACK")
+        lab.sign("fp1", MESSAGE).0.contains("BACK")
     });
-    assert_eq!(lab.sign("fp1", "speed1"), before);
+    assert_eq!(lab.sign("fp1", OUTBOUND), before);
 
     // INV-10: somebody at the cabinet takes a sign over, and gives it back (spec 015).
-    lab.play(&["cabinet", "fp1", "maintain", "lane1a", "closed"]);
-    assert_eq!(lab.sign("fp1", "lane1a").0, "lane LANE_STATE_CLOSED");
+    lab.play(&["cabinet", "fp1", "maintain", LANE, "closed"]);
+    assert_eq!(lab.sign("fp1", LANE).0, "lane LANE_STATE_CLOSED");
     lab.wait_until("the centre says something else", 5, || {
         let lane = LaneState::MergeLeft.into();
-        set(&clients, "lane1a", Value::Lane(lane))
+        set(&clients, LANE, Value::Lane(lane))
     });
     let look = || lab.run("./play", &["cabinet", "fp1", "signs"]).unwrap();
     lab.wait_until("the cabinet has heard it", 5, || {
-        look().contains("lane1a: closed, local maintenance closed, operator merge-left")
+        look().contains("LUMS-6111-1: closed, local maintenance closed, operator merge-left")
     });
-    lab.play(&["cabinet", "fp1", "maintain", "lane1a", "release"]);
-    assert_eq!(lab.sign("fp1", "lane1a").0, "lane LANE_STATE_MERGE_LEFT");
+    lab.play(&["cabinet", "fp1", "maintain", LANE, "release"]);
+    assert_eq!(lab.sign("fp1", LANE).0, "lane LANE_STATE_MERGE_LEFT");
 
     // A node that was off comes back, and one that is cut off is not in control.
     lab.play(&["start", first]);
@@ -218,12 +227,12 @@ fn inv_15_26_the_lab_plays_outages() {
         others.cloned().collect::<Vec<_>>()
     };
     let waited = lab.wait_until("another node takes the command", 10, || {
-        set(&others(&clients), "speed1", Value::SpeedKmh(70))
+        set(&others(&clients), OUTBOUND, Value::SpeedKmh(70))
     });
     println!("{second} was cut off. Commands were taken again {waited:?} later.");
     lab.play(&["mend", second]);
     lab.wait_until("the sign shows it", 10, || {
-        lab.sign("fp1", "speed1").0 == "speed 70"
+        lab.sign("fp1", OUTBOUND).0 == "speed 70"
     });
 
     // Spec 013, AC6, INV-26 and INV-28.
@@ -439,12 +448,12 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
     });
     site.wait_for(&NODES, 1);
     lab.wait_until("a sign is set", 10, || {
-        site.set("speed1", Value::SpeedKmh(60))
+        site.set(OUTBOUND, Value::SpeedKmh(60))
     });
     lab.wait_until("the sign shows it", 5, || {
-        lab.sign("fp1", "speed1").0 == "speed 60"
+        lab.sign("fp1", OUTBOUND).0 == "speed 60"
     });
-    let before = lab.sign("fp1", "speed1");
+    let before = lab.sign("fp1", OUTBOUND);
 
     // AC8: a new gantry, first at the site that is not in control.
     let (first, second) = (old, new);
@@ -465,12 +474,12 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
     });
     site.wait_for(&NODES, 2);
     lab.wait_until("the new sign is set", 20, || {
-        site.set("speed4", Value::SpeedKmh(80))
+        site.set(NEW, Value::SpeedKmh(80))
     });
     lab.wait_until("the new sign shows it", 5, || {
-        lab.sign("fp3", "speed4").0 == "speed 80"
+        lab.sign("fp3", NEW).0 == "speed 80"
     });
-    assert_eq!(lab.sign("fp1", "speed1"), before);
+    assert_eq!(lab.sign("fp1", OUTBOUND), before);
 
     // AC3: nodes start and hand over without the database.
     lab.compose(&["kill", "db"]);
@@ -480,20 +489,18 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
     site.clients = NODES.map(|node| (node, lab.client(node))).to_vec();
     site.wait_for(&[node], 2);
     site.hand_over(second);
-    lab.wait_until("a sign is set", 10, || {
-        site.set("speed4", Value::SpeedKmh(70))
-    });
+    lab.wait_until("a sign is set", 10, || site.set(NEW, Value::SpeedKmh(70)));
     // The sign is on no other version, but it can still be released (A8).
     lab.compose(&["up", "--detach", "--wait", "--no-recreate", "db"]);
     site.admin(&["revert"]).unwrap();
     site.wait_for(&NODES, 1);
     let kept = |node: &str| site.status(node).and_then(|s| s.road).map(|road| road.kept);
-    let speed4 = Some(vec!["speed4".to_owned()]);
+    let new_sign = Some(vec![NEW.to_owned()]);
     lab.wait_until("the nodes keep the way to it only", 60, || {
-        NODES.iter().all(|node| kept(node) == speed4)
+        NODES.iter().all(|node| kept(node) == new_sign)
     });
     lab.wait_until("the sign shows it", 5, || {
-        lab.sign("fp3", "speed4").0 == "speed 70"
+        lab.sign("fp3", NEW).0 == "speed 70"
     });
     let refused = site.admin(&["revert"]).unwrap_err();
     assert!(refused.contains("nothing to go back to"), "{refused}");
@@ -503,10 +510,11 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
         .iter()
         .find(|(name, _)| *name == holder)
         .unwrap();
-    let release = client.delete::<CommandSent>("/v1/devices/speed4/override");
+    let release = client.delete::<CommandSent>("/v1/devices/VSS-157-158/override");
     lab.runtime.block_on(release).unwrap();
+    // The published limit where it stands (spec 031, A1).
     lab.wait_until("the sign is released", 10, || {
-        lab.sign("fp3", "speed4").0 == "speed 100"
+        lab.sign("fp3", NEW).0 == "speed 110"
     });
     lab.wait_until("nobody needs the sign", 20, || {
         NODES.iter().all(|node| kept(node) == Some(Vec::new()))
@@ -569,7 +577,7 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
     });
     site.admin(&["revert"]).unwrap();
     site.wait_for(&NODES, 1);
-    assert_eq!(lab.sign("fp1", "speed1"), before);
+    assert_eq!(lab.sign("fp1", OUTBOUND), before);
 }
 
 /// AC1 to AC3, AC5 and AC6 of spec 012.
@@ -587,7 +595,7 @@ fn inv_18_26_the_history_tells_what_happened() {
     };
     let shows = |value: &str| {
         lab.wait_until("the sign shows it", 5, || {
-            lab.sign("fp1", "speed1").0 == value
+            lab.sign("fp1", OUTBOUND).0 == value
         });
     };
     let problem = |node: &str| site.status(node)?.history.map(|history| history.problem);
@@ -598,7 +606,7 @@ fn inv_18_26_the_history_tells_what_happened() {
         NODES.iter().all(said)
     });
     lab.wait_until("a sign is set", 10, || {
-        site.set("speed1", Value::SpeedKmh(60))
+        site.set(OUTBOUND, Value::SpeedKmh(60))
     });
     shows("speed 60");
     assert_eq!(
@@ -623,7 +631,7 @@ fn inv_18_26_the_history_tells_what_happened() {
         NODES.iter().all(said)
     });
     lab.wait_until("a sign is set", 5, || {
-        site.set("speed1", Value::SpeedKmh(70))
+        site.set(OUTBOUND, Value::SpeedKmh(70))
     });
     shows("speed 70");
     // An operator asks for something that cannot be, and for something that can.
@@ -659,10 +667,10 @@ fn inv_18_26_the_history_tells_what_happened() {
         lab.run("docker", &[&exec[..], &ask].concat()).is_ok()
     });
     lab.wait_until("a sign is set", 60, || {
-        site.set("speed1", Value::SpeedKmh(80))
+        site.set(OUTBOUND, Value::SpeedKmh(80))
     });
     shows("speed 80");
-    let (_, changed) = lab.sign("fp1", "speed1");
+    let (_, changed) = lab.sign("fp1", OUTBOUND);
     lab.compose(&["unpause", "db"]);
     lab.compose(&["start", "db-b"]);
     let problem = |node: &str| site.status(node)?.history.map(|history| history.problem);
@@ -689,7 +697,7 @@ fn inv_18_26_the_history_tells_what_happened() {
     let told = history(&["events", "yesterday", "tomorrow"]).unwrap();
     let count = |text: &str| told.matches(text).count();
     for value in ["60", "70", "80"] {
-        let set = format!("lab: speed1 set to speed {value} ");
+        let set = format!("lab: VSS-055-056 set to speed {value} ");
         assert_eq!(count(&set), 1, "{set}{told}");
     }
     let asked = "lab asked for a handover to site";
@@ -709,7 +717,7 @@ fn inv_18_26_the_history_tells_what_happened() {
     assert!(times.is_sorted(), "{told}");
 
     // What the sign itself says it showed.
-    let shown = history(&["sign", "speed1", "yesterday", "tomorrow"]).unwrap();
+    let shown = history(&["sign", OUTBOUND, "yesterday", "tomorrow"]).unwrap();
     let set: Vec<_> = shown
         .lines()
         .filter(|line| line.contains(", by operator"))
@@ -750,12 +758,12 @@ fn inv_28_30_an_upgrade_goes_from_one_site_to_the_other() {
         admin(&["status"]).is_ok_and(|status| status.ends_with("nothing is wrong"))
     });
     lab.wait_until("a sign is set", 20, || {
-        site.set("speed1", Value::SpeedKmh(60))
+        site.set(OUTBOUND, Value::SpeedKmh(60))
     });
     lab.wait_until("the sign shows it", 5, || {
-        lab.sign("fp1", "speed1").0 == "speed 60"
+        lab.sign("fp1", OUTBOUND).0 == "speed 60"
     });
-    let before = lab.sign("fp1", "speed1");
+    let before = lab.sign("fp1", OUTBOUND);
     let next = |what: &str| {
         lab.wait_until(what, 60, || {
             admin(&["upgrade"]).is_ok_and(|said| said.contains(what))
@@ -836,5 +844,5 @@ fn inv_28_30_an_upgrade_goes_from_one_site_to_the_other() {
     });
     let (swap, _) = hand_over(old);
     assert!(swap.contains("run the same"), "{swap}");
-    assert_eq!(lab.sign("fp1", "speed1"), before);
+    assert_eq!(lab.sign("fp1", OUTBOUND), before);
 }

@@ -1,0 +1,11 @@
+Accident on sef-inbound at 66640 m, lanes blocked {1}
+road model 1, priority 40
+LUMS-179-1 at 1622 m: MergeRight
+LUMS-180-1 at 1087 m: Closed
+SYNTH-VMS-IN-05 at 1900 m: "ACCIDENT 1.9 KM"
+SYNTH-VMS-IN-06 at 3900 m: "ACCIDENT 3.9 KM"
+VSS-155-156 at 3616 m: 100 km/h
+VSS-157-158 at 3118 m: 80 km/h
+VSS-159-160 at 2565 m: 60 km/h
+VSS-170 at 548 m: 60 km/h
+VSS-173-174 at 306 m: 40 km/h
