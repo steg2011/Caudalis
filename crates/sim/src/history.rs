@@ -68,6 +68,14 @@ pub enum Event {
         site: SiteId,
         /// True if it opened.
         up: bool,
+        /// That site, and the field processor, know what is to happen with signs that are blank
+        /// because nobody knows better (ADR 0013). If not, they show their defaults.
+        settles_unknown: bool,
+    },
+    /// A field processor had run before this history began, and its signs may show their defaults.
+    RanBefore {
+        /// The field processor.
+        field: Endpoint,
     },
     /// A field processor gave up on the centre (INV-16).
     GaveUp {
@@ -189,6 +197,14 @@ pub enum Event {
     },
     /// The road that every node knows from now on.
     Road(RoadModel),
+    /// At the end: a sign that has left the road, so the node in control can release it, but not
+    /// set it any more (spec 011, A8).
+    OffRoad {
+        /// The node.
+        node: Endpoint,
+        /// The sign.
+        device: DeviceId,
+    },
     /// A sign went dark, or works again.
     Dark {
         /// The sign.
@@ -297,6 +313,7 @@ impl fmt::Display for Shown<'_> {
                 Err(_) => write!(f, "lane state {lane}"),
             },
             Some(Value::Text(text)) => write!(f, "{text:?}"),
+            Some(Value::Blank(_)) => f.write_str("blank"),
         }
     }
 }
@@ -318,6 +335,9 @@ impl fmt::Display for Order<'_> {
         match &command.value {
             Some(value) if command.action() != CommandAction::Release => {
                 write!(f, " = {}", Shown(value))
+            }
+            _ if command.action() == CommandAction::ShowDefault => {
+                f.write_str(" may show the default")
             }
             _ => f.write_str(" released"),
         }
@@ -364,7 +384,9 @@ impl fmt::Display for Event {
                 device,
                 value: None,
             } => write!(f, "{device} given back at the cabinet"),
-            Self::Session { field, site, up } => {
+            Self::Session {
+                field, site, up, ..
+            } => {
                 let what = if *up {
                     "connected to"
                 } else {
@@ -372,6 +394,7 @@ impl fmt::Display for Event {
                 };
                 write!(f, "{field} {what} site {site}")
             }
+            Self::RanBefore { field } => write!(f, "{field} has run before"),
             Self::GaveUp { field, what } => write!(f, "{field} is alone: {what:?}"),
             Self::Unsaved { field, unsaved } => {
                 let what = if *unsaved { "is behind" } else { "caught up" };
@@ -401,6 +424,7 @@ impl fmt::Display for Event {
                     Err(error) => write!(f, "{error}"),
                 }
             }
+            Self::OffRoad { node, device } => write!(f, "{node} may not set {device} any more"),
             Self::Injected { record } => write!(f, "bad event {} written", record.event_id()),
             Self::Ready { node, ready: true } => write!(f, "{node} is ready"),
             Self::Ready { node, .. } => write!(f, "{node} is catching up"),

@@ -10,14 +10,15 @@ use std::time::Duration;
 use caudalis_fp_agent::host::{self, FieldConfig, FieldEvent};
 use caudalis_fp_agent::{
     Agent, AgentConfig, Detectors, DeviceConfig, DeviceKind, DriversConfig, Reading, RemoteSigns,
-    StateFile,
+    StateFile, StateStore,
 };
 use caudalis_host::{Clock, Incoming, Link, LinkConfig, SystemClock, random, subject};
 use caudalis_integration::{Docker, NATS_IMAGE};
 use caudalis_plugin_sdk::{Driver, DriverConfig, Refused, Sign, run_driver};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
-    AckResult, Command, CommandAck, Hello, OutputValue, SourceClass, Welcome,
+    AckResult, AgentState, Command, CommandAck, DeviceState, Hello, OutputValue, Slots,
+    SourceClass, Welcome,
 };
 use caudalis_proto::{DeviceId, Message, Uptime};
 
@@ -155,7 +156,20 @@ impl Rig {
     fn agent(&self, drivers: &[(&str, &[&str])]) -> TestAgent {
         let (config, drivers) = self.config(drivers);
         let signs = RemoteSigns::start(drivers, self.clock.clone()).unwrap();
-        let state = StateFile(self.dir.join("state"));
+        let mut state = StateFile(self.dir.join("state"));
+        // It has run before, and a site has said that its signs may show their defaults.
+        if state.load().unwrap().is_none() {
+            let device = |id: &DeviceId| DeviceState {
+                device_id: id.to_string(),
+                slots: Some(Slots::default()),
+                ..DeviceState::default()
+            };
+            let settled = AgentState {
+                devices: config.devices.keys().map(device).collect(),
+                ..AgentState::default()
+            };
+            state.save(settled.encode_to_vec().into()).unwrap();
+        }
         Agent::start(config, signs, state, random(), self.clock.now()).unwrap()
     }
 
@@ -209,7 +223,7 @@ fn inv_10_15_a_driver_that_starts_late() {
     driver.set("s2", Some(60));
     let mut agent = rig.agent(&[("after", &ids)]);
     rig.run(&mut agent, 1_000);
-    agent.on_connect(rig.now(), "a".into());
+    agent.on_connect(rig.now(), "a".into(), true);
     let report = agent.take_report(rig.now()).unwrap();
     assert!(report.devices.iter().all(|device| device.faulty));
     rig.start_driver("after", &driver);
@@ -333,7 +347,7 @@ fn a_slow_driver_costs_no_session() {
                 Some(message) = inbox.recv() => {
                     if message.subject == subject::hello("fp1") {
                         let session = Hello::decode(message.payload).unwrap().session;
-                        let welcome = Welcome { node_id: "a1".into(), session };
+                        let welcome = Welcome { node_id: "a1".into(), session, settles_unknown: true };
                         link.send(subject::welcome("fp1"), welcome.encode_to_vec());
                     } else {
                         acks.push(CommandAck::decode(message.payload).unwrap());

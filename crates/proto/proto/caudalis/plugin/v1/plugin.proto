@@ -15,6 +15,9 @@ import "caudalis/field/v1/field.proto";
 // has done it or refused, and within 300 ms. A value that the sign shows already must not
 // blank it. Requests are carried out in the order in which they arrive. One for a device that
 // the driver does not have, or for a value that the sign cannot show, is refused.
+//
+// Every sign must be able to show `blank`: nothing lit at all (ADR 0013). It is asked for on
+// purpose, and the status then says that the sign shows `blank`, not that it is dark.
 message Show {
   // Rises by one with each request of one run of the field processor agent, from 1. After a
   // restart of the agent it starts again, so nothing may be dropped for having a low number.

@@ -110,7 +110,7 @@ impl Cabinet {
 
     /// Which signs the agent reports as faulty.
     fn faulty(&self, agent: &mut Agent<RemoteSigns, StateFile>) -> Vec<String> {
-        agent.on_connect(self.clock.now().uptime, "a".into());
+        agent.on_connect(self.clock.now().uptime, "a".into(), true);
         let report = agent.take_report(self.clock.now().uptime).unwrap();
         let faulty = report.devices.into_iter().filter(|device| device.faulty);
         faulty.map(|device| device.device_id).collect()
@@ -145,11 +145,12 @@ impl Drop for Cabinet {
 
 /// AC3, AC4 and AC5.
 #[test]
-fn inv_14_15_a_driver_in_a_process_of_its_own() {
+fn inv_14_15_33_a_driver_in_a_process_of_its_own() {
     let cabinet = Cabinet::new();
     let driver = cabinet.driver();
     let mut agent = cabinet.agent();
-    assert_eq!(cabinet.shows("s1"), "speed 120");
+    // INV-33: it has nothing saved, and no site has said anything yet.
+    assert_eq!(cabinet.shows("s1"), "blank");
 
     let ack = cabinet.command(&mut agent, "s1", 1, 50);
     assert_eq!(ack.result(), AckResult::Applied, "{ack:?}");

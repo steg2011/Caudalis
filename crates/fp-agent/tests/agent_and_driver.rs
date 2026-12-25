@@ -2,6 +2,8 @@
 //! time over one request after another.
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
@@ -163,8 +165,9 @@ impl StateStore for Bench {
 type TestAgent = Agent<Bench, Bench>;
 
 impl Bench {
-    fn new(signs: &[&str]) -> Self {
-        let signs = signs.iter().map(|id| ((*id).into(), Some(kmh(DEFAULT))));
+    /// Its field processor has run before.
+    fn new(names: &[&str]) -> Self {
+        let signs = names.iter().map(|id| ((*id).into(), Some(kmh(DEFAULT))));
         Self(Rc::new(RefCell::new(Cabinet {
             now: 10_000,
             link: DriverLink::new(0, []),
@@ -178,7 +181,7 @@ impl Bench {
             done: (0, 0),
             status_at: 0,
             answer: None,
-            disk: None,
+            disk: Some(common::settled(names)),
             disk_full: false,
         })))
     }

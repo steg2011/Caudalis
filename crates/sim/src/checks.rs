@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use caudalis_core::{CommandId, CommandStatus};
-use caudalis_proto::field::{AckResult, CommandAction};
+use caudalis_proto::field::{AckResult, CommandAction, OutputValue};
+use caudalis_proto::log::event::Change;
 use caudalis_proto::{DeviceId, Timestamp};
 
 use crate::displays::displays;
 use crate::outcome::outcome;
 use crate::replication::replication;
-use crate::{Endpoint, Entry, Event, History};
+use crate::{Endpoint, Entry, Event, History, Release};
 
 /// A history broke a rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,18 +216,46 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
 
 /// INV-18, INV-19 and INV-32: a plan command leaves only at the moment an operator confirms
 /// or clears that plan on that node.
+///
+/// Blank for a sign that the plan does not know may come later (INV-33), and may go later. It
+/// comes from any node that is not yet told that the plan was cleared.
 fn plans(history: &History, found: &mut Vec<Violation>) {
     let mut confirmed = None;
     let mut cleared = None;
+    let mut ever = BTreeSet::new();
+    let mut over = BTreeSet::new();
+    let mut blank = BTreeSet::new();
     for Entry { at, event } in &history.entries {
         match event {
-            Event::Confirmed { node, plan } => confirmed = Some((*at, node, plan.as_str())),
-            Event::Cleared { node, plan } => cleared = Some((*at, node, plan.as_str())),
+            Event::Confirmed { node, plan } => {
+                confirmed = Some((*at, node, plan.as_str()));
+                ever.insert(plan.as_str());
+            }
+            Event::Cleared { node, plan } => {
+                cleared = Some((*at, node, plan.as_str()));
+                over.insert((node, plan.to_string()));
+            }
+            Event::Logged { node, record } => {
+                let event = record.read().ok();
+                let deleted = event.filter(|e| matches!(e.change, Some(Change::Deletion(_))));
+                if let Some(plan) =
+                    deleted.and_then(|e| e.entity_id.strip_prefix("plan/").map(str::to_owned))
+                {
+                    over.insert((node, plan));
+                }
+            }
             Event::Issued { node, command } => {
                 let Some(plan) = &command.plan else { continue };
                 let release = command.action() == CommandAction::Release;
                 let decision = if release { cleared } else { confirmed };
-                if decision != Some((*at, node, plan.plan_id.as_str())) {
+                let part = (plan.plan_id.as_str(), command.device_id.as_str());
+                let of_blank = if command.value.as_ref().is_some_and(OutputValue::is_blank) {
+                    blank.insert(part);
+                    ever.contains(part.0) && !over.contains(&(node, plan.plan_id.clone()))
+                } else {
+                    release && blank.contains(&part)
+                };
+                if decision != Some((*at, node, part.0)) && !of_blank {
                     found.push(Violation {
                         rule: "INV-32",
                         at: *at,
@@ -244,6 +273,10 @@ fn plans(history: &History, found: &mut Vec<Violation>) {
 fn beliefs(history: &History, found: &mut Vec<Violation>) {
     let mut applied = BTreeSet::new();
     let mut in_doubt = BTreeSet::new();
+    // On the way through a gateway of the release before, blank becomes no value at all, and that
+    // copy is refused.
+    let mut previous = false;
+    let mut blank = BTreeSet::new();
     for Entry { at, event } in &history.entries {
         match event {
             Event::Decided {
@@ -268,8 +301,19 @@ fn beliefs(history: &History, found: &mut Vec<Violation>) {
             } => {
                 in_doubt.insert(CommandId::of(command));
             }
+            Event::Runs { release, .. } => previous |= *release == Release::Previous,
+            Event::Issued { command, .. }
+                if command.value.as_ref().is_some_and(OutputValue::is_blank) =>
+            {
+                blank.insert(CommandId::of(command));
+            }
             Event::Settled { id, status } => {
                 let rule = match status {
+                    CommandStatus::Refused(AckResult::Malformed)
+                        if previous && blank.contains(id) =>
+                    {
+                        continue;
+                    }
                     CommandStatus::Applied if !applied.contains(id) => "false-confirmation",
                     CommandStatus::Refused(_) if applied.contains(id) => "false-refusal",
                     _ => continue,
@@ -304,7 +348,11 @@ fn knowledge(history: &History, found: &mut Vec<Violation>) {
                 device,
                 value,
                 ..
-            } if value.as_ref() != showing.get(device).copied() => {
+            } if value.as_ref() != showing.get(device).copied()
+                // One of the release before does not know blank.
+                && !(value == &Some(OutputValue::default())
+                    && showing.get(device).is_some_and(|shown| shown.is_blank())) =>
+            {
                 found.push(Violation {
                     rule: "INV-21",
                     at: *at,

@@ -83,11 +83,15 @@ fn print(value: &OutputValue) -> Result<String, Refused> {
             Err(Refused("it has one line".into()))
         }
         Some(Value::Text(text)) => Ok(format!("text {text}")),
+        Some(Value::Blank(_)) => Ok("blank".to_owned()),
         None => Err(Refused("nothing to show".into())),
     }
 }
 
 fn parse(line: &str) -> Option<OutputValue> {
+    if line == "blank" {
+        return Some(OutputValue::blank());
+    }
     let (kind, rest) = line.split_once(' ')?;
     let value = match kind {
         "speed" => Value::SpeedKmh(rest.parse().ok()?),

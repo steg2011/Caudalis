@@ -18,6 +18,8 @@ enum Who {
     Plan(String),
     Algorithm,
     Fallback,
+    /// Nobody knows, so the sign is to be blank (INV-33).
+    Unknown,
 }
 
 #[derive(Clone, Debug)]
@@ -32,6 +34,10 @@ struct Want {
 pub struct Sign<'a> {
     /// The plans with a claim on it.
     pub plans: BTreeSet<String>,
+    /// The plans that hold it blank, because they do not know it.
+    pub blank_for: BTreeSet<String>,
+    /// Nobody has said that it may show its default.
+    pub unknown: bool,
     /// What an operator set it to.
     pub operator: Option<OutputValue>,
     /// Nothing outranks the plans, so they decide, or the default does.
@@ -63,6 +69,9 @@ struct Field<'a> {
     on_disk: Option<Wants>,
     /// A command that was refused but that a restart may still carry out.
     in_doubt: Option<&'a Command>,
+    /// Its signs were just told that they may show their defaults. If it crashes at that moment,
+    /// nobody knows whether that is on its disk.
+    defaults_in_doubt: bool,
     /// `wants` as it was before the last event.
     before: Wants,
     /// When it last gave up. That is on its disk unless it says otherwise at once.
@@ -166,6 +175,12 @@ pub fn displays<'a>(
                 }
                 fields.insert(config.id.as_str(), Field::new(config, *at));
             }
+            Event::RanBefore { field } => {
+                if let Some(field) = fields.get_mut(field.as_str()) {
+                    field.wants.values_mut().for_each(BTreeMap::clear);
+                    field.before = field.wants.clone();
+                }
+            }
             Event::Decided {
                 field,
                 command,
@@ -175,7 +190,10 @@ pub fn displays<'a>(
             } => {
                 restarting = false;
                 if let Some(field) = fields.get_mut(field.as_str()) {
-                    let release = command.action() == CommandAction::Release;
+                    // Neither do blank and the default wait for the controller.
+                    let blank = command.value.as_ref().is_some_and(OutputValue::is_blank);
+                    let empties = [CommandAction::Release, CommandAction::ShowDefault];
+                    let release = empties.contains(&command.action()) || blank;
                     let accepted = match result {
                         AckResult::Applied => true,
                         // The release stands. Only what is left was refused.
@@ -213,9 +231,18 @@ pub fn displays<'a>(
                     touched.insert(device);
                 }
             }
-            Event::Session { field, site, up } => {
+            Event::Session {
+                field,
+                site,
+                up,
+                settles_unknown,
+            } => {
                 if let Some(field) = fields.get_mut(field.as_str()) {
                     field.session(*at, site, *up, &mut report);
+                    if *up && !settles_unknown {
+                        field.show_defaults(*at);
+                        touched.extend(field.config.devices.keys());
+                    }
                 }
             }
             Event::GaveUp { field, what } => {
@@ -239,6 +266,7 @@ pub fn displays<'a>(
                             field.finish_doubtful(device, value);
                         }
                         (field.on_disk, field.in_doubt) = (None, None);
+                        field.defaults_in_doubt = false;
                     } else if field.on_disk.is_none() {
                         field.on_disk = Some(field.before.clone());
                     }
@@ -284,7 +312,7 @@ pub fn displays<'a>(
                 ..
             } => {
                 let field = owner.get(device).and_then(|f| fields.get(f));
-                let actual = field.map(|f| f.plans_on(device)).unwrap_or_default();
+                let actual = field.map(|f| f.plans_on(device, false)).unwrap_or_default();
                 if !plans.iter().map(PlanId::as_str).eq(actual.iter()) {
                     let detail =
                         format!("{node} knows plans {plans:?} on {device}, not {actual:?}");
@@ -295,6 +323,9 @@ pub fn displays<'a>(
                 let field = owner.get(device).and_then(|f| fields.get_mut(f));
                 let wanted = field.map(|field| {
                     if restarting && field.wanted(device) != *value {
+                        if std::mem::take(&mut field.defaults_in_doubt) {
+                            field.forget_unknown();
+                        }
                         field.finish_doubtful(device, value);
                     }
                     field.wanted(device)
@@ -325,13 +356,18 @@ pub fn displays<'a>(
         let shown = showing.get(device).copied();
         let highest = field.wants.get(device).and_then(|w| w.keys().next());
         let sign = Sign {
-            plans: field.plans_on(device),
+            plans: field.plans_on(device, false),
+            blank_for: field.plans_on(device, true),
+            unknown: field
+                .wants
+                .get(device)
+                .is_some_and(|wants| wants.contains_key(&Who::Unknown)),
             operator: field
                 .wants
                 .get(device)
                 .and_then(|wants| wants.get(&Who::Operator))
                 .map(|want| want.value.clone()),
-            by_plan_or_default: matches!(highest, None | Some(Who::Plan(_))),
+            by_plan_or_default: matches!(highest, None | Some(Who::Plan(_) | Who::Unknown)),
             shown,
             as_wanted: shown == Some(&field.wanted(device)),
             dark: dark.contains(device),
@@ -355,12 +391,17 @@ type Report<'r> = &'r mut dyn FnMut(&'static str, String);
 
 impl<'a> Field<'a> {
     fn new(config: &'a AgentConfig, at: Timestamp) -> Self {
+        // Nothing is saved yet.
+        let unknown = || BTreeMap::from([(Who::Unknown, Want::plain(&OutputValue::blank()))]);
+        let devices = config.devices.keys();
+        let wants: Wants = devices.map(|id| (id.clone(), unknown())).collect();
         Self {
             config,
-            wants: Wants::new(),
+            before: wants.clone(),
+            wants,
             on_disk: None,
             in_doubt: None,
-            before: Wants::new(),
+            defaults_in_doubt: false,
             gave_up_at: None,
             running: true,
             sites: BTreeSet::new(),
@@ -376,7 +417,28 @@ impl<'a> Field<'a> {
         }
     }
 
+    /// A site that will never say so has come: all signs may show their defaults.
+    fn show_defaults(&mut self, at: Timestamp) {
+        self.saved_by(at);
+        self.gave_up_at = Some(at);
+        self.defaults_in_doubt = true;
+        self.forget_unknown();
+    }
+
+    fn forget_unknown(&mut self) {
+        for wants in self.wants.values_mut() {
+            wants.remove(&Who::Unknown);
+        }
+    }
+
     fn obey(&mut self, command: &Command) {
+        if command.action() == CommandAction::ShowDefault {
+            let device = DeviceId::new(&command.device_id);
+            if let Some(wants) = self.wants.get_mut(&device) {
+                wants.remove(&Who::Unknown);
+            }
+            return;
+        }
         let who = match (command.source_class(), &command.plan) {
             (SourceClass::Operator, _) => Who::Operator,
             (SourceClass::Algorithm, _) => Who::Algorithm,
@@ -493,7 +555,10 @@ impl<'a> Field<'a> {
                         wants.insert(Who::Fallback, Want::plain(value));
                     }
                 }
-                AgentEvent::HoldExpired => wants.retain(|who, _| *who == Who::Maintenance),
+                AgentEvent::HoldExpired => {
+                    wants.retain(|who, _| *who == Who::Maintenance);
+                    wants.insert(Who::Unknown, Want::plain(&OutputValue::blank()));
+                }
             }
         }
     }
@@ -502,6 +567,7 @@ impl<'a> Field<'a> {
     fn saved_by(&mut self, at: Timestamp) {
         if self.gave_up_at.take_if(|gave_up| *gave_up < at).is_some() {
             self.before = self.wants.clone();
+            self.defaults_in_doubt &= self.on_disk.is_some();
         }
     }
 
@@ -522,11 +588,11 @@ impl<'a> Field<'a> {
         }
     }
 
-    /// The plans with a claim on a device.
-    fn plans_on(&self, device: &DeviceId) -> BTreeSet<String> {
-        let wants = self.wants.get(device).into_iter().flat_map(BTreeMap::keys);
-        let plans = wants.filter_map(|who| match who {
-            Who::Plan(id) => Some(id.clone()),
+    /// The plans with a claim on a device, those that hold it blank or the others.
+    fn plans_on(&self, device: &DeviceId, blank: bool) -> BTreeSet<String> {
+        let wants = self.wants.get(device).into_iter().flatten();
+        let plans = wants.filter_map(|(who, want)| match who {
+            Who::Plan(id) if want.value.is_blank() == blank => Some(id.clone()),
             _ => None,
         });
         plans.collect()
@@ -560,6 +626,10 @@ fn tolerance(limit: Duration) -> Duration {
 
 /// Settles the claims of several plans, given in order of plan ID.
 fn together(plans: &[&Want]) -> Option<OutputValue> {
+    // A plan that does not know the sign has no say if there is one that does.
+    let knowing = plans.iter().copied().filter(|want| !want.value.is_blank());
+    let knowing: Vec<_> = knowing.collect();
+    let plans = if knowing.is_empty() { plans } else { &knowing };
     let values = || plans.iter().filter_map(|want| want.value.value.as_ref());
     let speeds = values().filter_map(|v| match v {
         Value::SpeedKmh(kmh) => Some(*kmh),

@@ -43,7 +43,8 @@ impl DeviceKind {
     pub fn suits(self, value: &OutputValue) -> bool {
         matches!(
             (self, &value.value),
-            (Self::Speed, Some(Value::SpeedKmh(_)))
+            (_, Some(Value::Blank(_)))
+                | (Self::Speed, Some(Value::SpeedKmh(_)))
                 | (Self::Lane, Some(Value::Lane(1..=4)))
                 | (Self::Message, Some(Value::Text(_)))
         )
@@ -55,7 +56,7 @@ impl DeviceKind {
 pub struct DeviceConfig {
     /// What it can display.
     pub kind: DeviceKind,
-    /// What it shows when nobody wants anything else.
+    /// What it shows when a site knows that nobody wants anything else.
     pub default: OutputValue,
     /// What takes the place of a control algorithm while both sites are unreachable.
     /// `None` leaves the default display.
@@ -117,7 +118,7 @@ pub enum MaintenanceError {
 pub enum AgentEvent {
     /// The algorithm slots were moved to local fallback.
     AlgorithmTimedOut,
-    /// Every claim from the centre was cleared.
+    /// Every claim from the centre was cleared, and every device went blank (ADR 0013).
     HoldExpired,
 }
 
@@ -268,7 +269,16 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             }
         }
         for id in agent.config.devices.keys().cloned().collect::<Vec<_>>() {
-            let saved = saved_devices.remove(&id).unwrap_or_default();
+            let saved = saved_devices.remove(&id).unwrap_or_else(|| {
+                info!(device = %id, "nothing is saved for this device, so it is blank until a site knows better");
+                DeviceState {
+                    slots: Some(field::Slots {
+                        unknown: true,
+                        ..field::Slots::default()
+                    }),
+                    ..DeviceState::default()
+                }
+            });
             agent.restore(id, saved);
         }
         // Settles a command that was pending, and puts this process's reports after those of
@@ -338,16 +348,18 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     }
 
     /// Reads saved slots, leaving out any value the device cannot show. That happens only
-    /// if a device was replaced by one of another kind.
+    /// if a device was replaced by one of another kind. What the new one should show is unknown.
     fn usable(&self, id: &DeviceId, slots: Option<field::Slots>) -> Slots {
         let mut slots = slots.map(Slots::from_proto).unwrap_or_default();
         let kind = self.config.devices.get(id).map(|c| c.kind);
         let suits = |value: &OutputValue| kind.is_some_and(|kind| kind.suits(value));
+        let saved = slots.clone();
         slots.local_maintenance = slots.local_maintenance.filter(suits);
         slots.operator = slots.operator.filter(suits);
         slots.plans.retain(|_, claim| suits(&claim.value));
         slots.algorithm = slots.algorithm.filter(suits);
         slots.local_fallback = slots.local_fallback.filter(suits);
+        slots.unknown |= slots != saved;
         slots
     }
 
@@ -424,11 +436,16 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         // Save first. If we stop between saving and showing, the restart shows the new
         // value; the other way round it would put the old one back. A new value is saved
         // as pending, because the controller may yet refuse it. A release is not: it
-        // stands whatever the controller says.
+        // stands whatever the controller says. Neither is blank, which is for a sign that
+        // may be dark, and has to be there when it lights up again (INV-33).
         // Nor is one that somebody at the cabinet outranks. The controller is not asked for its
         // value, so what the controller says of the other one is not about this command.
         let outranked = slots.local_maintenance.is_some();
-        let stands = outranked || header.instruction == Instruction::Release;
+        let stands = outranked
+            || match &header.instruction {
+                Instruction::Set(value) => value.is_blank(),
+                Instruction::Release | Instruction::ShowDefault => true,
+            };
         let accepted = Device {
             applied: Some(applied),
             rejection: None,
@@ -549,8 +566,21 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         Ok(shown?)
     }
 
-    /// A session to a site has opened.
-    pub fn on_connect(&mut self, now: Uptime, site: SiteId) {
+    /// A session to a site has opened. `settles_unknown` says whether that site tells which
+    /// devices may show their default again (ADR 0013). If not, all of them do, as they did
+    /// before there was such a command.
+    pub fn on_connect(&mut self, now: Uptime, site: SiteId, settles_unknown: bool) {
+        if !settles_unknown && self.devices.values().any(|d| d.slots.unknown) {
+            warn!(field_processor = %self.config.id, %site, "this site is of an older release, so blank signs show their default");
+            for (id, device) in &mut self.devices {
+                if device.slots.unknown {
+                    device.change(|slots| slots.unknown = false);
+                    self.changed.insert(id.clone());
+                }
+            }
+            self.save_or_mark();
+            self.drive_all();
+        }
         self.connected.insert(site);
         self.cut_off_since = None;
         // The next tick saves that.
@@ -656,6 +686,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                     let local_maintenance = slots.local_maintenance.take();
                     *slots = Slots {
                         local_maintenance,
+                        unknown: true,
                         ..Slots::default()
                     };
                 });
@@ -945,6 +976,10 @@ fn change(slots: &Slots, command: &CommandHeader) -> Option<Slots> {
     let value = match &command.instruction {
         Instruction::Set(value) => Some(value.clone()),
         Instruction::Release => None,
+        Instruction::ShowDefault => {
+            slots.unknown = false;
+            return Some(slots);
+        }
     };
     match (command.source, &command.plan) {
         (SourceClass::Operator, _) => slots.operator = value,

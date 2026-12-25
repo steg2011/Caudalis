@@ -33,7 +33,8 @@ Slots and claims:
   flagged to the operator beforehand (INV-20).
 - A3. If two text claims tie on priority and distance, the lower plan ID wins, so that the
   result never depends on arrival order.
-- A4. With every slot empty a device shows its configured default display. That is also what
+- A4. (Changed by ADR 0013, spec 019, for signs of which nobody knows what they should show.)
+  With every slot empty a device shows its configured default display. That is also what
   a new field processor shows first.
 - A5. The centre cannot write the local maintenance or local fallback slot. Such a command
   is refused as malformed.
@@ -71,7 +72,7 @@ Plans:
   proposal with conflicts needs an explicit yes to them. A proposal that uses no sign cannot
   be confirmed.
 - A15. A plan ID is made of the epoch and a counter, so two nodes never make the same one.
-- A16. A sign that was skipped and then comes back shows its default between two reduced
+- A16. (Superseded by ADR 0013, spec 019: it is blank.) A sign that was skipped and then comes back shows its default between two reduced
   speeds, which can break INV-13's step rule although every command was acknowledged. The
   docs do not cover this. The system raises an alarm when it happens.
 - A17. An unacknowledged plan command is not repeated automatically (as in spec 001, A9).
@@ -173,10 +174,8 @@ Plans:
 - **Merged** into `main` with pull request 4, as 98cbd21.
 - **Done:** all plan steps, and the review by a fresh agent with its findings fixed. `just
   check` and `just sim` pass.
-- **Next:** decide A16 and A18.
+- **Next:** decide A18. A16 was decided by ADR 0013 and carried out by spec 019.
 - **Failing:** nothing.
 - **Blocked:** nothing.
-- **For people to decide:** A16. INV-13 as written can be broken by a sign that returns
-  after a plan was computed around it. The plan alarm covers it for now.
 - **Known limit:** a node keeps the status of every command of its tenure in memory. Spec
   004 should prune what the event log has.

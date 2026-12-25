@@ -205,7 +205,7 @@ fn inv_15_26_the_lab_plays_outages() {
     });
     let look = || lab.run("./play", &["cabinet", "fp1", "signs"]).unwrap();
     lab.wait_until("the cabinet has heard it", 5, || {
-        look().contains("LUMS-6111-1: closed, local maintenance closed, operator merge-left\n")
+        look().contains("LUMS-6111-1: closed, local maintenance closed, operator merge-left")
     });
     lab.play(&["cabinet", "fp1", "maintain", LANE, "release"]);
     assert_eq!(lab.sign("fp1", LANE).0, "lane LANE_STATE_MERGE_LEFT");

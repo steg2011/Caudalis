@@ -1,3 +1,5 @@
+mod blank;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -378,6 +380,8 @@ struct Tenure {
     handover: Option<(SiteId, Uptime)>,
     /// A device has refused its epoch. The operator knows.
     refused: bool,
+    /// When a device was last told what to show while nothing else is wanted, and by which command.
+    asked: BTreeMap<(DeviceId, blank::Fix), (Uptime, CommandId)>,
 }
 
 /// One node's core: what it may command, what it knows, and what it proposes.
@@ -406,6 +410,8 @@ pub struct SiteCore<S> {
     /// When to compare the plans with the signs next.
     watch_at: Uptime,
     alarms: Vec<Alarm>,
+    /// Commands that this node decided on by itself.
+    dispatches: Vec<Dispatch>,
     road_source: RoadSource,
 }
 
@@ -434,6 +440,7 @@ impl<S: LogStore> SiteCore<S> {
             refusals: BTreeSet::new(),
             watch_at: Uptime::default(),
             alarms: Vec::new(),
+            dispatches: Vec::new(),
             road_source: RoadSource::default(),
             operator: String::new(),
         }
@@ -805,6 +812,7 @@ impl<S: LogStore> SiteCore<S> {
             .retain(|_, old| old.incident.id != incident.id);
         self.plan_event(PlanEvent::Active(self.active_plans(now.uptime)));
         self.plan_event(PlanEvent::Unavailable(self.unavailable(now.uptime)));
+        self.plan_event(PlanEvent::Blank(self.blank(now.uptime)));
         let mut proposals = self.plan_event(PlanEvent::Incident(incident));
         // An incident always gives one proposal, if only an empty one.
         let proposal = proposals.pop().ok_or(ProposeError::Closed)?;
@@ -856,6 +864,7 @@ impl<S: LogStore> SiteCore<S> {
         }
         let usable = |device| self.live.available(now.uptime, device);
         if proposal.active != self.active_plans(now.uptime)
+            || proposal.blank != self.blank(now.uptime)
             || id.0 <= self.outdated
             || !proposal.devices.keys().all(usable)
             || proposal.skipped.iter().any(usable)
@@ -1026,6 +1035,18 @@ impl<S: LogStore> SiteCore<S> {
             .collect()
     }
 
+    /// The signs that a plan in force skipped, or that have lost their part of one, and that none
+    /// sets.
+    fn blank(&self, now: Uptime) -> BTreeSet<DeviceId> {
+        let plans = self.replica.projection().plans();
+        let skipped = plans.values().flat_map(|plan| &plan.skipped);
+        let mut blank: BTreeSet<_> = skipped.map(DeviceId::new).collect();
+        blank.extend(self.live.blank());
+        let set = self.active_plans(now);
+        blank.retain(|sign| !set.values().any(|values| values.contains_key(sign)));
+        blank
+    }
+
     fn plan_event(&mut self, event: PlanEvent) -> Vec<Proposal> {
         let (planner, proposals) = step(std::mem::take(&mut self.planner), event);
         self.planner = planner;
@@ -1144,7 +1165,8 @@ impl<S: LogStore> SiteCore<S> {
             }
             self.not_acknowledged(plan, devices);
         }
-        if now.uptime >= self.watch_at {
+        let watch = now.uptime >= self.watch_at;
+        if watch {
             self.watch_at = now.uptime + WATCH_EVERY;
             self.watch_refusals(now.uptime);
             self.watch_signs(now.uptime);
@@ -1154,6 +1176,9 @@ impl<S: LogStore> SiteCore<S> {
             let due = |tenure: &Tenure| now.uptime >= tenure.reconcile_at;
             if self.tenure.as_ref().is_some_and(due) {
                 self.reconcile(now, epoch);
+            }
+            if watch {
+                self.keep_blank(now);
             }
         }
         request
@@ -1202,7 +1227,8 @@ impl<S: LogStore> SiteCore<S> {
         let mut claims: BTreeMap<PlanId, BTreeMap<DeviceId, _>> = BTreeMap::new();
         for (device, report) in self.live.devices() {
             for plan in report.slots.iter().flat_map(|slots| &slots.plans) {
-                if let Some(claim) = &plan.claim {
+                let blank = plan.value.as_ref().is_some_and(OutputValue::is_blank);
+                if let Some(claim) = plan.claim.as_ref().filter(|_| !blank) {
                     let id = PlanId::new(&claim.plan_id);
                     let signs = claims.entry(id).or_default();
                     signs.insert(device.clone(), plan.clone());
@@ -1346,6 +1372,17 @@ impl<S: LogStore> SiteCore<S> {
                 else {
                     continue;
                 };
+                // A dark sign is as good as blank. The plan was made without it.
+                let slots = report.slots.as_ref();
+                let mut claims = slots.into_iter().flat_map(|slots| &slots.plans);
+                let blank = claims.any(|plan| {
+                    let of_it = |claim: &PlanClaim| claim.plan_id == refusal.plan_id;
+                    plan.claim.as_ref().is_some_and(of_it)
+                        && plan.value.as_ref().is_some_and(OutputValue::is_blank)
+                });
+                if blank && report.faulty {
+                    continue;
+                }
                 let (plan, device) = (PlanId::new(&refusal.plan_id), device.clone());
                 let refused = (plan.clone(), device.clone());
                 if !self.refusals.contains(&refused) {
@@ -1481,6 +1518,7 @@ impl<S: LogStore> SiteCore<S> {
                 overridden: BTreeMap::new(),
                 handover: None,
                 refused: false,
+                asked: BTreeMap::new(),
             });
         }
     }
@@ -1508,6 +1546,12 @@ impl<S: LogStore> SiteCore<S> {
     /// Takes the desks of tenures that have ended, with what was known of their commands.
     pub fn take_ended(&mut self) -> Vec<CommandDesk> {
         std::mem::take(&mut self.ended)
+    }
+
+    /// Takes the commands that this node decided on by itself since the last call. They must be sent
+    /// at once.
+    pub fn take_dispatches(&mut self) -> Vec<Dispatch> {
+        std::mem::take(&mut self.dispatches)
     }
 
     /// Takes the alarms raised since the last call.

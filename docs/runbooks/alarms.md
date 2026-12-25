@@ -42,10 +42,11 @@ the hands of somebody at the cabinet, or its field processor has lost its memory
 
 ## skipped_sign_returned
 
-**What it means.** A sign works again that a plan was worked out around. It may show a higher limit
-than its neighbours.
+**What it means.** A sign works again that a plan was worked out around. The plan does not say what it
+should show.
 
-**By itself.** Nothing.
+**By itself.** The sign is blank, and stays so until a plan that uses it is confirmed or this plan is cleared
+(ADR 0013).
 
 **Do.** Ask for a new proposal and confirm it.
 

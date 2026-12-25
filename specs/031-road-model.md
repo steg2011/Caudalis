@@ -89,4 +89,3 @@ four, from public data. The owner asked for this on 25 December 2026.
   - The number by which releases compare queue protection (`behaviour`) is made on a road without zones and without a
     largest distance. A later release that treats those two differently needs a second number, as its comment says.
   - The ramps without variable or lane-use signs are not on the road: there is nothing on them to set.
-- **For whoever merges ADRs 0013 to 0015:** `docs/handover.md` says how to resolve the conflict in `propose`.

@@ -9,8 +9,9 @@ Delete an entry once you have reviewed it.
 
 ## Changes to `crates/lease` and to the acceptance of commands
 
-These need your sign-off (CLAUDE.md). Each repairs a defect that a failing test proved. Read them
-before anything else here.
+These need your sign-off (CLAUDE.md). Read them before anything else here. Changes to existing protobuf
+messages are listed here as well. The last ones carry out ADRs 0013 to 0016. The others each repair a defect
+that a failing test proved.
 
 - **The epoch after the lease store has lost its data** (M18 step 1, pull request 21, by the first
   session). It began again at 1, and every cabinet would have refused every command. In
@@ -25,6 +26,14 @@ before anything else here.
 - **A late answer of a sign driver** (pull request 25, by the second session). Not the acceptance itself, but
   what the agent then says of a command: it could acknowledge one as applied while the sign showed something else.
   See the entry at the end. Proved by `inv_10_nothing_is_said_of_a_sign_that_is_not_so`.
+
+- **Blank when unknown** (spec 019, ADR 0013). In `crates/fp-agent`: each device has a saved mark that nobody
+  knows what it should show, set by the end of the claim hold and by a start with nothing saved. A new command,
+  `SHOW_DEFAULT`, takes it away, and passes the same checks of epoch, sequence and expiry as any other. A claim
+  of a plan may be blank: it is the weakest claim of the plan slot, and is kept even if the controller refuses
+  it, so that a dark sign lights up blank. In `field.proto`, all new and optional: `OutputValue.blank`,
+  `Slots.unknown`, `COMMAND_ACTION_SHOW_DEFAULT` and `Welcome.settles_unknown`. Proved by the tests with
+  `inv_33` in their name.
 
 ## Open questions, with provisional defaults
 
@@ -75,9 +84,7 @@ value it takes one from the configuration.
 - **Added:** priority slots and claims in the field processor, response plans as pure
   functions over a road model, operator confirmation, and alarms for signs that stop
   following a plan.
-- **Confirm:** 003 A16 (a skipped sign that returns can break the INV-13 speed step; the
-  system raises an alarm, and the docs do not cover it), A12 and A13 (sign choice and speed
-  steps), A18 (priorities, speeds and texts are placeholders until the road authority gives a
+- **Confirm:** A12 and A13 (sign choice and speed steps; A16 was decided by ADR 0013), A18 (priorities, speeds and texts are placeholders until the road authority gives a
   table), A5 to A9 (fallback behaviour), A25 (reading state saved by M2).
 - **Read first:** `crates/control/src/plan.rs`, then `crates/fp-agent/src/slots.rs`.
 
@@ -387,6 +394,27 @@ value it takes one from the configuration.
 - **Decide:** whether nodes should tell each other which versions of the road they have heard of. That closes the gap in
   011 A8, and needs a new optional field in a message between nodes, for which CLAUDE.md asks for your sign-off.
 - **Read first:** `look_for_lost_signs` in `crates/sim/src/world.rs`, which does not report that gap any more.
+
+## Blank when unknown, spec 019: pull request 33
+
+- **Added:** ADR 0013. A sign is blank, and not at its default, when it comes back into a plan that skipped it,
+  when the claim hold has run out, and when its field processor starts with nothing saved. INV-13 and INV-16 are
+  changed as the ADR directs, and INV-33 is new.
+- **Confirm:** 019 A2 (only the site in control lets a sign show its default again, after it has compared its log
+  with the road), A6 (a sign that lost its part of a plan is blank as well), A9 (what happens with a site of the
+  release before).
+- **Confirm:** how INV-13 is read. The step is measured across blank signs, from one lit sign to the next. If a
+  sign has lost its part of a plan, that plan is no longer fully acknowledged, so the hole that it leaves is
+  reported by an alarm and is not a breach.
+- **Confirm:** 019 A11, a gap that is left. An earlier plan holds a speed sign, and a later plan skipped it because
+  it was dark. When it comes back it shows the earlier plan's limit, which can be more than one step above the
+  later plan's next one. The operator gets the alarm. Blank would close the gap for speeds, but the same rule
+  would take away a closed lane or a text that the earlier plan still wants.
+- **Confirm:** 019 A10, a change to how proposals are worked out: next to a plan that skipped a sign, the limit on
+  that sign can be lower than the table of responses says.
+- **Confirm:** 019 A13 and A14, found when limits by place (spec 031) met blank signs: a new plan lights a blank sign at
+  which its limit is back to normal. Before that, traffic could meet 40 straight after 70.
+- **Read first:** `crates/core/src/site/blank.rs`, then `change` and `on_connect` in `crates/fp-agent/src/agent.rs`.
 
 ## The South Eastern Freeway, step 1 of spec 030, the data and the road: pull request 34, merged 2026-12-25 as b33bd19
 

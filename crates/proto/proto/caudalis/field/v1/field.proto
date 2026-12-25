@@ -33,8 +33,13 @@ message OutputValue {
     LaneState lane = 2;
     // Variable message sign.
     string text = 3;
+    // Any sign: nothing at all. A frame like any other, which the platform asks for on purpose when
+    // it does not know what the sign should show (ADR 0013).
+    Blank blank = 4;
   }
 }
+
+message Blank {}
 
 // What a command does to the slot of its source class.
 enum CommandAction {
@@ -44,6 +49,9 @@ enum CommandAction {
   COMMAND_ACTION_SET = 1;
   // Empty the slot. For a response plan, remove that plan's claim and no other.
   COMMAND_ACTION_RELEASE = 2;
+  // Changes no slot. The site knows that nothing is missing: when every slot is empty, the sign is
+  // to show its default and not blank (ADR 0013). Only sent for a device that says `unknown`.
+  COMMAND_ACTION_SHOW_DEFAULT = 3;
 }
 
 // Which plan a claim belongs to, and what decides between text claims (ADR 0006).
@@ -118,6 +126,10 @@ message Slots {
   repeated PlanValue plans = 3;
   OutputValue algorithm = 4;
   OutputValue local_fallback = 5;
+  // The field processor does not know what this device should show if every slot is empty, because
+  // it gave its claims up or never had any saved. It shows blank then, and not its default, until
+  // a site sends SHOW_DEFAULT (ADR 0013).
+  bool unknown = 6;
 }
 
 // The value one plan claims for a device.
@@ -210,6 +222,9 @@ message Welcome {
   string node_id = 1;
   // The session of the Hello.
   uint64 session = 2;
+  // This site sends SHOW_DEFAULT when it has to. One of an older release does not, so a field
+  // processor that it is connected to goes back to its defaults by itself, as it did before.
+  bool settles_unknown = 3;
 }
 
 // Field processor to both sites: what its detectors have measured and what its signs showed.

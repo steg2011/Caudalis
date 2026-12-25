@@ -42,7 +42,7 @@ Two rules were really broken, and both are repaired: an epoch could be given out
 | INV-10 | 20 | **Was broken** | For a moment, after a sign driver had hung. Findings 3 and 8. |
 | INV-11 | 3 | Holds | Lanes are held by the reference test alone, `inv_10_11_12_15_31_match_the_reference`. It is thorough: 256 random histories, compared with rules written down a second time. |
 | INV-12 | 2 | **Was broken** | The same moment: a command could be acknowledged while the sign showed something else. Finding 8. |
-| INV-13 | 4 | Holds in part | A sign that a plan skipped because it was dark shows its default when it comes back, for example 100 between 80 and 60, until an operator answers the alarm (003 A16). This is known, and the alarm is tested. The rule in the table has no such exception: the owner has to say whether the rule or the behaviour is right. |
+| INV-13 | 4 | Holds since spec 019, but for 019 A11 | At the time of the audit: a sign that a plan skipped because it was dark shows its default when it comes back, for example 100 between 80 and 60, until an operator answers the alarm (003 A16). This is known, and the alarm is tested. The rule in the table has no such exception: the owner has to say whether the rule or the behaviour is right. |
 | INV-14 | 5 | Holds | |
 | INV-15 | 3 | Holds | |
 | INV-16 | 7 | Holds | In the program it was not tested before finding 14. That maintenance at the cabinet survives the hold time is held by one test, `inv_16_loss_of_both_sites`. |

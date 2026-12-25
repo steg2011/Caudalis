@@ -172,7 +172,8 @@ impl RoadModel {
     pub fn too_steep(&self) -> Option<(&DeviceId, &DeviceId)> {
         self.corridors.values().find_map(|corridor| {
             corridor.speed_signs().into_iter().find_map(|(at, sign)| {
-                let (kmh, next) = self.next_speed_sign(corridor, at.checked_add(1)?)?;
+                let ahead = self.speed_signs_from(corridor, at.checked_add(1)?);
+                let (kmh, next) = ahead.into_iter().next()?;
                 let most = kmh.saturating_add(corridor.max_step_kmh);
                 (corridor.normal_at(at) > most).then_some((sign, next))
             })
@@ -198,22 +199,25 @@ impl RoadModel {
         ramps
     }
 
-    /// The first speed sign from a position on, and its normal limit. Ramps lead on.
-    fn next_speed_sign<'a>(
+    /// The speed signs that traffic meets from a position on, with their normal limits. Ramps
+    /// lead on.
+    pub(crate) fn speed_signs_from<'a>(
         &'a self,
         mut corridor: &'a Corridor,
         mut from_m: u32,
-    ) -> Option<(u32, &'a DeviceId)> {
+    ) -> Vec<(u32, &'a DeviceId)> {
+        let mut found = Vec::new();
         // Ramps that lead in a circle end the search.
         for _ in &self.corridors {
-            let mut signs = corridor.speed_signs().into_iter();
-            if let Some((at, sign)) = signs.find(|(at, _)| *at >= from_m) {
-                return Some((corridor.normal_at(at), sign));
-            }
-            let join = corridor.joins.as_ref()?;
-            (corridor, from_m) = (self.corridors.get(&join.corridor)?, join.position_m);
+            let signs = corridor.speed_signs().into_iter();
+            let ahead = signs.filter(|(at, _)| *at >= from_m);
+            found.extend(ahead.map(|(at, sign)| (corridor.normal_at(at), sign)));
+            let onto = corridor.joins.as_ref();
+            let onto = onto.and_then(|j| Some((self.corridors.get(&j.corridor)?, j.position_m)));
+            let Some(onto) = onto else { break };
+            (corridor, from_m) = onto;
         }
-        None
+        found
     }
 
     /// Every sign on every corridor.
@@ -245,7 +249,8 @@ impl RoadModel {
                 let shown = |c: char| c == '\n' || !c.is_control();
                 message && text.chars().count() <= MAX_TEXT && text.chars().all(shown)
             }
-            None => false,
+            // For the platform to ask for, and not for people (spec 019, A5).
+            Some(Value::Blank(_)) | None => false,
         }
     }
 }
@@ -287,6 +292,7 @@ mod tests {
             (text(""), [false, false, true, true]),
             (text("\u{7}"), [false; 4]),
             (text(&"X".repeat(501)), [false; 4]),
+            (OutputValue::blank(), [false; 4]),
             (OutputValue::default(), [false; 4]),
         ] {
             let shows = signs.each_ref().map(|sign| {

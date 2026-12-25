@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use caudalis_control::Corridor;
 use caudalis_core::Alarm;
-use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
+use caudalis_proto::field::{Command, CommandAction, OutputValue};
 use caudalis_proto::log::event::Change;
 use caudalis_proto::{DeviceId, PlanId, Timestamp};
 
@@ -33,6 +33,7 @@ pub fn outcome(
 ) {
     let mut plans: BTreeMap<&PlanId, (bool, BTreeSet<DeviceId>)> = BTreeMap::new();
     let mut told: BTreeSet<(&PlanId, &DeviceId)> = BTreeSet::new();
+    let mut returned: BTreeSet<(&PlanId, &DeviceId)> = BTreeSet::new();
     // The same for all holders so far.
     let mut ever: BTreeMap<&PlanId, Decision> = BTreeMap::new();
     let mut ever_told: BTreeSet<(&PlanId, &DeviceId)> = BTreeSet::new();
@@ -42,6 +43,7 @@ pub fn outcome(
     let mut last_change = history.start;
     let mut previous = BTreeSet::new();
     let mut unreported = BTreeSet::new();
+    let mut off_road = BTreeSet::new();
     for Entry { at, event } in &history.entries {
         match event {
             Event::Decided { .. }
@@ -62,7 +64,7 @@ pub fn outcome(
             }
             // What is still on a sign after this is looked at below.
             Event::Cleared { plan, .. } => drop(ever.remove(plan)),
-            Event::Issued { command, .. } => {
+            Event::Issued { command, .. } if asks_for_plan(command) => {
                 let plan = command.plan.as_ref().map(|p| PlanId::new(&p.plan_id));
                 if let Some(decision) = plan.and_then(|plan| ever.get_mut(&plan)) {
                     let device = DeviceId::new(&command.device_id);
@@ -79,6 +81,7 @@ pub fn outcome(
         }
         match event {
             Event::Road(model) => road = Some(model),
+            Event::OffRoad { device, .. } => drop(off_road.insert(device)),
             // It cannot report a refusal that comes after its answer.
             Event::Runs {
                 machine,
@@ -98,13 +101,18 @@ pub fn outcome(
             Event::Cleared { node, plan } if holder == Some(node) => {
                 plans.insert(plan, (false, BTreeSet::new()));
             }
-            Event::Issued { node, command } if holder == Some(node) => {
+            Event::Issued { node, command } if holder == Some(node) && asks_for_plan(command) => {
                 let plan = command.plan.as_ref().map(|p| PlanId::new(&p.plan_id));
                 if let Some((_, devices)) = plan.and_then(|plan| plans.get_mut(&plan)) {
                     devices.insert(DeviceId::new(&command.device_id));
                 }
             }
-            Event::Alarm { node, alarm } if holder == Some(node) => told.extend(named(alarm)),
+            Event::Alarm { node, alarm } if holder == Some(node) => {
+                told.extend(named(alarm));
+                if let Alarm::SkippedSignReturned { plan, device } = alarm {
+                    returned.insert((plan, device));
+                }
+            }
             _ => {}
         }
     }
@@ -117,15 +125,26 @@ pub fn outcome(
     for (plan, state) in &logged {
         plans.entry(plan).or_insert_with(|| state.clone());
     }
-    silence(&plans, &told, &unreported, signs, end, found);
+    // One of the release before takes a blank claim for the plan's own (spec 019, A9).
+    let misled = holder.is_some_and(|node| previous.contains(node.as_str()));
+    let seems = |plan: &PlanId, sign: &Sign| misled && sign.blank_for.contains(plan.as_str());
+    silence(&plans, &told, &unreported, signs, seems, end, found);
     if let Some(log) = from_log {
-        agrees_with_road(log, &logged, signs, end, found);
+        agrees_with_road(log, &logged, signs, seems, end, found);
         // The operator knew that this node could lose what they did.
         ever.retain(|plan, d| logged.contains_key(*plan) || !forgetful.contains(d.node));
         forgotten(&ever, &ever_told, log, signs, end, found);
+        if previous.is_empty() && holder.is_some() {
+            blanks(log, &logged, signs, &off_road, end, found);
+        }
     }
 
-    let told_of: BTreeSet<_> = told.iter().map(|(_, device)| *device).collect();
+    // A sign that has come back is blank until the operator has dealt with it, so that alarm is no
+    // excuse. The previous release did not do that.
+    let told_of = told
+        .iter()
+        .filter(|part| !previous.is_empty() || !returned.contains(part));
+    let told_of: BTreeSet<_> = told_of.map(|(_, device)| *device).collect();
     let own = |sign: &Sign| {
         sign.plans
             .iter()
@@ -147,6 +166,8 @@ pub fn outcome(
                     // An operator or somebody at the cabinet may want a step that no plan would
                     // make.
                     planned: sign.by_plan_or_default && !told_of.contains(device),
+                    skipped_later: ever_told.iter().any(|(_, told)| *told == device)
+                        && skipped_later(sign),
                     kmh,
                 }),
                 _ => None,
@@ -168,12 +189,28 @@ pub fn outcome(
         if !limits.iter().all(|limit| limit.planned) {
             continue;
         }
+        // A sign that lost its part of a plan is blank, and the operator was told that the plan is
+        // not in force as confirmed. The hole that it leaves is no fault of the plan.
+        let lost = |device: &DeviceId| {
+            let shown = signs.get(device).and_then(|sign| sign.shown);
+            told_of.contains(device) && shown.is_some_and(OutputValue::is_blank)
+        };
+        let onto = corridor.joins.as_ref();
+        let onto = onto.and_then(|join| road.corridors.get(&join.corridor));
+        let gantries = corridor
+            .gantries
+            .iter()
+            .chain(onto.iter().flat_map(|c| &c.gantries));
+        let mut speeds = gantries.filter_map(|g| g.speed.as_ref());
+        if speeds.any(lost) {
+            continue;
+        }
         for pair in limits.windows(2) {
             let [first, second] = pair else { continue };
             // Over a dark sign, the normal limits may differ by more. No plan did that.
             let most = second.kmh + corridor.max_step_kmh;
             let idle = second.kmh == second.normal && first.normal > most;
-            if first.kmh > most && !idle {
+            if first.kmh > most && !idle && !first.skipped_later {
                 found.push(Violation {
                     rule: "INV-13",
                     at: end,
@@ -187,12 +224,74 @@ pub fn outcome(
     }
 }
 
+/// Whether the latest plan with a say on a sign is one that skipped it, so that it shows what an
+/// earlier one made of the road. A known gap, of which the operator is told (spec 019, A11).
+fn skipped_later(sign: &Sign) -> bool {
+    let number = |plan: &String| {
+        let (epoch, count) = plan.split_once('-')?;
+        Some((epoch.parse::<u64>().ok()?, count.parse::<u64>().ok()?))
+    };
+    let latest = |plans: &BTreeSet<String>| plans.iter().filter_map(number).max();
+    latest(&sign.blank_for) > latest(&sign.plans)
+}
+
+/// Whether a command gives a sign its part of a plan. Blank says that it has none, and a release of
+/// blank says nothing either.
+fn asks_for_plan(command: &Command) -> bool {
+    let value = command.value.as_ref();
+    command.action() != CommandAction::Release && value.is_some_and(|value| !value.is_blank())
+}
+
+/// INV-33: signs that a plan does not know are blank for as long as it is in force and no longer,
+/// and in the end somebody knows what every sign should show. One that has left the road can only be
+/// released (spec 011, A8), so nobody can blank it any more.
+fn blanks(
+    log: &Log,
+    logged: &BTreeMap<PlanId, (bool, BTreeSet<DeviceId>)>,
+    signs: &BTreeMap<&DeviceId, Sign>,
+    off_road: &BTreeSet<&DeviceId>,
+    end: Timestamp,
+    found: &mut Vec<Violation>,
+) {
+    let mut report = |detail| {
+        found.push(Violation {
+            rule: "INV-33",
+            at: end,
+            detail,
+        })
+    };
+    let in_force = |plan: &str| logged.get(&PlanId::new(plan)).is_some_and(|(on, _)| *on);
+    for (device, sign) in signs {
+        for plan in sign.blank_for.iter().filter(|plan| !in_force(plan)) {
+            report(format!("{device} is still blank for plan {plan}"));
+        }
+        if sign.unknown && !off_road.contains(device) {
+            report(format!("nobody has told {device} what to show"));
+        }
+    }
+    for event in log.entities.values().flatten() {
+        let Some(Change::Plan(plan)) = &event.change else {
+            continue;
+        };
+        for device in &plan.skipped {
+            let blank = |sign: &Sign| sign.blank_for.contains(&plan.plan_id);
+            let device = DeviceId::new(device);
+            let sign = signs.get(&device).filter(|_| !off_road.contains(&device));
+            if sign.is_some_and(|sign| !blank(sign)) {
+                report(format!("{device} is not blank for plan {}", plan.plan_id));
+            }
+        }
+    }
+}
+
 /// What a speed sign shows, and where it stands.
 struct Limit {
     position_m: u32,
     normal: u32,
     device: DeviceId,
     planned: bool,
+    /// The operator knows that a later plan skipped it (spec 019, A11).
+    skipped_later: bool,
     kmh: u32,
 }
 
@@ -281,6 +380,7 @@ fn agrees_with_road(
     log: &Log,
     logged: &BTreeMap<PlanId, (bool, BTreeSet<DeviceId>)>,
     signs: &BTreeMap<&DeviceId, Sign>,
+    seems: impl Fn(&PlanId, &Sign) -> bool,
     end: Timestamp,
     found: &mut Vec<Violation>,
 ) {
@@ -315,7 +415,8 @@ fn agrees_with_road(
         }
     }
     for (plan, _) in logged.iter().filter(|(_, (in_force, _))| *in_force) {
-        if !signs.values().any(|s| s.plans.contains(plan.as_str())) {
+        let follows = |s: &Sign| s.plans.contains(plan.as_str()) || seems(plan, s);
+        if !signs.values().any(follows) {
             report(format!("the log has plan {plan}, which no sign follows"));
         }
     }
@@ -327,6 +428,7 @@ fn silence(
     told: &BTreeSet<(&PlanId, &DeviceId)>,
     unreported: &BTreeSet<&DeviceId>,
     signs: &BTreeMap<&DeviceId, Sign>,
+    seems: impl Fn(&PlanId, &Sign) -> bool,
     end: Timestamp,
     found: &mut Vec<Violation>,
 ) {
@@ -336,7 +438,7 @@ fn silence(
             let wrong = if *in_force {
                 let refused = sign.by_plan_or_default && !sign.as_wanted;
                 let refused = refused && !unreported.contains(device);
-                devices.contains(*device) && (!holds || refused || sign.dark)
+                devices.contains(*device) && (!(holds || seems(plan, sign)) || refused || sign.dark)
             } else {
                 holds
             };

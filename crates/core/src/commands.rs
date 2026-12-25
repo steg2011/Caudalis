@@ -16,6 +16,8 @@ pub struct Order {
     source: SourceClass,
     plan: Option<PlanClaim>,
     value: Option<OutputValue>,
+    /// Instead of all that: see [`show_default`](Self::show_default).
+    show_default: bool,
 }
 
 impl Order {
@@ -25,6 +27,7 @@ impl Order {
             source: SourceClass::Operator,
             plan: None,
             value,
+            show_default: false,
         }
     }
 
@@ -34,6 +37,16 @@ impl Order {
             source: SourceClass::Algorithm,
             plan: None,
             value,
+            show_default: false,
+        }
+    }
+
+    /// Changes no slot. Says that nothing is missing, so a device whose slots are all empty is to
+    /// show its default and not blank (ADR 0013).
+    pub fn show_default() -> Self {
+        Self {
+            show_default: true,
+            ..Self::algorithm(None)
         }
     }
 
@@ -43,6 +56,7 @@ impl Order {
             source: SourceClass::ResponsePlan,
             plan: Some(claim),
             value,
+            show_default: false,
         }
     }
 }
@@ -254,12 +268,14 @@ impl CommandDesk {
             source,
             plan,
             value,
+            show_default,
         } = order;
         let last = self.last_sequence.entry(device.clone()).or_default();
         *last += 1;
         let sequence = *last;
         let expires_at = now + self.validity;
         let action = match value {
+            _ if show_default => CommandAction::ShowDefault,
             Some(_) => CommandAction::Set,
             None => CommandAction::Release,
         };

@@ -115,6 +115,13 @@ impl Check<'_> {
             self.show(sign, Some(value)).await;
             self.shows(sign, value).await;
 
+            // Every sign can show nothing at all, on purpose.
+            let blank = OutputValue::blank();
+            self.show(sign, Some(&blank)).await;
+            self.shows(sign, &blank).await;
+            self.show(sign, Some(value)).await;
+            self.shows(sign, value).await;
+
             // Neither of these changes the sign.
             if self.show(sign, None).await {
                 self.broken("a request without a value is refused");

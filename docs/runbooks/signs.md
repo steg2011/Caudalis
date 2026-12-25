@@ -38,7 +38,8 @@ Tried by: `inv_19_the_metrics_tell_what_happens`
 
 **By itself.** Its signs keep what they show. When it hears neither site, the last speed of an algorithm
 goes after 20 seconds (`algorithm-timeout`) and gives way to the fallback, and plans and overrides go
-after 60 seconds (`claim-hold`), so that the signs show their defaults. Local maintenance stays.
+after 60 seconds (`claim-hold`). Then **every sign is blank**, which is on purpose: nobody knows what it should
+show (ADR 0013). Local maintenance stays.
 Measurements wait for an hour (`buffer`) and come later.
 
 **Do.**
@@ -51,7 +52,9 @@ Measurements wait for an hour (`buffer`) and come later.
 4. To set signs by hand meanwhile, see [deploy/README.md](../../deploy/README.md#at-a-cabinet). Give
    each one back afterwards, or the centre will never move it again.
 
-**It worked if** the agent logs `connected` for both sites. Plans that were given up do not come back.
+**It worked if** the agent logs `connected` for both sites. Within seconds the signs show their defaults again,
+except those of plans that are still in force: they stay blank until the plan is cleared or a new one uses them.
+Plans that were given up do not come back.
 Operators get [sign_lost](alarms.md#sign_lost) or [not_acknowledged](alarms.md#not_acknowledged), and
 ask for new proposals.
 
@@ -67,7 +70,7 @@ back. New plans are worked out around them.
 `caudalis-driver-sample`. A driver that may not use the bus needs a new `users.conf`:
 [deploy/README.md](../../deploy/README.md#certificates).
 
-Tried by: `inv_14_15_a_driver_in_a_process_of_its_own`, `inv_10_15_a_driver_that_starts_late`
+Tried by: `inv_14_15_33_a_driver_in_a_process_of_its_own`, `inv_10_15_a_driver_that_starts_late`
 
 ## The agent cannot save
 
@@ -92,9 +95,10 @@ from the centre reaches them.
 1. **Tell everybody who works at this cabinet.** What they have set there with `maintain` is in the file too,
    and is lost with it.
 2. Keep the file: `sudo mv /var/lib/caudalis-fp-agent/state /var/lib/caudalis-fp-agent/state.corrupt`.
-3. The agent starts within a second, with nothing. **Every sign now shows its default**, lanes that a crew
-   had closed as well. So do it when the defaults are safe, or take the signs that matter over with
-   `maintain` right after it.
+3. The agent starts within a second, with nothing. **Every sign now goes blank**, lanes that a crew
+   had closed as well, and shows its default as soon as the site in control sees that nothing is missing. That
+   site knows nothing of what a crew has set. So do it when the defaults are safe, or take the signs that matter
+   over with `maintain` right after it.
 4. Operators get `sign_lost` for plans and `override_differs` for overrides of these signs. They ask for
    new proposals and set the overrides again. Algorithms set their signs by themselves.
 

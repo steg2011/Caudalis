@@ -241,6 +241,9 @@ fn tell(answer: &Answer) -> String {
         }
         add("algorithm", &slots.algorithm);
         add("local fallback", &slots.local_fallback);
+        if slots.unknown {
+            text += ", blank until a site says that nothing is missing";
+        }
         if let Some(refusal) = refusal {
             let _ = write!(text, ", refused: {:?}", refusal.reason);
         }
@@ -264,6 +267,7 @@ fn in_words(value: &OutputValue) -> String {
             Ok(LaneState::Closed) => "closed".to_owned(),
             _ => format!("lane {lane}"),
         },
+        Some(Value::Blank(_)) => "blank".to_owned(),
         None => "nothing".to_owned(),
     }
 }

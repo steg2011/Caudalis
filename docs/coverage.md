@@ -5,7 +5,7 @@ keeps the lines that begin with `Missing:`. The same test fails when this file i
 says how much each test is worth.
 
 Beside these, every run of the simulator, whatever its test is called, checks INV-01, 02, 04 to 07, 09 to 16,
-18, 19, 21 to 25, 31 and 32 against the history of that run. `crates/sim/tests/checkers.rs` tests the checkers.
+18, 19, 21 to 25 and 31 to 33 against the history of that run. `crates/sim/tests/checkers.rs` tests the checkers.
 
 ## INV-01
 
@@ -218,23 +218,26 @@ In simulation:
 
 ## INV-13
 
-Once every active plan is fully acknowledged, speeds on consecutive signs in the direction of travel never drop by more than the maximum step, which is configured per corridor and defaults to 20 km/h.
-
-Missing: a sign that a plan skipped and that comes back stands too steeply until an operator acts (003 A16). Only the alarm is tested.
+Once every active plan is fully acknowledged, speeds on consecutive lit signs in the direction of travel never drop by more than the maximum step, which is configured per corridor and defaults to 20 km/h. A blank sign is not counted as a speed.
 
 In one crate:
 
+- `control` inv_13_33_a_blank_sign_does_not_end_a_taper
+- `control` inv_13_33_no_drop_when_signs_come_back
+- `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
 - `control` inv_13_a_road_that_is_not_too_steep_has_no_steep_step
 - `control` inv_13_limits_never_drop_by_more_than_the_step
 - `control` inv_13_no_drop_beyond_the_maximum_step
 - `control` inv_13_no_drop_on_a_road_with_zones_and_ramps
 - `core` inv_13_14_an_alarm_when_a_sign_stops_following_its_plan
+- `core` inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends
 - `core` inv_13_a_proposal_goes_out_of_date_when_a_skipped_sign_returns
 - `noded` inv_13_no_plan_shows_more_than_the_published_limit
 
 In simulation:
 
 - `sim` inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan
+- `sim` inv_13_33_a_skipped_sign_that_returns_is_blank_until_the_plan_ends
 - `sim` inv_13_overlapping_plans_never_drop_the_limit_too_fast
 
 ## INV-14
@@ -254,7 +257,7 @@ In one crate:
 - `fp-agent` inv_12_14_a_command_is_not_blamed_for_what_the_cabinet_wants
 - `fp-agent` inv_14_a_claim_that_was_hidden_is_reported_when_it_is_refused
 - `fp-agent` inv_14_a_refused_frame_is_reported_against_its_plan_and_leaves_no_claim
-- `sample-sign` inv_14_15_a_driver_in_a_process_of_its_own
+- `sample-sign` inv_14_15_33_a_driver_in_a_process_of_its_own
 - `sample-sign` inv_14_an_answer_of_another_driver_does_not_count
 
 In simulation:
@@ -280,7 +283,7 @@ In one crate:
 - `fp-agent` inv_15_a_restarted_driver_is_told_only_what_is_not_so
 - `fp-agent` inv_15_restart_changes_no_display_and_keeps_the_fence
 - `sample-sign` inv_10_15_a_driver_that_starts_late
-- `sample-sign` inv_14_15_a_driver_in_a_process_of_its_own
+- `sample-sign` inv_14_15_33_a_driver_in_a_process_of_its_own
 
 In simulation:
 
@@ -296,10 +299,11 @@ Against real servers:
 
 ## INV-16
 
-With both sites unreachable, the field processor moves the algorithm slot to local fallback after its timeout *(config)*. It holds operator and plan claims for the claim hold time *(config)*, then clears them and returns each device to its default display.
+With both sites unreachable, the field processor moves the algorithm slot to local fallback after its timeout *(config)*. It holds operator and plan claims for the claim hold time *(config)*, then clears them and blanks each device.
 
 In one crate:
 
+- `fp-agent` inv_16_33_signs_are_blank_after_the_hold_until_a_site_knows_better
 - `fp-agent` inv_16_a_site_that_returns_in_time_changes_nothing
 - `fp-agent` inv_16_an_agent_that_stops_again_and_again_gives_up_all_the_same
 - `fp-agent` inv_16_an_unsettled_command_is_given_up_with_the_rest
@@ -311,6 +315,7 @@ In one crate:
 In simulation:
 
 - `sim` inv_15_16_restarts_do_not_stop_the_clock
+- `sim` inv_16_33_a_cabinet_that_was_alone_for_too_long_is_blank_until_the_plan_ends
 - `sim` inv_16_both_sites_unreachable
 
 Against real servers:
@@ -565,8 +570,10 @@ Missing: the binaries of a previous release, as there is none. Messages are cut 
 
 In one crate:
 
+- `core` inv_29_33_a_refusal_of_blank_is_not_asked_for_again_all_the_time
 - `core` inv_29_an_unknown_kind_of_event_is_kept_whole
 - `fp-agent` inv_15_29_an_upgrade_from_a_release_without_slots_changes_no_sign
+- `fp-agent` inv_29_33_a_site_of_the_previous_release_leaves_no_sign_blank
 - `proto` inv_29_the_comparison_notices_every_kind_of_break
 - `proto` inv_29_the_schema_keeps_everything_the_previous_release_uses
 
@@ -632,3 +639,29 @@ In simulation:
 
 - `sim` inv_30_32_every_node_sees_the_queue_and_commands_nothing
 - `sim` inv_32_a_detection_alone_sends_nothing
+
+## INV-33
+
+A sign shows blank, and never its default, when the platform does not know what it should show: when a plan that skipped it is still active and it comes back, until a plan that knows it is confirmed or that plan ends; when the claim hold has ended; and when its field processor starts with no saved state, until a site gives it a value (ADR 0013).
+
+In one crate:
+
+- `control` inv_13_33_a_blank_sign_does_not_end_a_taper
+- `control` inv_13_33_no_drop_when_signs_come_back
+- `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
+- `core` inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends
+- `core` inv_29_33_a_refusal_of_blank_is_not_asked_for_again_all_the_time
+- `core` inv_33_a_sign_that_a_plan_skipped_is_blank_until_the_plan_ends
+- `core` inv_33_a_sign_that_lost_its_part_of_a_plan_is_blank
+- `core` inv_33_unknown_signs_show_defaults_once_the_log_has_been_compared
+- `fp-agent` inv_16_33_signs_are_blank_after_the_hold_until_a_site_knows_better
+- `fp-agent` inv_29_33_a_site_of_the_previous_release_leaves_no_sign_blank
+- `fp-agent` inv_33_a_dark_sign_takes_blank_and_never_shows_its_default
+- `fp-agent` inv_33_a_field_processor_with_nothing_saved_starts_blank
+- `sample-sign` inv_14_15_33_a_driver_in_a_process_of_its_own
+
+In simulation:
+
+- `sim` inv_13_33_a_skipped_sign_that_returns_is_blank_until_the_plan_ends
+- `sim` inv_16_33_a_cabinet_that_was_alone_for_too_long_is_blank_until_the_plan_ends
+- `sim` inv_33_new_cabinets_are_blank_until_a_site_is_in_control

@@ -2,6 +2,8 @@
 //! of INV-15 that concerns commands.
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -89,7 +91,7 @@ fn device(default: Value) -> DeviceConfig {
     let kind = match default {
         Value::SpeedKmh(_) => DeviceKind::Speed,
         Value::Lane(_) => DeviceKind::Lane,
-        Value::Text(_) => DeviceKind::Message,
+        Value::Text(_) | Value::Blank(_) => DeviceKind::Message,
     };
     DeviceConfig {
         kind,
@@ -98,13 +100,20 @@ fn device(default: Value) -> DeviceConfig {
     }
 }
 
-#[derive(Default)]
 struct Bench {
     signs: Signs,
     disk: Disk,
 }
 
 impl Bench {
+    /// Its field processor has run before.
+    fn new() -> Self {
+        let disk = Disk::default();
+        disk.0.borrow_mut().0 = Some(common::settled(&["s1", "s2", "l1", "m1"]));
+        let signs = Signs::default();
+        Self { signs, disk }
+    }
+
     fn start(&self) -> Agent<Signs, Disk> {
         self.start_with(|_| ())
     }
@@ -161,7 +170,7 @@ fn at(millis: u64) -> Timestamp {
 
 #[test]
 fn applies_to_each_kind_of_sign() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     for (device, value) in [
         ("s1", Value::SpeedKmh(80)),
@@ -176,7 +185,7 @@ fn applies_to_each_kind_of_sign() {
 
 #[test]
 fn inv_03_incomplete_command_is_refused() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     let ack = agent.on_command(
         at(0),
@@ -192,7 +201,7 @@ fn inv_03_incomplete_command_is_refused() {
 
 #[test]
 fn value_must_suit_the_device() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     for value in [
         Value::Text("80".into()),
@@ -208,7 +217,7 @@ fn value_must_suit_the_device() {
 
 #[test]
 fn inv_05_lower_epoch_is_refused_for_every_device() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     agent.on_command(at(0), &speed(5, 1, 80));
     // A different device, which has applied nothing yet.
@@ -219,7 +228,7 @@ fn inv_05_lower_epoch_is_refused_for_every_device() {
 
 #[test]
 fn inv_05_an_expired_command_still_raises_the_epoch() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     let expired = command("s1", 9, 1, 10, Value::SpeedKmh(60));
     assert_eq!(
@@ -237,7 +246,7 @@ fn inv_05_an_expired_command_still_raises_the_epoch() {
 
 #[test]
 fn inv_06_duplicate_and_stale_sequences() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     agent.on_command(at(0), &speed(1, 1, 60));
     agent.on_command(at(0), &speed(1, 2, 80));
@@ -260,7 +269,7 @@ fn inv_06_duplicate_and_stale_sequences() {
 
 #[test]
 fn inv_06_sequence_restarts_in_a_new_epoch() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     agent.on_command(at(0), &speed(1, 50, 60));
     assert_eq!(
@@ -271,7 +280,7 @@ fn inv_06_sequence_restarts_in_a_new_epoch() {
 
 #[test]
 fn inv_07_expiry_boundary() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     let expires = |sequence| command("s1", 1, sequence, 10_000, Value::SpeedKmh(80));
     assert_eq!(
@@ -286,7 +295,7 @@ fn inv_07_expiry_boundary() {
 
 #[test]
 fn inv_15_restart_changes_no_display_and_keeps_the_fence() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     agent.on_command(at(0), &speed(3, 7, 80));
     drop(agent);
@@ -310,7 +319,7 @@ fn inv_15_restart_changes_no_display_and_keeps_the_fence() {
 
 #[test]
 fn refuses_to_act_when_it_cannot_save() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     agent.on_command(at(0), &speed(1, 1, 80));
     bench.disk.set_broken(true);
@@ -329,7 +338,7 @@ fn refuses_to_act_when_it_cannot_save() {
 
 #[test]
 fn controller_rejection_keeps_the_frame_and_uses_the_sequence() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     agent.on_command(at(0), &speed(1, 1, 80));
     let ack = agent.on_command(at(0), &speed(1, 2, 13));
@@ -350,7 +359,7 @@ fn controller_rejection_keeps_the_frame_and_uses_the_sequence() {
 /// "refused" nor "already applied".
 #[test]
 fn a_refusal_that_could_not_be_saved_is_found_again_at_restart() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     agent.on_command(at(0), &speed(1, 1, 80));
     bench.disk.fail_after(1);
@@ -370,7 +379,7 @@ fn a_refusal_that_could_not_be_saved_is_found_again_at_restart() {
 
 #[test]
 fn inv_05_an_epoch_that_could_not_be_saved_is_not_answered_as_seen() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     bench.disk.set_broken(true);
     let expired = |sequence| command("s1", 9, sequence, 10, Value::SpeedKmh(60));
@@ -387,7 +396,7 @@ fn inv_05_an_epoch_that_could_not_be_saved_is_not_answered_as_seen() {
 
 #[test]
 fn start_never_shows_a_saved_value_on_a_removed_or_replaced_device() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     bench.start().on_command(at(0), &speed(1, 1, 80));
     bench.signs.0.borrow_mut().clear();
     drop(bench.start_with(|config| {
@@ -399,15 +408,14 @@ fn start_never_shows_a_saved_value_on_a_removed_or_replaced_device() {
             .devices
             .insert("s1".into(), device(Value::Lane(LaneState::Open.into())));
     }));
-    assert_eq!(
-        bench.signs.showing("s1"),
-        Some(Value::Lane(LaneState::Open.into()))
-    );
+    // Nothing is known of the new one (INV-33).
+    let blank = OutputValue::blank().value;
+    assert_eq!(bench.signs.showing("s1"), blank);
 }
 
 #[test]
 fn inv_07_tolerance_moves_the_boundary() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start_with(|c| c.expiry_tolerance = Duration::from_millis(500));
     let expires = |sequence| command("s1", 1, sequence, 10_000, Value::SpeedKmh(80));
     let ack = agent.on_command(at(10_499), &expires(1));
@@ -446,7 +454,7 @@ proptest! {
     /// direct reading of INV-05, INV-06 and INV-07 gives.
     #[test]
     fn inv_05_06_07_09_match_the_reference(steps in prop::collection::vec(step(), 0..80)) {
-        let bench = Bench::default();
+        let bench = Bench::new();
         let mut agent = bench.start();
         let mut now = 0;
         let mut highest = 0;
@@ -492,7 +500,7 @@ proptest! {
 /// Spec 012, A7: history says who decided what a sign shows.
 #[test]
 fn what_a_sign_shows_comes_with_the_slot_that_decided_it() {
-    let bench = Bench::default();
+    let bench = Bench::new();
     let mut agent = bench.start();
     let showing = |agent: &Agent<Signs, Disk>| {
         let shown = agent.showing().find(|shown| shown.device_id == "s1");
