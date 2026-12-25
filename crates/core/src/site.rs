@@ -1,11 +1,12 @@
 mod blank;
+mod change;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use caudalis_control::{
-    Conflict, Incident, PROVISIONAL_SPEED_RULES, PlanEvent, PlanState, PlanValues, Proposal,
-    RoadModel, SpeedRules, Warning, step,
+    Changes, Conflict, Incident, PROVISIONAL_SPEED_RULES, PlanEvent, PlanState, PlanValues,
+    Proposal, RoadModel, SpeedRules, Warning, step,
 };
 use caudalis_lease::{StoreReply, StoreRequest};
 use caudalis_proto::control::SpeedLimit;
@@ -86,6 +87,9 @@ pub enum ProposeError {
     /// The incident was closed, and its ID cannot be used again (INV-22).
     #[error("the incident is closed")]
     Closed,
+    /// The plan that it should replace is not in force.
+    #[error("the plan to change is not in force any more")]
+    NoSuchPlan,
 }
 
 /// Control stays where it is.
@@ -324,11 +328,27 @@ pub enum Alarm {
         /// The warnings.
         warnings: Vec<Warning>,
     },
+    /// A plan has taken the place of another, which is off the road (spec 034, A4). No fault: every
+    /// operator should know.
+    PlanReplaced {
+        /// The plan now in force.
+        plan: PlanId,
+        /// The one that is gone.
+        before: PlanId,
+    },
+    /// A changed plan did not reach every sign, or this node lost control meanwhile. The plan before
+    /// is still in force as well, and the stricter of the two shows (spec 034, A5).
+    ChangeIncomplete {
+        /// The changed plan.
+        plan: PlanId,
+        /// The one that it should have replaced.
+        before: PlanId,
+    },
 }
 
 impl Alarm {
     /// Every kind there is.
-    pub const KINDS: [&'static str; 16] = [
+    pub const KINDS: [&'static str; 18] = [
         "not_acknowledged",
         "rejected",
         "sign_lost",
@@ -345,6 +365,8 @@ impl Alarm {
         "handover_failed",
         "epoch_refused",
         "warnings_overridden",
+        "plan_replaced",
+        "change_incomplete",
     ];
 
     /// What kind it is, for programs. Operators and the metrics call it that.
@@ -366,6 +388,8 @@ impl Alarm {
             Self::HandoverFailed { .. } => "handover_failed",
             Self::EpochRefused { .. } => "epoch_refused",
             Self::WarningsOverridden { .. } => "warnings_overridden",
+            Self::PlanReplaced { .. } => "plan_replaced",
+            Self::ChangeIncomplete { .. } => "change_incomplete",
         }
     }
 }
@@ -431,6 +455,7 @@ pub struct SiteCore<S> {
     last_plan: u64,
     /// Plans sent in this tenure.
     plans: BTreeMap<PlanId, SentPlan>,
+    changed: change::ChangedPlans,
     tenure: Option<Tenure>,
     /// Who is acting. Empty unless an operator is.
     operator: String,
@@ -466,6 +491,7 @@ impl<S: LogStore> SiteCore<S> {
             outdated: 0,
             last_plan: 0,
             plans: BTreeMap::new(),
+            changed: change::ChangedPlans::default(),
             tenure: None,
             ended: Vec::new(),
             refusals: BTreeSet::new(),
@@ -833,6 +859,15 @@ impl<S: LogStore> SiteCore<S> {
         now: Now,
         incident: Incident,
     ) -> Result<(ProposalId, &Proposal), ProposeError> {
+        self.work_out(now, incident, Changes::default())
+    }
+
+    fn work_out(
+        &mut self,
+        now: Now,
+        incident: Incident,
+        changes: Changes,
+    ) -> Result<(ProposalId, &Proposal), ProposeError> {
         let authority = self.authority(now.uptime);
         if authority.is_err() && !self.replica.ready() {
             return Err(ProposeError::NotReady);
@@ -840,7 +875,9 @@ impl<S: LogStore> SiteCore<S> {
         if self.is_closed(&incident.id) {
             return Err(ProposeError::Closed);
         }
-        if let Ok(epoch) = authority {
+        if let Ok(epoch) = authority
+            && changes.replaces.is_none()
+        {
             self.write_incident(now, epoch, &incident);
         }
         self.proposals
@@ -848,7 +885,7 @@ impl<S: LogStore> SiteCore<S> {
         self.plan_event(PlanEvent::Active(self.active_plans(now.uptime)));
         self.plan_event(PlanEvent::Unavailable(self.unavailable(now.uptime)));
         self.plan_event(PlanEvent::Blank(self.blank(now.uptime)));
-        let mut proposals = self.plan_event(PlanEvent::Incident(incident));
+        let mut proposals = self.plan_event(PlanEvent::Changed(incident, changes));
         // An incident always gives one proposal, if only an empty one.
         let proposal = proposals.pop().ok_or(ProposeError::Closed)?;
         self.last_proposal += 1;
@@ -965,7 +1002,9 @@ impl<S: LogStore> SiteCore<S> {
             orders.push((device.clone(), Order::plan(claim, Some(value))));
         }
         let dispatches = self.send_plan(now, &plan, false, values, orders)?;
-        // A standby may have made the proposal, and could not record the incident then.
+        self.changed.confirmed(&plan, &proposal, &self.operator);
+        // A standby may have made the proposal, and could not record the incident then. That of a plan
+        // in force is recorded only now.
         self.write_incident(now, epoch, &proposal.incident);
         if let Some(reason) = override_reason.filter(|_| !proposal.warnings.is_empty()) {
             warn!(%plan, epoch, operator = self.operator, reason, warnings = ?proposal.warnings, "warnings overridden");
@@ -998,6 +1037,7 @@ impl<S: LogStore> SiteCore<S> {
             return Err(ClearError::Unknown);
         }
         info!(%plan, epoch, "plan cleared");
+        self.changed.cleared(plan);
         if !self.projection().is_deleted(&entity) {
             let corridor = match self.projection().corridor_of(&entity) {
                 Some(corridor) => corridor.to_owned(),
@@ -1332,6 +1372,7 @@ impl<S: LogStore> SiteCore<S> {
             self.watch_signs(now.uptime);
         }
         if let Ok(epoch) = self.authority(now.uptime) {
+            self.finish_changes(now);
             self.find_returned_signs(now.uptime);
             let due = |tenure: &Tenure| now.uptime >= tenure.reconcile_at;
             if self.tenure.as_ref().is_some_and(due) {
@@ -1697,6 +1738,8 @@ impl<S: LogStore> SiteCore<S> {
             self.alarms.push(Alarm::HandoverFailed { to });
         }
         self.plans.clear();
+        let unfinished = self.changed.forget();
+        self.alarms.extend(unfinished);
         for (plan, devices) in unconfirmed {
             self.not_acknowledged(plan, devices);
         }

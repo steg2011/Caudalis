@@ -77,6 +77,23 @@ struct Peer {
     standing: Option<Standing>,
 }
 
+/// What a node knows of another.
+#[derive(Clone, Debug)]
+pub struct Other<'a> {
+    /// The other node.
+    pub node: &'a NodeId,
+    /// Where it is.
+    pub site: &'a SiteId,
+    /// `None` if it has not been heard yet.
+    pub heard_at: Option<Uptime>,
+    /// It has caught up.
+    pub ready: bool,
+    /// It has every event that this node has.
+    pub complete: bool,
+    /// What it runs, if it says so.
+    pub standing: Option<&'a Standing>,
+}
+
 /// One node's copy of the event log, and the picture it builds from it.
 ///
 /// It does no I/O but through its store. Give it the messages of other nodes, call
@@ -310,6 +327,22 @@ impl<S: LogStore> Replica<S> {
             (id.clone(), said)
         });
         said.collect()
+    }
+
+    /// The other nodes and their sites, with when each was last heard, whether it has caught up, whether
+    /// it has every event that this one has, and what it runs.
+    pub fn others(&self) -> impl Iterator<Item = Other<'_>> {
+        self.config.peers.iter().map(|(node, site)| {
+            let peer = self.peers.get(node);
+            Other {
+                node,
+                site,
+                heard_at: peer.and_then(|peer| peer.heard_at),
+                ready: peer.is_some_and(|peer| peer.ready),
+                complete: peer.is_some_and(|peer| peer.extent.covers(self.extent())),
+                standing: peer.and_then(|peer| peer.standing.as_ref()),
+            }
+        })
     }
 
     /// The other nodes, and what they last said about the road that they run for good.
