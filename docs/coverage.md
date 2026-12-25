@@ -542,6 +542,7 @@ In simulation:
 
 Against real servers:
 
+- `integration` inv_28_30_a_release_that_differs_needs_an_override
 - `integration` inv_28_30_an_upgrade_goes_from_one_site_to_the_other
 - `integration` inv_28_handover_called_off
 - `integration` inv_28_planned_handover
@@ -556,6 +557,7 @@ In one crate:
 
 - `core` inv_29_33_a_refusal_of_blank_is_not_asked_for_again_all_the_time
 - `core` inv_29_an_unknown_kind_of_event_is_kept_whole
+- `core` inv_29_the_way_back_is_open
 - `fp-agent` inv_15_29_an_upgrade_from_a_release_without_slots_changes_no_sign
 - `fp-agent` inv_29_33_a_site_of_the_previous_release_leaves_no_sign_blank
 - `proto` inv_29_the_comparison_notices_every_kind_of_break
@@ -577,7 +579,6 @@ In one crate:
 - `cli` inv_30_a_newer_road_needs_the_gate_as_well
 - `cli` inv_30_a_road_is_newer_if_it_was_assigned_later
 - `cli` inv_30_nothing_newer_goes_through_a_gate_that_is_shut
-- `cli` inv_30_the_reasons_follow_the_rule
 - `control` inv_17_30_two_replays_are_identical
 - `control` inv_30_golden_queue
 - `control` inv_30_same_rounds_same_bytes
@@ -586,17 +587,21 @@ In one crate:
 - `core` inv_30_a_corridor_that_is_the_same_is_compared_across_versions
 - `core` inv_30_a_new_corridor_opens_the_gate_as_well
 - `core` inv_30_another_release_closes_the_gate_for_good
+- `core` inv_30_the_gate_asks_every_node
 - `core` inv_30_the_gate_opens_after_enough_rounds
+- `core` inv_30_the_reasons_follow_the_rule
 
 In simulation:
 
 - `sim` inv_30_32_every_node_sees_the_queue_and_commands_nothing
+- `sim` inv_30_a_node_refuses_what_the_gate_refuses
 - `sim` inv_30_a_standby_with_another_answer_is_found_and_kept_out
 - `sim` inv_30_a_takeover_changes_no_limit
 - `sim` inv_30_the_gate_opens_for_a_new_version
 
 Against real servers:
 
+- `integration` inv_28_30_a_release_that_differs_needs_an_override
 - `integration` inv_28_30_an_upgrade_goes_from_one_site_to_the_other
 - `integration` inv_30_shadow_steps_are_compared
 

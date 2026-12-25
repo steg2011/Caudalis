@@ -17,6 +17,19 @@ spec that you work on.
   systemd, or with a real sign.**
 - No person has reviewed any of it yet.
 
+## Where the work stopped on 25 December 2026
+
+The owner moved the work to another machine. The three branches stand on each other in this order, and each holds
+the one before: `fp-agent/blank-when-unknown` (pull request 33), `fp-agent/timers`, `core/gate-in-the-node`.
+
+1. Merge 33 when its six checks are green. The Handoff of spec 019 says what failed last in CI.
+2. Merge `main` into `fp-agent/timers`, run what the Handoff of spec 020 lists, open its pull request.
+3. The same for `core/gate-in-the-node`, with the Handoff of spec 021.
+4. Go on with step 4 of the table below.
+
+The documents name pull requests 34 and 35 for steps 2 and 3. Correct them if GitHub gives other numbers.
+Pull request 32 is not part of this work.
+
 ## State of each milestone
 
 | Milestone | Spec | Pull request | State |
@@ -46,10 +59,10 @@ each with a spec, a branch and a pull request of its own:
 
 | Step | Spec | Pull request | State |
 | --- | --- | --- | --- |
-| 1. Blank when unknown (ADR 0013) | 019 | 33 | Done |
-| 2. Timers (ADR 0016) | 020 | 34 | Done |
-| 3. The gate in the node, with the audited override (ADR 0015) | 021 | 35 | Done |
-| 4. Break-glass (ADR 0014) | 022 | | Next |
+| 1. Blank when unknown (ADR 0013) | 019 | 33 | Open, waits for CI |
+| 2. Timers (ADR 0016) | 020 | none yet | On branch `fp-agent/timers`, not checked in full |
+| 3. The gate in the node, with the audited override (ADR 0015) | 021 | none yet | On branch `core/gate-in-the-node`, not checked in full |
+| 4. Break-glass (ADR 0014) | 022 | | Not begun |
 | 5. Detector measurements | 023 | | |
 | 6. Availability accounting in the probe | 024 | | |
 | 7. Plugin signing | 025 | | |

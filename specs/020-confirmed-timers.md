@@ -55,7 +55,8 @@ They stay settings.
 
 ## Handoff
 
-- **Done:** everything.
-- **Next:** nothing in this spec.
+- **Done:** all code, tests and documents. The tests `plans`, `checkers` and `coverage` of the simulator pass.
+- **Next:** clippy with all features, `just check`, `just integration` and `just lab-test` have not been run on this
+  branch. Then a pull request, once 33 is merged. The documents call it 34, which is a guess.
 - **Failing:** nothing.
 - **Blocked:** nothing.

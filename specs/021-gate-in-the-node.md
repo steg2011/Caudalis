@@ -80,7 +80,13 @@ which releases, and in which corridors the results differed.
 
 ## Handoff
 
-- **Done:** the spec.
-- **Next:** step 1.
-- **Failing:** nothing.
+- **Done:** code, tests and documents are written. The tests of the gate in `core`, of the handover in the simulator, and
+  of the API, the CLI and `noded` passed before the branch was last merged with `fp-agent/timers`.
+- **Next:** run clippy with all features, `just check`, `just sim`, `just integration` and `just lab-test`, none of which
+  has been run in full here. Regenerate `docs/coverage.md`. Correct the text of AC6: the override with real servers is
+  tried by `inv_28_30_a_release_that_differs_needs_an_override` in `crates/integration/tests/scenarios.rs`, because the
+  lab in Docker cannot run a release that acts differently. There,
+  `inv_28_30_an_upgrade_goes_from_one_site_to_the_other` asserts that the API refuses while steps are missing. Then tick
+  the criteria that hold.
+- **Failing:** nothing known. The two integration tests above are new or changed and have never been run.
 - **Blocked:** nothing.
