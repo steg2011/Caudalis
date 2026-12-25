@@ -7,6 +7,8 @@ import { Simulator } from "./Simulator";
 import { type Sign, catalog, health } from "./signs";
 
 const TOKEN = "caudalis-token";
+/** Without an answer for so long, there is no connection. */
+const SLOW_MS = 2_500;
 
 /** From the link of `just demo`, and then only in this tab. */
 function givenToken(): string {
@@ -132,6 +134,8 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
   }, [version]);
 
   const look = useCallback(async () => {
+    // Nobody should take for current what a server that is gone said last.
+    const slow = setTimeout(() => setLost(true), SLOW_MS);
     try {
       if (!map) {
         const [file, isIt] = await Promise.all([fetch("/map.geojson"), isDemo()]);
@@ -146,6 +150,8 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
     } catch (error) {
       setLost(true);
       if (error instanceof Refused && error.status === 401) onStranger();
+    } finally {
+      clearTimeout(slow);
     }
   }, [api, map, road, onStranger]);
   useEvery(look);

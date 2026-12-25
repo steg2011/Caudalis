@@ -93,9 +93,10 @@ The owner asked for this on 26 December 2026.
 
 - **Done:** all four steps. AC9 on 2026-12-26 in Chrome, 1500 pixels wide: a lane picked on the map and a second one added, 40
   changed to 60, the limit moved back by a place with signs, a sign left out, the plan changed while in force, a sign set by
-  hand and released, the server in control switched off, the plan changed at the next one, everything repaired.
+  hand and released, the server in control switched off, the plan changed at the next one, everything repaired. Also control
+  handed to site B, a field processor off, and every server off.
 - **Found on the way:** an agent took a value that a sign had refused at a restart as shown. Mended apart, in pull request 43.
-- **Not tried:** a telephone, a screen reader, several operators at once, and the handover button with a site that
+- **Not tried:** a real telephone (a window of its size was), a screen reader, several operators at once, and the handover button with a site that
   calculates something else.
 - **Not there:** restarting a field processor from the interface. There is no message for that in the field protocol. The page
   shows it and releases its overrides.
