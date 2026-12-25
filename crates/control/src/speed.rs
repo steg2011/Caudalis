@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use caudalis_proto::DeviceId;
 use caudalis_proto::control::{SpeedLimit, SpeedState, StationState};
 use caudalis_proto::field::Measurement;
 
@@ -146,42 +145,35 @@ pub fn speed_step(
     (after, limits)
 }
 
-/// The last sign before each queue shows the limit of the rules. Before it, limits rise by
-/// no more than the maximum step from sign to sign (INV-13).
+/// The last sign before each queue shows the limit of the rules, unless it is too far away.
+/// Before it, limits rise by no more than the maximum step from sign to sign (INV-13), until they
+/// are those of the place.
 fn limits(rules: &SpeedRules, corridor: &Corridor, state: &SpeedState) -> Vec<SpeedLimit> {
     let queues = state.stations.iter().filter(|s| s.queue);
     let mut queues: Vec<u32> = queues
         .filter_map(|s| corridor.stations.get(s.station_id.as_str()).copied())
         .collect();
     queues.sort_unstable();
-    let mut signs: Vec<(u32, &DeviceId)> = corridor
-        .gantries
-        .iter()
-        .filter_map(|g| Some((g.position_m, g.speed.as_ref()?)))
-        .collect();
-    signs.sort_unstable();
+    let near = |metres| corridor.max_distance_m.is_none_or(|most| metres <= most);
 
-    // Against the direction of travel.
+    // Against the direction of travel. `None` while the next sign shows what is normal there.
     let mut limits = Vec::new();
-    let mut allowed = corridor.normal_kmh;
-    for (position, sign) in signs.into_iter().rev() {
-        let mut last_before_queue = false;
-        while queues.last().is_some_and(|queue| *queue >= position) {
-            queues.pop();
-            last_before_queue = true;
+    let mut allowed: Option<u32> = None;
+    for (position, sign) in corridor.speed_signs().into_iter().rev() {
+        while let Some(queue) = queues.pop_if(|queue| *queue >= position) {
+            if near(queue - position) {
+                allowed = Some(allowed.map_or(rules.limit_kmh, |kmh| kmh.min(rules.limit_kmh)));
+            }
         }
-        if last_before_queue {
-            allowed = allowed.min(rules.limit_kmh);
-        }
-        if allowed < corridor.normal_kmh {
+        let normal = corridor.normal_at(position);
+        allowed = allowed.filter(|kmh| *kmh < normal);
+        if let Some(kmh) = &mut allowed {
             limits.push(SpeedLimit {
                 device_id: sign.as_str().to_owned(),
-                kmh: allowed,
+                kmh: *kmh,
             });
+            *kmh = kmh.saturating_add(corridor.max_step_kmh);
         }
-        allowed = allowed
-            .saturating_add(corridor.max_step_kmh)
-            .min(corridor.normal_kmh);
     }
     limits.sort_unstable_by(|a, b| a.device_id.cmp(&b.device_id));
     limits

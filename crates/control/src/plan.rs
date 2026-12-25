@@ -200,29 +200,26 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
     let upstream = corridor.upstream_of(incident.position_m);
     let mut draft = Draft {
         unavailable: &state.unavailable,
-        position_m: incident.position_m,
         devices: BTreeMap::new(),
         skipped: BTreeSet::new(),
     };
 
-    // The limit rises by one step per working sign until it is back to normal. A sign that
-    // does not work is passed over, so the taper shifts around it. It starts lower where a plan
-    // in force has a limit further on, but none for this sign: that plan skipped it (INV-13).
-    let mut kmh = response.speed_kmh;
-    for gantry in &upstream {
-        if kmh >= corridor.normal_kmh {
-            break;
-        }
-        if let Some(sign) = &gantry.speed {
-            let ahead = state.active.values().filter(|v| !v.contains_key(sign));
-            let ahead = ahead.filter_map(|values| next_limit(values, corridor, gantry.position_m));
-            let most = ahead.map(|limit| limit.saturating_add(corridor.max_step_kmh));
-            let limit = most.fold(kmh, u32::min);
-            if draft.set(gantry, sign, Value::SpeedKmh(limit)) {
-                kmh = limit.saturating_add(corridor.max_step_kmh);
-            }
-        }
-    }
+    let way = Way {
+        seen: vec![&incident.corridor],
+        corridor,
+        end_m: incident.position_m,
+        beyond_m: 0,
+        kmh: Some(response.speed_kmh),
+        begun: false,
+        message_signs: state.rules.message_signs,
+    };
+    let respond = Respond {
+        road: &state.road,
+        active: &state.active,
+        text: &response.text,
+        max_distance_m: corridor.max_distance_m,
+    };
+    respond.upstream(way, &mut draft);
 
     // Each blocked lane is closed at the nearest working sign, and traffic is told to leave
     // it at the one before that.
@@ -232,24 +229,11 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
         let mut next = states.next();
         for gantry in &upstream {
             let Some(state) = next else { break };
+            let distance_m = incident.position_m - gantry.position_m;
             if let Some(sign) = gantry.lanes.get(lane)
-                && draft.set(gantry, sign, Value::Lane(state.into()))
+                && draft.set(distance_m, sign, Value::Lane(state.into()))
             {
                 next = states.next();
-            }
-        }
-    }
-
-    let mut left = state.rules.message_signs;
-    for gantry in &upstream {
-        if left == 0 {
-            break;
-        }
-        if let Some(sign) = &gantry.message {
-            let distance = distance_text(incident.position_m - gantry.position_m);
-            let text = format!("{} {distance}", response.text);
-            if draft.set(gantry, sign, Value::Text(text)) {
-                left -= 1;
             }
         }
     }
@@ -259,39 +243,133 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
     proposal
 }
 
-/// The first limit of a plan that traffic meets after a position.
-fn next_limit(values: &PlanValues, corridor: &Corridor, position_m: u32) -> Option<u32> {
-    let further = corridor
-        .gantries
-        .iter()
-        .filter(|g| g.position_m > position_m);
-    let limits =
-        further.filter_map(
-            |gantry| match values.get(gantry.speed.as_ref()?)?.value.as_ref()? {
-                Value::SpeedKmh(kmh) => Some((gantry.position_m, *kmh)),
-                _ => None,
-            },
-        );
-    limits.min().map(|(_, kmh)| kmh)
+/// How the speed and message signs respond to an incident.
+struct Respond<'a> {
+    road: &'a RoadModel,
+    active: &'a BTreeMap<PlanId, PlanValues>,
+    text: &'a str,
+    max_distance_m: Option<u32>,
+}
+
+/// A way towards the incident, as far as it has been followed, against the direction of travel.
+#[derive(Clone)]
+struct Way<'a> {
+    /// The corridors it has been through, the one it is on last.
+    seen: Vec<&'a CorridorId>,
+    corridor: &'a Corridor,
+    /// Only what is before this position is on the way.
+    end_m: u32,
+    /// How far it is from there to the incident.
+    beyond_m: u32,
+    /// The limit for the next sign. `None` once the limit is back to normal.
+    kmh: Option<u32>,
+    /// Whether a speed sign has responded.
+    begun: bool,
+    /// How many more message signs to use.
+    message_signs: usize,
+}
+
+impl Respond<'_> {
+    /// Sets the signs of a corridor, nearest first, and those of the ramps that join it before
+    /// the incident. A ramp goes on from what the signs after its end are to show.
+    fn upstream(&self, mut way: Way, draft: &mut Draft) {
+        let mut ramps = self
+            .road
+            .ramps_onto(&way.seen, way.end_m)
+            .into_iter()
+            .peekable();
+        for gantry in way.corridor.upstream_of(way.end_m) {
+            while let Some(ramp) = ramps.next_if(|(_, at, _)| *at > gantry.position_m) {
+                self.ramp(&way, ramp, draft);
+            }
+            self.pass(gantry, &mut way, draft);
+        }
+        for ramp in ramps {
+            self.ramp(&way, ramp, draft);
+        }
+    }
+
+    fn ramp(
+        &self,
+        way: &Way,
+        (id, at, corridor): (&CorridorId, u32, &Corridor),
+        draft: &mut Draft,
+    ) {
+        let length_m = corridor.joins.as_ref().map_or(0, |join| join.length_m);
+        let mut seen = way.seen.clone();
+        seen.push(id);
+        let ramp = Way {
+            seen,
+            corridor,
+            end_m: length_m,
+            beyond_m: way.beyond_m.saturating_add(way.end_m - at),
+            ..way.clone()
+        };
+        self.upstream(ramp, draft);
+    }
+
+    /// The first limit of a plan that traffic meets after a gantry.
+    fn next_limit(&self, values: &PlanValues, on: &Corridor, after: &Gantry) -> Option<u32> {
+        let further = self
+            .road
+            .speed_signs_from(on, after.position_m.checked_add(1)?);
+        let mut limits =
+            further
+                .into_iter()
+                .filter_map(|(_, sign)| match values.get(sign)?.value.as_ref()? {
+                    Value::SpeedKmh(kmh) => Some(*kmh),
+                    _ => None,
+                });
+        limits.next()
+    }
+
+    fn pass(&self, gantry: &Gantry, way: &mut Way, draft: &mut Draft) {
+        let distance_m = way.beyond_m.saturating_add(way.end_m - gantry.position_m);
+        if let (Some(sign), Some(kmh)) = (&gantry.speed, way.kmh) {
+            let normal = kmh >= way.corridor.normal_at(gantry.position_m);
+            let too_far = !way.begun && self.max_distance_m.is_some_and(|most| distance_m > most);
+            // The limit rises by one step per working sign until it is back to normal. A sign
+            // that does not work is passed over, so the taper shifts around it. It starts lower
+            // where a plan in force has a limit further on, but none for this sign: that plan
+            // skipped it (INV-13).
+            if too_far || normal && !draft.unavailable.contains(sign) {
+                way.kmh = None;
+            } else if !normal {
+                let ahead = self.active.values().filter(|v| !v.contains_key(sign));
+                let ahead = ahead.filter_map(|v| self.next_limit(v, way.corridor, gantry));
+                let most = ahead.map(|limit| limit.saturating_add(way.corridor.max_step_kmh));
+                let limit = most.fold(kmh, u32::min);
+                if draft.set(distance_m, sign, Value::SpeedKmh(limit)) {
+                    way.begun = true;
+                    way.kmh = Some(limit.saturating_add(way.corridor.max_step_kmh));
+                }
+            }
+        }
+        if let Some(sign) = gantry.message.as_ref().filter(|_| way.message_signs > 0) {
+            let text = format!("{} {}", self.text, distance_text(distance_m));
+            if draft.set(distance_m, sign, Value::Text(text)) {
+                way.message_signs -= 1;
+            }
+        }
+    }
 }
 
 struct Draft<'a> {
     unavailable: &'a BTreeSet<DeviceId>,
-    position_m: u32,
     devices: BTreeMap<DeviceId, Proposed>,
     skipped: BTreeSet<DeviceId>,
 }
 
 impl Draft<'_> {
     /// Sets a sign, unless it cannot be used. Returns whether it did.
-    fn set(&mut self, gantry: &Gantry, sign: &DeviceId, value: Value) -> bool {
+    fn set(&mut self, distance_m: u32, sign: &DeviceId, value: Value) -> bool {
         if self.unavailable.contains(sign) {
             self.skipped.insert(sign.clone());
             return false;
         }
         let proposed = Proposed {
             value: value.into(),
-            distance_m: self.position_m - gantry.position_m,
+            distance_m,
         };
         self.devices.insert(sign.clone(), proposed);
         true

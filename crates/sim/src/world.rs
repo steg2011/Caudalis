@@ -76,11 +76,12 @@ pub struct WorldConfig {
 }
 
 /// The devices on a road, with what each shows by default.
-fn devices_of(road: &RoadModel) -> impl Iterator<Item = (u32, DeviceId, DeviceConfig)> {
-    let gantries = road
-        .corridors
-        .values()
-        .flat_map(|c| c.gantries.iter().map(move |g| (c.normal_kmh, g)));
+pub(crate) fn devices_of(road: &RoadModel) -> impl Iterator<Item = (u32, DeviceId, DeviceConfig)> {
+    let gantries = road.corridors.values().flat_map(|c| {
+        c.gantries
+            .iter()
+            .map(move |g| (c.normal_at(g.position_m), g))
+    });
     gantries.flat_map(|(normal, gantry)| {
         let device = |kind, default: Value, fallback: Option<Value>| DeviceConfig {
             kind,
@@ -141,7 +142,7 @@ impl WorldConfig {
     }
 
     /// A field processor for every so many metres of a road.
-    fn on_road(road: RoadModel, metres_each: u32, field_links: LinkProfile) -> Self {
+    pub(crate) fn on_road(road: RoadModel, metres_each: u32, field_links: LinkProfile) -> Self {
         let mut fields: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
         for (position, device, config) in devices_of(&road) {
             let field = FieldProcessorId::new(format!("fp{}", position.div_ceil(metres_each)));

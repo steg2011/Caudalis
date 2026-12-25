@@ -55,7 +55,7 @@ fi
 
 in_lab() {
   local mounts=()
-  for file in start-node node.conf fp1.conf fp2.conf fp3.conf ../config/road.conf; do
+  for file in start-node node.conf fp1.conf fp2.conf fp3.conf road.conf; do
     mounts+=(--volume "$PWD/$file:/lab/${file##*/}:ro")
   done
   docker run --rm "${mounts[@]}" "$@"

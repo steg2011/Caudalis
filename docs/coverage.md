@@ -212,6 +212,10 @@ In one crate:
 - `fp-agent` inv_12_a_refused_maintenance_value_settles_nothing
 - `fp-agent` inv_12_a_release_leaves_an_unsettled_command_as_it_was
 
+In simulation:
+
+- `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
+
 ## INV-13
 
 Once every active plan is fully acknowledged, speeds on consecutive lit signs in the direction of travel never drop by more than the maximum step, which is configured per corridor and defaults to 20 km/h. A blank sign is not counted as a speed.
@@ -219,10 +223,14 @@ Once every active plan is fully acknowledged, speeds on consecutive lit signs in
 In one crate:
 
 - `control` inv_13_33_no_drop_when_signs_come_back
+- `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
+- `control` inv_13_a_road_that_is_not_too_steep_has_no_steep_step
 - `control` inv_13_limits_never_drop_by_more_than_the_step
 - `control` inv_13_no_drop_beyond_the_maximum_step
+- `control` inv_13_no_drop_on_a_road_with_zones_and_ramps
 - `core` inv_13_14_an_alarm_when_a_sign_stops_following_its_plan
 - `core` inv_13_a_proposal_goes_out_of_date_when_a_skipped_sign_returns
+- `noded` inv_13_no_plan_shows_more_than_the_published_limit
 
 In simulation:
 
@@ -319,10 +327,17 @@ Plan computation is a pure function of the event, the road model version, the ac
 In one crate:
 
 - `control` inv_17_30_two_replays_are_identical
+- `control` inv_17_30_two_replays_on_a_road_with_ramps
 - `control` inv_17_golden_all_lanes_blocked_near_the_start
 - `control` inv_17_golden_dark_signs
 - `control` inv_17_golden_middle_lane_blocked
 - `control` inv_17_golden_right_lane_blocked
+- `noded` inv_17_golden_sef_accident_after_the_crafers_ramp
+- `noded` inv_17_golden_sef_accident_on_the_descent
+- `noded` inv_17_golden_sef_all_lanes_blocked_before_the_toll_gate
+- `noded` inv_17_golden_sef_breakdown_in_the_heysen_tunnel
+- `noded` inv_17_golden_sef_queue_after_the_mount_osmond_interchange
+- `noded` inv_17_golden_sef_roadworks_between_stirling_and_crafers
 
 ## INV-18
 
@@ -363,6 +378,7 @@ In one crate:
 
 In simulation:
 
+- `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
 - `sim` inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan
 - `sim` inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed
 - `sim` inv_19_the_alarm_names_every_sign_that_has_not_confirmed
@@ -577,6 +593,7 @@ In one crate:
 - `cli` inv_30_nothing_newer_goes_through_a_gate_that_is_shut
 - `cli` inv_30_the_reasons_follow_the_rule
 - `control` inv_17_30_two_replays_are_identical
+- `control` inv_17_30_two_replays_on_a_road_with_ramps
 - `control` inv_30_golden_queue
 - `control` inv_30_same_rounds_same_bytes
 - `control` inv_30_the_behaviour_is_that_of_the_last_release
@@ -628,6 +645,7 @@ A sign shows blank, and never its default, when the platform does not know what 
 In one crate:
 
 - `control` inv_13_33_no_drop_when_signs_come_back
+- `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
 - `core` inv_29_33_a_refusal_of_blank_is_not_asked_for_again_all_the_time
 - `core` inv_33_a_sign_that_a_plan_skipped_is_blank_until_the_plan_ends
 - `core` inv_33_a_sign_that_lost_its_part_of_a_plan_is_blank
