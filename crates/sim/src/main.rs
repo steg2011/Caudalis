@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use caudalis_sim::{Mix, Report, SCENARIOS, run_scenario, run_seed_with};
+use caudalis_sim::{Mix, Report, SCENARIOS, run_scenario, run_seed_with, run_sef_seed};
 
 const USAGE: &str = "usage: caudalis-sim run [SEEDS]
        caudalis-sim replay SEED [SCENARIO]";
@@ -27,12 +27,15 @@ fn main() -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
     let names: Vec<_> = SCENARIOS.iter().map(|s| s.name).collect();
-    eprintln!("scenarios: {}", names.join(", "));
+    eprintln!("scenarios: {}, {SEF}, {RANDOM}", names.join(", "));
     ExitCode::from(2)
 }
 
 /// The name of the random workload, beside the names of the scenarios.
 const RANDOM: &str = "random";
+
+/// The random workload on the South Eastern Freeway (spec 030).
+const SEF: &str = "sef";
 
 /// Added to a name to have some machines on another release. The seed decides which.
 const MIXED: &str = "-mixed";
@@ -46,13 +49,16 @@ fn run_one(name: &str, seed: u64) -> Option<Report> {
     if name == RANDOM {
         return Some(run_seed_with(seed, mix));
     }
+    if name == SEF {
+        return Some(run_sef_seed(seed, mix));
+    }
     let scenario = SCENARIOS.iter().find(|s| s.name == name)?;
     Some(run_scenario(scenario, seed, mix))
 }
 
-/// Runs the random workload over many seeds, and every scenario over a tenth as many. Runs a
-/// fifth of the random seeds, and a fiftieth of each scenario's, again on mixed releases. Uses
-/// one thread per core. Each run is single-threaded, so the result does not depend on how
+/// Runs the random workload over many seeds, and every scenario and the freeway over a tenth as
+/// many. Runs a fifth of the random seeds, and a fiftieth of the others', again on mixed releases.
+/// Uses one thread per core. Each run is single-threaded, so the result does not depend on how
 /// they are shared out.
 fn run(seeds: u64) -> ExitCode {
     let mut jobs: Vec<(String, u64)> = Vec::new();
@@ -63,6 +69,8 @@ fn run(seeds: u64) -> ExitCode {
         add(scenario.name, seeds.div_ceil(10));
         add(&format!("{}{MIXED}", scenario.name), seeds.div_ceil(50));
     }
+    add(SEF, seeds.div_ceil(10));
+    add(&format!("{SEF}{MIXED}"), seeds.div_ceil(50));
     add(RANDOM, seeds);
     add(&format!("{RANDOM}{MIXED}"), seeds.div_ceil(5));
 

@@ -6,8 +6,9 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::{Deletion, Event};
-use caudalis_proto::{IncidentId, Message};
+use caudalis_proto::{CorridorId, IncidentId, Message};
 
+use crate::sef::busy_hour;
 use crate::{
     DEADLY, Endpoint, History, LinkProfile, Mix, NodeClock, Rng, Violation, WITNESS, World,
     WorldConfig, check,
@@ -37,6 +38,15 @@ pub fn run_seed(seed: u64) -> Report {
 
 /// The same, with some machines on another release.
 pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
+    run_on(WorldConfig::small, seed, mix)
+}
+
+/// The same on the South Eastern Freeway (spec 030).
+pub fn run_sef_seed(seed: u64, mix: Option<Mix>) -> Report {
+    run_on(WorldConfig::sef, seed, mix)
+}
+
+fn run_on(road: fn(LinkProfile) -> WorldConfig, seed: u64, mix: Option<Mix>) -> Report {
     let mut rng = Rng::new(seed);
     let links = LinkProfile {
         min_ms: 1,
@@ -46,7 +56,7 @@ pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
         stall: rng.between(0, 150),
         stall_ms: rng.between(0, 20_000),
     };
-    let mut config = WorldConfig::small(links);
+    let mut config = road(links);
     config.mix = mix;
     // The lease store's own traffic suffers too.
     config.wan = LinkProfile {
@@ -67,7 +77,7 @@ pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
     config.claim_hold = Duration::from_secs(12);
     config.new_cabinets = rng.chance(500);
     let probes = rng.chance(250);
-    if probes {
+    if probes && config.road.canary.is_none() {
         config = config.with_canary();
     }
     let mut world = World::new(config, rng.bits());
@@ -83,7 +93,8 @@ pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
     }
     world.note(format!("{links:?}"));
     for station in world.stations() {
-        world.set_traffic(&station, Some(free_flow()));
+        let traffic = busy_hour(&station).unwrap_or_else(free_flow);
+        world.set_traffic(&station, Some(traffic));
     }
 
     let mut at = Duration::ZERO;
@@ -254,16 +265,18 @@ fn random_plan(world: &mut World) {
         IncidentKind::Roadworks,
         IncidentKind::Queue,
     ];
+    // In this order, so that a seed goes on meaning what it did.
+    let id = format!("i{}", world.rng.between(0, 30));
+    let kind = world.rng.pick(&kinds).copied();
+    let Some((corridor, position_m, lanes)) = random_place(world) else {
+        return;
+    };
     let incident = Incident {
-        id: format!("i{}", world.rng.between(0, 30)).as_str().into(),
-        kind: world
-            .rng
-            .pick(&kinds)
-            .copied()
-            .unwrap_or(IncidentKind::Queue),
-        corridor: fixture::CORRIDOR.into(),
-        position_m: world.rng.between(400, 2_000) as u32,
-        blocked_lanes: (1..=2).filter(|_| world.rng.chance(400)).collect(),
+        id: id.as_str().into(),
+        kind: kind.unwrap_or(IncidentKind::Queue),
+        corridor,
+        position_m,
+        blocked_lanes: (1..=lanes).filter(|_| world.rng.chance(400)).collect(),
     };
     let Some(node) = world.controller() else {
         return;
@@ -276,6 +289,25 @@ fn random_plan(world: &mut World) {
             let _ = world.confirm(&node, id, true);
         });
     }
+}
+
+/// Somewhere on the first road: a corridor, a position near its signs, and how many lanes it has.
+fn random_place(world: &mut World) -> Option<(CorridorId, u32, u8)> {
+    let corridors = &world.first_road().corridors;
+    // The small road has one, and signs at its start only.
+    if corridors.contains_key(fixture::CORRIDOR) {
+        let position = world.rng.between(400, 2_000) as u32;
+        return Some((fixture::CORRIDOR.into(), position, 2));
+    }
+    let places = corridors.iter().filter_map(|(id, corridor)| {
+        let at = corridor.gantries.iter().map(|gantry| gantry.position_m);
+        let (first, last) = (at.clone().min()?, at.max()?);
+        Some((id.clone(), first, last, corridor.lanes))
+    });
+    let places: Vec<_> = places.collect();
+    let (id, first, last, lanes) = world.rng.pick(&places).cloned()?;
+    let position = world.rng.between(first.into(), u64::from(last) + 1_000);
+    Some((id, position as u32, lanes))
 }
 
 /// An operator at any node closes any incident that the node knows.

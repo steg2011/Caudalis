@@ -1,0 +1,7 @@
+dataset,url,last_modified,sha256,retrieved
+signs,https://www.dptiapps.com.au/dataportal/IntelligentTransportDevices_geojson.zip,"Sun, 28 Jun 2026 00:27:01 GMT",b10f84f01de5a25cf2a18302b57fcb6bfd487ef806675e5498a31f897fd18e0c,2026-12-25
+roads,https://www.dptiapps.com.au/dataportal/StateMaintainedRoads_geojson.zip,"Sun, 28 Jun 2026 01:28:33 GMT",68374834ea759b7c8cbe4d10e174e317a5ded949fc5c622605cb5465bec67091,2026-12-25
+road-signs,https://www.dptiapps.com.au/dataportal/RoadSigns_geojson.zip,"Sun, 28 Jun 2026 01:22:48 GMT",620a26939ed09cd7588e028242ae981b4807266c63e333e24a22bcd5bfd99a80,2026-12-25
+traffic,https://www.dptiapps.com.au/dataportal/TrafficVolumeEstimates_geojson.zip,"Sun, 28 Jun 2026 01:29:46 GMT",17a21f5205b4007b98616a0ad52dc08b84b8c4ad8751c1d728460f097c2fddb2,2026-12-25
+bluetooth,https://data.sa.gov.au/data/dataset/54b072b7-ce24-48f5-9b57-e5e9bf380c00/resource/428f2fed-f206-4ade-8043-9597643ea2c8/download/bluetoothsites.zip,"Mon, 24 Jul 2017 06:27:33 GMT",f5a7e8d97992b92cd3ea43d67b16897ebc99c3e6fe12159864f4f678d187662e,2026-12-25
+steep,https://data.sa.gov.au/data/dataset/a4c79f32-fcc4-4104-8c7b-fedab8a0fe01/resource/fc0214c9-1399-4b2f-991f-8c6b5364af88/download/steep-descent-warning-signs-may-2018.csv,"Mon, 07 May 2018 05:39:44 GMT",8b46ecce2bed2be2e7550023e8289cd17b390571e95c0eeb088cb22d116fdb61,2026-12-25

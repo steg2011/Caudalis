@@ -17,5 +17,5 @@ pub use plan::{
     Conflict, ConflictingSigns, Incident, IncidentKind, PlanEvent, PlanRules, PlanState,
     PlanValues, Proposal, Proposed, Response, step,
 };
-pub use road::{Corridor, DEFAULT_MAX_STEP_KMH, Gantry, RoadModel};
+pub use road::{Corridor, DEFAULT_MAX_STEP_KMH, Gantry, Join, Plate, RoadModel, StaticSign};
 pub use speed::{PROVISIONAL_SPEED_RULES, SpeedRules, speed_step};

@@ -42,7 +42,7 @@ runs out with both sites out of reach; a field processor starts with nothing sav
   that connects to a site of the previous release drops its marks and shows defaults, as that
   release did, because nobody would ever send `SHOW_DEFAULT` (INV-29).
 - A10. A proposal allows for the plans that skipped a sign it uses: its limit there is at most one
-  step above the first limit of such a plan further on. Without this, a plan for another incident
+  step above the first limit of such a plan further on, along ramps too (spec 031). Without this, a plan for another incident
   would put 80 on a sign that was blank before 40 (INV-13). No other proposal changes.
 - A11. The other way round stays open. If a plan holds a sign that a later plan skipped, the sign
   goes on showing the earlier plan's value when it comes back, and the operator gets the alarm. It
