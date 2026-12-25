@@ -387,6 +387,33 @@ fn inv_10_a_correction_under_way_does_not_undo_a_command() {
     assert_eq!(rig.signs["s1"], Some(speed(80)));
 }
 
+/// An answer says what the sign was asked for, and not what it should show by now.
+#[test]
+fn inv_10_a_late_answer_to_a_correction_does_not_count_for_the_next_command() {
+    let mut rig = Rig::new();
+    rig.status();
+    rig.show(0, 60);
+    rig.signs.insert("s1".into(), Some(speed(80)));
+    rig.pass(500);
+    // The driver sees it, and is to put it right. Then it hangs.
+    rig.say_status();
+    rig.listen();
+    rig.stuck = true;
+    rig.ask(0, 50);
+    rig.finish();
+    // The agent has given up on the answer, and wants the sign to show it all the same.
+    rig.link.expect(&"s1".into(), &speed(50));
+    rig.stuck = false;
+    rig.work();
+    rig.listen();
+    assert_eq!(rig.signs["s1"], Some(speed(60)));
+    assert_eq!(rig.healthy(), [false; 3]);
+    rig.settle();
+    rig.status();
+    assert_eq!(rig.signs["s1"], Some(speed(50)));
+    assert!(rig.healthy()[0]);
+}
+
 /// AC11: a sign that cannot be corrected does not keep the driver busy.
 #[test]
 fn a_sign_that_cannot_be_corrected_is_left_alone_for_a_while() {

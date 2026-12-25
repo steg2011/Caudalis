@@ -73,6 +73,7 @@ impl Sign {
 struct Sent {
     request: u64,
     device: DeviceId,
+    value: OutputValue,
     at: Uptime,
 }
 
@@ -168,6 +169,7 @@ impl DriverLink {
         self.asked = Some(Sent {
             request: request.request,
             device: device.clone(),
+            value: value.clone(),
             at: now,
         });
         DriverStep::Ask(request, within)
@@ -195,9 +197,8 @@ impl DriverLink {
         };
         if let Some(sign) = self.signs.get_mut(&sent.device) {
             if answer.refusal.is_empty() {
-                // Nothing else has been asked of this sign since, or `asked` is about it and
-                // its answer comes later.
-                sign.shows = sign.due.clone();
+                // Something else may be due by now.
+                sign.shows = Some(sent.value);
                 sign.try_soon();
             } else {
                 warn!(device = %sent.device, reason = answer.refusal, "the sign cannot be corrected");
@@ -295,6 +296,7 @@ impl DriverLink {
         self.correcting = Some(Sent {
             request: show.request,
             device: device.clone(),
+            value: due,
             at: now,
         });
         Some((device, show))
