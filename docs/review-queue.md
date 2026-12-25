@@ -398,3 +398,10 @@ value it takes one from the configuration.
 - **Decide:** "What the road model cannot say" in spec 030. A real road has several normal limits, and the planner has
   no largest or smallest distance: in the Heysen Tunnels a merge arrow stands 60 m before the closed lane.
 - **Read first:** `data/sef/NOTICE.md`, then `data/sef/golden/`.
+
+## The South Eastern Freeway, step 2 of spec 030: the simulator
+
+- **Added:** `WorldConfig::sef` and `run_sef_seed` in `crates/sim`, and the freeway in `just sim`. Known seeds of the other
+  runs mean what they did. No code of a program changed.
+- **Confirm:** 030 A14 (the invented roads stay beside it), A15 (the simulator depends on `caudalis-noded`).
+- **Read first:** `crates/sim/src/sef.rs`.

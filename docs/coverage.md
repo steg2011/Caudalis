@@ -212,6 +212,10 @@ In one crate:
 - `fp-agent` inv_12_a_refused_maintenance_value_settles_nothing
 - `fp-agent` inv_12_a_release_leaves_an_unsettled_command_as_it_was
 
+In simulation:
+
+- `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
+
 ## INV-13
 
 Once every active plan is fully acknowledged, speeds on consecutive signs in the direction of travel never drop by more than the maximum step, which is configured per corridor and defaults to 20 km/h.
@@ -367,6 +371,7 @@ In one crate:
 
 In simulation:
 
+- `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
 - `sim` inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan
 - `sim` inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed
 - `sim` inv_19_the_alarm_names_every_sign_that_has_not_confirmed
