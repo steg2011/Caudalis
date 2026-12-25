@@ -35,7 +35,8 @@ struct Rig {
     running: bool,
     /// The driver is stuck, and requests wait.
     stuck: bool,
-    /// What the agent believes, and the request it waits for.
+    /// What each sign should show, what the agent knows that it does, and the request it waits for.
+    wanted: BTreeMap<DeviceId, OutputValue>,
     believed: BTreeMap<DeviceId, OutputValue>,
     asked: Option<(DeviceId, OutputValue, Uptime, Option<Shown>)>,
     /// How often the agent had to wait for nothing.
@@ -56,6 +57,7 @@ impl Rig {
             done: (0, 0),
             running: true,
             stuck: false,
+            wanted: BTreeMap::new(),
             believed: BTreeMap::new(),
             asked: None,
             waits: 0,
@@ -127,16 +129,27 @@ impl Rig {
         self.finish();
         let (device, value) = (DeviceId::new(SIGNS[sign]), speed(kmh));
         if self.believed.get(&device) == Some(&value) {
-            return;
+            return self.want(device, value);
         }
         match self.link.show(self.now, &device, &value) {
-            DriverStep::Shown => drop(self.believed.insert(device, value)),
-            DriverStep::Unreachable(_) => {}
+            DriverStep::Shown => self.believe(device, value),
+            DriverStep::Unreachable(_) => self.want(device, value),
             DriverStep::Ask(request, within) => {
                 self.to_driver.push_back((device.clone(), request));
                 self.asked = Some((device, value, self.now + within, None));
             }
         }
+    }
+
+    fn believe(&mut self, device: DeviceId, value: OutputValue) {
+        self.wanted.insert(device.clone(), value.clone());
+        self.believed.insert(device, value);
+    }
+
+    /// Like the agent, which tells the link what a sign should show although it could not be asked.
+    fn want(&mut self, device: DeviceId, value: OutputValue) {
+        self.link.expect(&device, &value);
+        self.wanted.insert(device, value);
     }
 
     /// The agent looks for the answer, or gives up.
@@ -148,9 +161,11 @@ impl Rig {
             self.waits += 1;
             self.now = self.now.max(until);
         }
-        let result = self.link.finish(&value, answer.as_ref());
-        if result.is_ok() {
-            self.believed.insert(device, value);
+        match self.link.finish(&value, answer.as_ref()) {
+            Ok(()) => self.believe(device, value),
+            // The command is refused, so what was wanted before still is.
+            Err(ControllerRejection::Refused(_)) => {}
+            Err(_) => self.want(device, value),
         }
     }
 
@@ -177,11 +192,12 @@ impl Rig {
         self.now = self.now + Duration::from_millis(millis);
     }
 
-    /// The agent starts again. It believes what is on its disk.
+    /// The agent starts again. It has on its disk what it wants.
     fn restart_agent(&mut self, agent: u64) {
         self.asked = None;
+        self.believed.clear();
         self.link = DriverLink::new(agent, SIGNS.map(DeviceId::new));
-        for (device, value) in &self.believed {
+        for (device, value) in &self.wanted {
             self.link.expect(device, value);
         }
     }
@@ -229,18 +245,35 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
+/// Without anything that changes a sign or the driver without the agent. Time passes only where the
+/// agent waits.
+fn honest_steps() -> impl Strategy<Value = Vec<Step>> {
+    let kmh = prop::sample::select(vec![50, 60, 80]);
+    let step = prop_oneof![
+        5 => (0..3usize, kmh).prop_map(|(sign, kmh)| Step::Ask(sign, kmh)),
+        5 => Just(Step::Finish),
+        6 => Just(Step::Work),
+        5 => Just(Step::SayStatus),
+        9 => Just(Step::Listen),
+        1 => Just(Step::LoseRequest),
+        1 => Just(Step::LoseAnswer),
+        1 => any::<bool>().prop_map(Step::Stuck),
+    ];
+    prop::collection::vec(step, 0..80)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2_000))]
 
     /// AC1.
     #[test]
-    fn inv_10_every_sign_comes_to_show_what_the_agent_believes(
+    fn inv_10_every_sign_comes_to_show_what_the_agent_wants(
         starts_late in any::<bool>(),
         steps in prop::collection::vec(step(), 0..80),
     ) {
         let mut rig = Rig::new();
         for sign in SIGNS {
-            rig.believed.insert(sign.into(), speed(100));
+            rig.wanted.insert(sign.into(), speed(100));
         }
         rig.running = !starts_late;
         rig.restart_agent(9);
@@ -275,15 +308,55 @@ proptest! {
             rig.pass(500);
             rig.status();
         }
-        for (device, value) in &rig.believed {
+        // It has no face for this one, which the agent could not know if it did not answer.
+        let possible = |value: &OutputValue| *value != speed(55);
+        for (device, value) in rig.wanted.iter().filter(|(_, value)| possible(value)) {
             prop_assert_eq!(rig.signs[device].as_ref(), Some(value));
             prop_assert!(rig.link.healthy(rig.now, device));
+        }
+        if !rig.wanted.values().all(possible) {
+            return Ok(());
         }
         // And there it stays.
         let requests = rig.requests;
         rig.pass(500);
         rig.status();
         prop_assert_eq!(rig.requests, requests);
+    }
+
+    /// As long as no sign changes by itself, the agent is never told anything about one that is
+    /// not so, whatever is lost or comes late.
+    #[test]
+    fn inv_10_nothing_is_said_of_a_sign_that_is_not_so(steps in honest_steps()) {
+        let mut rig = Rig::new();
+        for sign in SIGNS {
+            rig.wanted.insert(sign.into(), speed(100));
+        }
+        rig.restart_agent(9);
+        for step in steps {
+            match step {
+                Step::Ask(sign, kmh) => rig.ask(sign, kmh),
+                Step::Finish => rig.finish(),
+                Step::Work => rig.work(),
+                Step::SayStatus => rig.say_status(),
+                Step::Listen => rig.listen(),
+                Step::LoseRequest => drop(rig.to_driver.pop_front()),
+                Step::LoseAnswer => drop(rig.to_agent.pop_front()),
+                Step::Stuck(stuck) => rig.stuck = stuck,
+                other => unreachable!("{other:?}"),
+            }
+            if rig.asked.is_some() {
+                // The agent knows that it does not know.
+                continue;
+            }
+            for (device, value) in &rig.wanted {
+                // The second is what a command would be told.
+                let step = rig.link.clone().show(rig.now, device, value);
+                if rig.link.healthy(rig.now, device) || step == DriverStep::Shown {
+                    prop_assert_eq!(rig.signs[device].as_ref(), Some(value));
+                }
+            }
+        }
     }
 }
 
@@ -331,7 +404,7 @@ fn inv_15_a_restarted_driver_is_told_only_what_is_not_so() {
 #[test]
 fn inv_15_a_driver_that_comes_late_is_told_what_was_saved() {
     let mut rig = Rig::new();
-    rig.believed = SIGNS.map(|sign| (sign.into(), speed(60))).into();
+    rig.wanted = SIGNS.map(|sign| (sign.into(), speed(60))).into();
     rig.signs.insert("s1".into(), Some(speed(60)));
     rig.running = false;
     rig.restart_agent(10);
@@ -387,12 +460,39 @@ fn inv_10_a_correction_under_way_does_not_undo_a_command() {
     assert_eq!(rig.signs["s1"], Some(speed(80)));
 }
 
+/// An answer says what the sign was asked for, and not what it should show by now.
+#[test]
+fn inv_10_a_late_answer_to_a_correction_does_not_count_for_the_next_command() {
+    let mut rig = Rig::new();
+    rig.status();
+    rig.show(0, 60);
+    rig.signs.insert("s1".into(), Some(speed(80)));
+    rig.pass(500);
+    // The driver sees it, and is to put it right. Then it hangs.
+    rig.say_status();
+    rig.listen();
+    rig.stuck = true;
+    rig.ask(0, 50);
+    rig.finish();
+    // The agent has given up on the answer, and wants the sign to show it all the same.
+    rig.link.expect(&"s1".into(), &speed(50));
+    rig.stuck = false;
+    rig.work();
+    rig.listen();
+    assert_eq!(rig.signs["s1"], Some(speed(60)));
+    assert_eq!(rig.healthy(), [false; 3]);
+    rig.settle();
+    rig.status();
+    assert_eq!(rig.signs["s1"], Some(speed(50)));
+    assert!(rig.healthy()[0]);
+}
+
 /// AC11: a sign that cannot be corrected does not keep the driver busy.
 #[test]
 fn a_sign_that_cannot_be_corrected_is_left_alone_for_a_while() {
     let mut rig = Rig::new();
     // Its disk says 55, which this driver refuses.
-    rig.believed.insert("s1".into(), speed(55));
+    rig.wanted.insert("s1".into(), speed(55));
     rig.restart_agent(10);
     for _ in 0..240 {
         rig.pass(500);

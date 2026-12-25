@@ -22,6 +22,9 @@ before anything else here.
   was given out again, for other commands. In `crates/lease`: `StoreOutcome::Held` tells the epoch of
   the holder, and the manager remembers it. Proved by
   `inv_04_05_an_epoch_without_events_is_not_given_out_again` (it gave the epochs 1, 2, 3, 4, 1).
+- **A late answer of a sign driver** (pull request 25, by the second session). Not the acceptance itself, but
+  what the agent then says of a command: it could acknowledge one as applied while the sign showed something else.
+  See the entry at the end. Proved by `inv_10_nothing_is_said_of_a_sign_that_is_not_so`.
 
 ## Open questions, with provisional defaults
 
@@ -329,7 +332,7 @@ value it takes one from the configuration.
 - **Left:** the NATS client reads all that the system trusts for every connection, though it is not used. That is a few
   milliseconds of a cabinet's time, and a system whose list cannot be read could not connect at all.
 
-## M18 Strengthening, step 4, the profile: pull request 24
+## M18 Strengthening, step 4, the profile: pull request 24, merged 2026-12-25 as 5e554e0
 
 - **Fixed:** each tick of the node in control looked at every command of its tenure and at every plan and
   override that was ever deleted. After some 4 million commands of the algorithm a tick would have
@@ -338,3 +341,13 @@ value it takes one from the configuration.
 - **Confirm:** a node forgets commands of the algorithm that are settled, but for the last 1,000. The API then
   answers "not sent" for them. Those of operators and plans are kept until the tenure ends.
 - **Read first:** `forget` and `expire` in `crates/core/src/commands.rs`, then "The profile" in spec 018.
+
+## Late answers of a sign driver: pull request 25
+
+- **Fixed:** while a driver hung, the answer to an old correction could count for a newer command. The agent then took
+  the sign to be right, for up to about a second, and would have acknowledged a command for it without asking.
+  There were two ways to this. Both need a driver that hangs for longer than 0.3 s while it corrects a sign, and a
+  command for the same sign at that moment.
+- **Why no test saw it:** the test of the link did not tell it what the agent wants after a failure, as the agent
+  does, and looked only at how things end. Now it does both, after every step.
+- **Read first:** `on_answer` in `crates/fp-agent/src/driver_link.rs`.

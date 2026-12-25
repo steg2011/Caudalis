@@ -164,6 +164,7 @@ General:
 - **Done:** all plan steps. `just check` and `just integration` pass.
 - **Reviewed** by a fresh agent, and the fixes by another. What they found is fixed: AC9 to AC13
   are new, and two property tests carry every message apart.
+- Later, the audit of milestone 18 found that late answers could count for the wrong command (pull request 25).
 - **Next:** decide who may sign plugins. A message for what detectors measure is missing in the contract.
 - **Failing:** nothing.
 - **Blocked:** nothing.
