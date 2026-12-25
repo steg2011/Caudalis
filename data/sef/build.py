@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes the road version of the South Eastern Freeway from `sources/` (spec 030).
 
-    build.py          writes road.conf, places.csv and static-signs.csv
+    build.py          writes road.conf, places.csv, static-signs.csv, and what the lab needs in deploy/lab
     build.py --check  says whether they are up to date, and changes nothing
 """
 
@@ -14,6 +14,7 @@ import re
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
+LAB = HERE.parent.parent / "deploy" / "lab"
 END_M = 73_740  # Where the freeway ends (A2).
 LANES, STEP = 3, 20  # A7
 OUT, IN, APPROACH = "sef-outbound", "sef-inbound", "sef-outbound-approach"
@@ -92,15 +93,20 @@ class Road:
         self.gantries = {OUT: [], IN: [], APPROACH: []}
         self.stations = {OUT: [], IN: []}
         self.wired = {"fp1": [], "fp2": [], "fp3": []}
+        self.shows = {}  # What each sign shows when nothing is wrong, as fp-agent.conf says it.
         self.places = []
 
     def wire(self, corridor, running_m, devices):
         field = "fp1" if corridor != IN else "fp2" if running_m < CRAFERS_M else "fp3"
         self.wired[field] += devices
 
-    def gantry(self, corridor, running_m, signs):
+    def gantry(self, corridor, running_m, signs, limit=0):
         self.gantries[corridor].append((position(corridor, running_m), signs))
         self.wire(corridor, running_m, [device for _, device in signs])
+        for kind, device in signs:
+            kmh = min(limit, NORMAL[corridor])
+            idle = {"speed": f"speed {kmh} {kmh - STEP}", "message": 'message ""'}
+            self.shows[device] = idle.get(kind, "lane open")
 
     def note(self, site, corridor="", at="", limit="", aadt="", devices=(), left_out=""):
         self.places.append([site, corridor, at, limit, aadt, " ".join(devices), left_out])
@@ -128,7 +134,7 @@ def signs(road):
             both = [left, pairs[left]] if left in pairs else [left]
             devices = ["-".join(["VSS", *both])]
             if number == left:
-                road.gantry(corridor, running_m, [("speed", devices[0])])
+                road.gantry(corridor, running_m, [("speed", devices[0])], limit)
         elif kind == "LUMS":
             count = re.search(r"(\d) Signs?\b", comment)
             count = int(count[1]) if count else LANES
@@ -201,6 +207,29 @@ def road_conf(road, fields, version, title):
     return "\n".join(lines) + "\n"
 
 
+def cabinet_conf(road, field):
+    signs = [device for device in road.wired[field] if device in road.shows]
+    shows = dict(road.shows)
+    if field == "fp1":
+        signs.append("SYNTH-CANARY")
+        shows["SYNTH-CANARY"] = 'message ""'
+    lines = [
+        f"# {field} of the lab. See deploy/config/fp-agent.conf for an explanation.",
+        "# Made by data/sef/build.py: do not edit.",
+        f"field-processor {field}",
+        "state /var/lib/caudalis-fp-agent/state",
+        "site a a1:4222 a2:4222",
+        "site b b1:4222 b2:4222",
+        "cabinet-bus 127.0.0.1:4222",
+        f"driver sample {' '.join(signs)}",
+        *(f"device {sign} {shows[sign]}" for sign in signs),
+        "tls /tls/field/ca.pem /tls/field/certificate.pem /tls/field/key.pem",
+        "cabinet-tls /tls/agent/ca.pem /tls/agent/certificate.pem /tls/agent/key.pem",
+    ]
+    driver = f"# Made by data/sef/build.py: do not edit.\nCAUDALIS_DEVICES={','.join(signs)}\n"
+    return {LAB / f"{field}.conf": "\n".join(lines) + "\n", LAB / f"{field}.env": driver}
+
+
 def table(header, lines):
     text = io.StringIO()
     writer = csv.writer(text, lineterminator="\n")
@@ -218,20 +247,27 @@ def build():
             road.gantry(corridor, km * 1_000, [("message", f"SYNTH-VMS-{name}-{number:02}")])
     header = ["site", "corridor", "position_m", "limit_kmh", "aadt", "devices", "left_out"]
     static_header = ["corridor", "position_m", "running_m", "kind", "text"]
-    return {
-        "road.conf": road_conf(road, ["fp1", "fp2", "fp3"], 1, "The South Eastern Freeway."),
-        "places.csv": table(header, road.places),
-        "static-signs.csv": table(static_header, static_signs()),
+    everything = ["fp1", "fp2", "fp3"]
+    without = "The road of the lab: the South Eastern Freeway without the inbound signs east of Crafers."
+    grown = "The road of the lab with the signs that fp3 drives. deploy/README.md says how to add them."
+    files = {
+        HERE / "road.conf": road_conf(road, everything, 1, "The South Eastern Freeway."),
+        HERE / "places.csv": table(header, road.places),
+        HERE / "static-signs.csv": table(static_header, static_signs()),
+        LAB / "road.conf": road_conf(road, everything[:2], 1, without),
+        LAB / "road-2.conf": road_conf(road, everything, 2, grown),
     }
+    for field in everything:
+        files |= cabinet_conf(road, field)
+    return files
 
 
 def main():
     stale = []
-    for name, text in build().items():
-        path = HERE / name
+    for path, text in build().items():
         if sys.argv[1:] == ["--check"]:
             if not path.exists() or path.read_text(encoding="utf-8") != text:
-                stale.append(name)
+                stale.append(path.name)
         else:
             path.write_text(text, encoding="utf-8")
     if stale:

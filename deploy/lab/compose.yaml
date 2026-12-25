@@ -117,7 +117,7 @@ services:
       - ./start-node:/lab/start-node:ro
       - ./node.conf:/lab/node.conf:ro
       - ./operators.conf:/lab/operators.conf:ro
-      - ../config/road.conf:/lab/road.conf:ro
+      - ./road.conf:/lab/road.conf:ro
       - ./run/node-a1:/tls/node:ro
       - ./run/etcd-client-a1:/tls/etcd-client:ro
       - ./run/api-a1:/tls/api:ro
@@ -149,7 +149,7 @@ services:
       - ./start-node:/lab/start-node:ro
       - ./node.conf:/lab/node.conf:ro
       - ./operators.conf:/lab/operators.conf:ro
-      - ../config/road.conf:/lab/road.conf:ro
+      - ./road.conf:/lab/road.conf:ro
       - ./run/node-a2:/tls/node:ro
       - ./run/etcd-client-a2:/tls/etcd-client:ro
       - ./run/api-a2:/tls/api:ro
@@ -181,7 +181,7 @@ services:
       - ./start-node:/lab/start-node:ro
       - ./node.conf:/lab/node.conf:ro
       - ./operators.conf:/lab/operators.conf:ro
-      - ../config/road.conf:/lab/road.conf:ro
+      - ./road.conf:/lab/road.conf:ro
       - ./run/node-b1:/tls/node:ro
       - ./run/etcd-client-b1:/tls/etcd-client:ro
       - ./run/api-b1:/tls/api:ro
@@ -213,7 +213,7 @@ services:
       - ./start-node:/lab/start-node:ro
       - ./node.conf:/lab/node.conf:ro
       - ./operators.conf:/lab/operators.conf:ro
-      - ../config/road.conf:/lab/road.conf:ro
+      - ./road.conf:/lab/road.conf:ro
       - ./run/node-b2:/tls/node:ro
       - ./run/etcd-client-b2:/tls/etcd-client:ro
       - ./run/api-b2:/tls/api:ro
@@ -278,7 +278,7 @@ services:
     volumes:
       - ./cli.conf:/lab/cli.conf:ro
       - ./token:/lab/token:ro
-      - ../config/road.conf:/lab/road.conf:ro
+      - ./road.conf:/lab/road.conf:ro
       - ./road-2.conf:/lab/road-2.conf:ro
       - ./run/admin:/tls:ro
 
@@ -294,10 +294,10 @@ services:
   driver-fp1:
     <<: *driver
     network_mode: service:fp1
+    env_file: ./fp1.env
     environment:
       CAUDALIS_DRIVER: sample
       CAUDALIS_BUS: 127.0.0.1:4222
-      CAUDALIS_DEVICES: speed1,lane1a,lane1b,message1,canary1
       CAUDALIS_SIGNS: /signs
       CAUDALIS_TLS_AUTHORITIES: /tls/ca.pem
       CAUDALIS_TLS_CERTIFICATE: /tls/certificate.pem
@@ -323,10 +323,10 @@ services:
   driver-fp2:
     <<: *driver
     network_mode: service:fp2
+    env_file: ./fp2.env
     environment:
       CAUDALIS_DRIVER: sample
       CAUDALIS_BUS: 127.0.0.1:4222
-      CAUDALIS_DEVICES: speed2,lane2a,lane2b,speed3,lane3a,lane3b
       CAUDALIS_SIGNS: /signs
       CAUDALIS_TLS_AUTHORITIES: /tls/ca.pem
       CAUDALIS_TLS_CERTIFICATE: /tls/certificate.pem
@@ -356,10 +356,10 @@ services:
     <<: *driver
     profiles: [grown]
     network_mode: service:fp3
+    env_file: ./fp3.env
     environment:
       CAUDALIS_DRIVER: sample
       CAUDALIS_BUS: 127.0.0.1:4222
-      CAUDALIS_DEVICES: speed4,lane4a,lane4b
       CAUDALIS_SIGNS: /signs
       CAUDALIS_TLS_AUTHORITIES: /tls/ca.pem
       CAUDALIS_TLS_CERTIFICATE: /tls/certificate.pem

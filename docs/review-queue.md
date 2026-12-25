@@ -388,7 +388,7 @@ value it takes one from the configuration.
   011 A8, and needs a new optional field in a message between nodes, for which CLAUDE.md asks for your sign-off.
 - **Read first:** `look_for_lost_signs` in `crates/sim/src/world.rs`, which does not report that gap any more.
 
-## The South Eastern Freeway, step 1 of spec 030: the data and the road
+## The South Eastern Freeway, step 1 of spec 030, the data and the road: pull request 34, merged 2026-12-25 as b33bd19
 
 - **Added:** `data/sef/`: cuts of six public datasets with their licences, the scripts that fetch them and make a road
   version from them, and golden plans for five incidents. No program changed.
@@ -399,9 +399,16 @@ value it takes one from the configuration.
   no largest or smallest distance: in the Heysen Tunnels a merge arrow stands 60 m before the closed lane.
 - **Read first:** `data/sef/NOTICE.md`, then `data/sef/golden/`.
 
-## The South Eastern Freeway, step 2 of spec 030: the simulator
+## The South Eastern Freeway, step 2 of spec 030, the simulator: pull request 35, merged 2026-12-25 as fadd5d4
 
 - **Added:** `WorldConfig::sef` and `run_sef_seed` in `crates/sim`, and the freeway in `just sim`. Known seeds of the other
   runs mean what they did. No code of a program changed.
 - **Confirm:** 030 A14 (the invented roads stay beside it), A15 (the simulator depends on `caudalis-noded`).
 - **Read first:** `crates/sim/src/sef.rs`.
+
+## The South Eastern Freeway, step 3 of spec 030, the lab: pull request 36
+
+- **Added:** the lab runs on the freeway, with files that `data/sef/build.py` makes. `just lab-test` plays the same outages
+  as before on signs of the freeway. No code of a program changed.
+- **Confirm:** 030 A10 (three made-up cabinets, two of them with about 50 signs each) and A16.
+- **Read first:** `deploy/lab/road.conf` and the names at the top of `crates/integration/tests/compose.rs`.
