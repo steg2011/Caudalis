@@ -12,8 +12,8 @@ use caudalis_node::NodeEvent;
 use caudalis_proto::EventId;
 use caudalis_proto::api::{
     CommandProgress, CommandSent, CommandState, Confirm, Confirmed, Done, HandOver, NodeStatus,
-    Plan, PlanProgress, Probed, Proposal, ReportIncident, SetOverride, View,
-    watch_message::Message,
+    OverrideWarnings, Plan, PlanProgress, Probed, Proposal, ReportIncident, Road, SetOverride,
+    View, Working, watch_message::Message,
 };
 use caudalis_proto::field::AckResult;
 use caudalis_proto::field::output_value::Value;
@@ -60,7 +60,7 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
 
 /// Every route that there is, with the role that it needs. Written out here, so that a mistake
 /// in the list of the server is found.
-const ROUTES: [(&str, &str, Role); 12] = [
+const ROUTES: [(&str, &str, Role); 15] = [
     ("GET", "/v1/status", Role::Viewer),
     ("GET", "/v1/view", Role::Viewer),
     ("GET", "/v1/watch", Role::Viewer),
@@ -69,6 +69,9 @@ const ROUTES: [(&str, &str, Role); 12] = [
     ("POST", "/v1/incidents", Role::Operator),
     ("DELETE", "/v1/incidents/i1", Role::Operator),
     ("POST", "/v1/proposals/p1/confirm", Role::Operator),
+    ("POST", "/v1/proposals/p1/override", Role::Operator),
+    ("GET", "/v1/proposals/p1/working", Role::Viewer),
+    ("GET", "/v1/road", Role::Viewer),
     ("DELETE", "/v1/plans/1-1", Role::Operator),
     ("PUT", "/v1/devices/s1/override", Role::Operator),
     ("DELETE", "/v1/devices/s1/override", Role::Operator),
@@ -213,6 +216,100 @@ async fn inv_20_conflicts_have_to_be_accepted() {
     assert_eq!(server.node.sent().len(), second.signs.len());
 }
 
+/// Spec 032, AC5: warnings are shown, and take an override with a reason, of which everybody hears.
+#[tokio::test]
+async fn inv_18_warnings_need_an_override_with_a_reason() {
+    let server = Server::new();
+    let kim = server.client("operator");
+    server.settle().await;
+    // Two signs before it, where three would be needed.
+    let accident = accident(1_100, 3);
+    let proposal: Proposal = kim.post("/v1/incidents", &accident).await.unwrap();
+    let path = |end: &str| format!("/v1/proposals/{}/{end}", proposal.proposal_id);
+    let working: Working = kim.get(&path("working")).await.unwrap();
+    let [warning] = &working.warnings[..] else {
+        panic!("{working:?}");
+    };
+    let shown = (warning.kind.as_str(), warning.sign.as_str());
+    assert_eq!(shown, ("steep_drop", "s1"));
+    assert_eq!((warning.kmh, warning.normal_kmh), (60, 100));
+    // It tells how each sign of the proposal came about.
+    for sign in &proposal.signs {
+        let worked = working.signs.iter().find(|w| w.device_id == sign.device_id);
+        assert_eq!(worked.unwrap().distance_m, sign.distance_m);
+    }
+    let first = working.signs.iter().find(|w| w.device_id == "s2").unwrap();
+    assert_eq!(
+        (first.reason.as_str(), first.position_m),
+        ("at_incident", 1_000)
+    );
+
+    let plain = kim
+        .post::<Confirmed>(&path("confirm"), &Confirm::default())
+        .await;
+    let Err(ClientError::Refused(409, error)) = plain else {
+        panic!("confirmed");
+    };
+    assert_eq!(error.code, "warnings");
+    assert!(error.message.contains(&warning.detail), "{error:?}");
+    for reason in ["", " \n", &"x".repeat(501)] {
+        let reason = OverrideWarnings {
+            reason: reason.to_owned(),
+            accept_conflicts: true,
+        };
+        let refusal = kim.post::<Confirmed>(&path("override"), &reason).await;
+        assert_eq!(refused(refusal), (400, "invalid".into()));
+    }
+    assert_eq!(server.node.sent().len(), 0);
+
+    let reason = OverrideWarnings {
+        reason: " patrol on site ".into(),
+        accept_conflicts: false,
+    };
+    let Confirmed { plan_id } = kim.post(&path("override"), &reason).await.unwrap();
+    // What was shown is what is sent.
+    let sent = server.node.sent();
+    assert_eq!(sent.len(), proposal.signs.len());
+    for sign in &proposal.signs {
+        let command = sent.iter().find(|d| d.command.device_id == sign.device_id);
+        assert_eq!(command.unwrap().command.value, sign.value);
+    }
+    server.settle().await;
+    let view: View = kim.get("/v1/view").await.unwrap();
+    let alarm = view.alarms.iter().find(|a| a.kind == "warnings_overridden");
+    let alarm = alarm.unwrap();
+    assert_eq!(alarm.plan_id, plan_id);
+    for part in ["the operator", "\"patrol on site\"", &warning.detail] {
+        assert!(alarm.detail.contains(part), "{}", alarm.detail);
+    }
+    let gone = kim.get::<Working>(&path("working")).await;
+    assert_eq!(refused(gone), (404, "not_found".into()));
+}
+
+/// Spec 032: the road as this node knows it.
+#[tokio::test]
+async fn the_road_is_shown() {
+    let server = Server::new();
+    server.settle().await;
+    let road: Road = server.client("viewer").get("/v1/road").await.unwrap();
+    let [north] = &road.corridors[..] else {
+        panic!("{road:?}");
+    };
+    assert_eq!(
+        (north.id.as_str(), north.normal_kmh, north.lanes),
+        ("north", 100, 3)
+    );
+    let at: Vec<_> = north.gantries.iter().map(|g| g.position_m).collect();
+    assert_eq!(at, (1..=10).map(|n| n * 500).collect::<Vec<_>>());
+    let second = &north.gantries[1];
+    assert_eq!(
+        (second.speed.as_str(), second.message.as_str()),
+        ("s2", "m2")
+    );
+    assert_eq!(second.lanes[2].device_id, "l2-3");
+    assert_eq!(north.max_distance_m, None);
+}
+
 /// AC5: a node that has lost control changes nothing, and says who has it.
 #[tokio::test]
 async fn a_node_not_in_control_changes_nothing() {
@@ -259,6 +356,7 @@ async fn a_node_not_in_control_changes_nothing() {
             "/v1/incidents" => to_json(&accident(100, 1)).unwrap(),
             "/v1/devices/s1/override" if method == "PUT" => r#"{"value":{"speedKmh":50}}"#.into(),
             "/v1/handover" => r#"{"toSite":"b"}"#.into(),
+            "/v1/proposals/p1/override" => r#"{"reason":"it has to be"}"#.into(),
             _ => String::new(),
         };
         let path = path.replace("p1", &proposal.proposal_id);

@@ -28,11 +28,11 @@ use tracing::{info, warn};
 
 use crate::server::{App, Site};
 use crate::visitors::Visitor;
-use crate::{Operator, Role, from_json, to_json};
+use crate::{Operator, Role, from_json, show, to_json};
 
 /// The largest request body.
 const LARGEST: usize = 16 * 1024;
-/// The longest reason for overriding the gate.
+/// The longest reason for overriding the gate, or the warnings of a proposal.
 const LONGEST_REASON: usize = 500;
 /// How long a request may take, from its head to the answer.
 const ANSWER: Duration = Duration::from_secs(5);
@@ -106,6 +106,19 @@ fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
             Operator,
             on(MethodFilter::POST, confirm),
         ),
+        (
+            Method::POST,
+            "/v1/proposals/{proposal}/override",
+            Operator,
+            on(MethodFilter::POST, confirm_anyway),
+        ),
+        (
+            Method::GET,
+            "/v1/proposals/{proposal}/working",
+            Viewer,
+            on(MethodFilter::GET, working),
+        ),
+        (Method::GET, "/v1/road", Viewer, on(MethodFilter::GET, road)),
         (
             Method::DELETE,
             "/v1/plans/{plan}",
@@ -488,32 +501,91 @@ fn show_conflict(conflict: &Conflict) -> api::Conflict {
     }
 }
 
+/// The proposal with this ID, exactly as it was given out. One of an earlier start of this node is
+/// another.
+fn proposal_of(start: u64, text: &str) -> Result<ProposalId, Failure> {
+    let number = text.rsplit_once('-').and_then(|(_, n)| n.parse().ok());
+    let id = number.map(ProposalId);
+    id.filter(|id| proposal_id(start, *id) == text)
+        .ok_or_else(|| Failure::not_found(ConfirmError::Unknown))
+}
+
+/// Asks the core of a node, whether it is in control or not. Changes nothing.
+async fn look<S: Site, T: Send + 'static>(
+    shared: &Shared<S>,
+    look: impl FnOnce(&SiteCore<S::Log>) -> T + Send + 'static,
+) -> Result<T, Failure> {
+    let asked = shared.app.site.act(move |core, _| (look(core), Vec::new()));
+    asked.await.map_err(|_| Failure::timeout())
+}
+
+async fn working<S: Site>(
+    State(shared): State<Shared<S>>,
+    Path(proposal): Path<String>,
+) -> Answer<api::Working> {
+    let id = proposal_of(shared.app.start, &proposal)?;
+    let working = look(&shared, move |core| core.proposal(id).map(show::working)).await?;
+    let unknown = || Failure::not_found(ConfirmError::Unknown);
+    working.map(Json).ok_or_else(unknown)
+}
+
+async fn road<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Road> {
+    let road = look(&shared, |core| show::road(core.road())).await?;
+    Ok(Json(road))
+}
+
 async fn confirm<S: Site>(
     State(shared): State<Shared<S>>,
     Path(proposal): Path<String>,
     Asked(operator, asked): Asked<api::Confirm>,
 ) -> Answer<api::Confirmed> {
-    let start = shared.app.start;
-    let number = proposal.rsplit_once('-').and_then(|(_, n)| n.parse().ok());
-    // Exactly as it was given out. One of an earlier start of this node is another.
-    let id = number
-        .map(ProposalId)
-        .filter(|id| proposal_id(start, *id) == proposal);
-    let id = id.ok_or_else(|| Failure::not_found(ConfirmError::Unknown))?;
-    let plan = act(&shared, &operator, move |core, now| {
-        core.confirm(now, id, asked.accept_conflicts)
-            .map_err(|error| match &error {
-                ConfirmError::NotInControl(_) => Failure::not_in_control(core),
-                ConfirmError::Unknown => Failure::not_found(error),
-                ConfirmError::Empty => Failure::conflict("empty", error),
-                ConfirmError::Outdated => Failure::conflict("outdated", error),
-                ConfirmError::Closed => Failure::conflict("closed", error),
-                ConfirmError::Conflicts(conflicts) => {
-                    let mut failure = Failure::conflict("conflicts", &error);
-                    failure.error.conflicts = conflicts.iter().map(show_conflict).collect();
-                    failure
-                }
-            })
+    put_in_force(&shared, &operator, &proposal, asked.accept_conflicts, None).await
+}
+
+async fn confirm_anyway<S: Site>(
+    State(shared): State<Shared<S>>,
+    Path(proposal): Path<String>,
+    Asked(operator, asked): Asked<api::OverrideWarnings>,
+) -> Answer<api::Confirmed> {
+    let reason = asked.reason.trim();
+    if reason.is_empty() || reason.chars().count() > LONGEST_REASON {
+        let message = format!("reason: say why, in up to {LONGEST_REASON} characters");
+        return Err(Failure::invalid(message));
+    }
+    let (accept, reason) = (asked.accept_conflicts, Some(reason.to_owned()));
+    put_in_force(&shared, &operator, &proposal, accept, reason).await
+}
+
+async fn put_in_force<S: Site>(
+    shared: &Shared<S>,
+    operator: &Operator,
+    proposal: &str,
+    accept_conflicts: bool,
+    override_reason: Option<String>,
+) -> Answer<api::Confirmed> {
+    let id = proposal_of(shared.app.start, proposal)?;
+    let plan = act(shared, operator, move |core, now| {
+        let confirmed = match override_reason {
+            Some(reason) => core.confirm_anyway(now, id, accept_conflicts, &reason),
+            None => core.confirm(now, id, accept_conflicts),
+        };
+        confirmed.map_err(|error| match &error {
+            ConfirmError::NotInControl(_) => Failure::not_in_control(core),
+            ConfirmError::Unknown => Failure::not_found(error),
+            ConfirmError::Empty => Failure::conflict("empty", error),
+            ConfirmError::Outdated => Failure::conflict("outdated", error),
+            ConfirmError::Closed => Failure::conflict("closed", error),
+            ConfirmError::Conflicts(conflicts) => {
+                let mut failure = Failure::conflict("conflicts", &error);
+                failure.error.conflicts = conflicts.iter().map(show_conflict).collect();
+                failure
+            }
+            ConfirmError::Warnings(warnings) => {
+                let warnings: Vec<_> = warnings.iter().map(ToString::to_string).collect();
+                let message = format!("{error}: {}", warnings.join("; "));
+                Failure::conflict("warnings", message)
+            }
+        })
     });
     let plan_id = plan.await?.as_str().to_owned();
     Ok(Json(api::Confirmed { plan_id }))

@@ -226,6 +226,7 @@ In one crate:
 - `control` inv_13_33_no_drop_when_signs_come_back
 - `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
 - `control` inv_13_a_road_that_is_not_too_steep_has_no_steep_step
+- `control` inv_13_a_steep_drop_is_never_without_a_warning
 - `control` inv_13_limits_never_drop_by_more_than_the_step
 - `control` inv_13_no_drop_beyond_the_maximum_step
 - `control` inv_13_no_drop_on_a_road_with_zones_and_ramps
@@ -350,6 +351,7 @@ A confirmed plan contains explicit per-device values. No site recomputes after c
 In one crate:
 
 - `api` inv_18_32_only_what_was_confirmed_reaches_the_road
+- `api` inv_18_warnings_need_an_override_with_a_reason
 - `core` inv_18_what_was_confirmed_is_what_is_sent
 - `gateway` inv_18_the_way_to_a_sign_is_kept
 - `noded` inv_18_signs_can_be_reached_after_they_are_gone

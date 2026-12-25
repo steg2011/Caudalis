@@ -205,6 +205,18 @@ pub fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
                 "it has seen a higher epoch than {epoch}, so it takes no command from this node"
             ),
         ),
+        CoreAlarm::WarningsOverridden {
+            plan,
+            operator,
+            reason,
+            warnings,
+        } => {
+            let warnings: Vec<_> = warnings.iter().map(ToString::to_string).collect();
+            let warnings = warnings.join("; ");
+            let detail =
+                format!("{operator} confirmed it because \"{reason}\", in spite of: {warnings}");
+            (plan.as_str(), Vec::new(), detail)
+        }
     };
     Alarm {
         number,

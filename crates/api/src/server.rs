@@ -44,6 +44,9 @@ pub struct ApiConfig {
     pub operators: Operators,
     /// How it goes with the history, if the node writes one.
     pub history: Option<watch::Receiver<HistoryStatus>>,
+    /// What else to serve, to anybody: the files of a user interface. What it has no route for goes
+    /// to the API.
+    pub pages: Option<Router>,
 }
 
 /// The node that the API serves.
@@ -232,12 +235,21 @@ async fn run(
     };
     tokio::select! {
         () = refresh => {}
-        () = accept(app.clone(), listener, config.tls) => {}
+        () = accept(app.clone(), listener, config.tls, config.pages) => {}
     }
 }
 
-async fn accept(app: Arc<App<impl Site>>, listener: TcpListener, tls: Option<(PathBuf, PathBuf)>) {
-    let router = routes::router(app);
+async fn accept(
+    app: Arc<App<impl Site>>,
+    listener: TcpListener,
+    tls: Option<(PathBuf, PathBuf)>,
+    pages: Option<Router>,
+) {
+    let api = routes::router(app);
+    let router = match pages {
+        Some(pages) => pages.fallback_service(api),
+        None => api,
+    };
     let visitors = Visitors::new();
     loop {
         // Everybody is let in at once. A request that waits outside until there is a place

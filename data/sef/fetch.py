@@ -31,8 +31,9 @@ DOWNLOADS = {
     "fc0214c9-1399-4b2f-991f-8c6b5364af88/download/steep-descent-warning-signs-may-2018.csv",
 }
 ROAD = "04500"
-# The ramps with signs of their own: Crafers to Swanport, Crafers to Adelaide and Stirling to Adelaide.
-RAMPS = ("04522", "04524", "04534")
+# The ramps onto the freeway as far out as Bridgewater, by the names in the dataset: outbound those "to Swanport" of
+# Mount Osmond, Measdays, Crafers, Stirling and Bridgewater, and inbound those "to Adelaide" of all but Measdays.
+RAMPS = ("04586", "04591", "04522", "04532", "04542", "04588", "04524", "04534", "04544")
 END_KM = 73.74
 
 

@@ -694,15 +694,17 @@ impl World {
         }
     }
 
-    /// An operator confirms a proposal at the node that made it.
+    /// An operator confirms a proposal at the node that made it, and may accept its conflicts and
+    /// override its warnings.
     pub fn confirm(
         &mut self,
         node: &Endpoint,
         proposal: ProposalId,
-        accept_conflicts: bool,
+        accept: bool,
     ) -> Result<PlanId, ConfirmError> {
-        let answer = self.ask(node, |core, now| {
-            core.confirm(now, proposal, accept_conflicts)
+        let answer = self.ask(node, |core, now| match accept {
+            true => core.confirm_anyway(now, proposal, true, "simulated"),
+            false => core.confirm(now, proposal, false),
         });
         let (plan, commands) = answer.unwrap_or(Err(NotInControl.into()))?;
         self.record(Event::Confirmed {

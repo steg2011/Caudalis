@@ -11,6 +11,7 @@ mod json;
 mod operators;
 mod routes;
 mod server;
+mod show;
 mod visitors;
 
 pub use board::alarm;

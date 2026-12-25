@@ -318,7 +318,8 @@ fn named(alarm: &Alarm) -> Vec<(&PlanId, &DeviceId)> {
         | Alarm::OverrideDiffers { .. }
         | Alarm::OverrideRefused { .. }
         | Alarm::HandoverFailed { .. }
-        | Alarm::EpochRefused { .. } => Vec::new(),
+        | Alarm::EpochRefused { .. }
+        | Alarm::WarningsOverridden { .. } => Vec::new(),
     }
 }
 

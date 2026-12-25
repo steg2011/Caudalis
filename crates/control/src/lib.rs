@@ -11,6 +11,7 @@ pub mod fixture;
 mod plan;
 mod road;
 mod speed;
+mod working;
 
 pub use behaviour::behaviour;
 pub use plan::{
@@ -19,3 +20,4 @@ pub use plan::{
 };
 pub use road::{Corridor, DEFAULT_MAX_STEP_KMH, Gantry, Join, Plate, RoadModel, StaticSign};
 pub use speed::{PROVISIONAL_SPEED_RULES, SpeedRules, speed_step};
+pub use working::{Reason, Warning, Working};

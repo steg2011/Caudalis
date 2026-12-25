@@ -9,3 +9,5 @@ VSS-157-158 at 3118 m: 80 km/h
 VSS-159-160 at 2565 m: 60 km/h
 VSS-170 at 548 m: 60 km/h
 VSS-173-174 at 306 m: 40 km/h
+warning: not enough speed signs on sef-crafers-ramp-inbound: the first one, VSS-170, takes traffic from 90 straight to 60 km/h
+warning: sef-stirling-ramp-inbound has no speed sign: its traffic joins at 90 km/h where the limit is 60

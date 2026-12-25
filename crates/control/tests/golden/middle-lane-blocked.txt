@@ -4,5 +4,6 @@ l4-2 at 700 m: MergeLeft
 l5-2 at 200 m: Closed
 m2 at 1700 m: "BROKEN DOWN VEHICLE 1.7 KM"
 m5 at 200 m: "BROKEN DOWN VEHICLE 200 M"
-s4 at 700 m: 80 km/h
-s5 at 200 m: 60 km/h
+s3 at 1200 m: 80 km/h
+s4 at 700 m: 60 km/h
+s5 at 200 m: 40 km/h

@@ -502,6 +502,7 @@ impl Lab {
                 operators,
                 tls: Some((tls.certificate, tls.key)),
                 history: None,
+                pages: None,
             };
             // It goes when this program goes.
             let api = Api::start(handle.clone(), api).unwrap();

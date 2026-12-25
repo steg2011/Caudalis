@@ -5,6 +5,9 @@ LUMS-179-1 at 222 m: Closed
 LUMS-179-2 at 222 m: Closed
 SYNTH-VMS-IN-05 at 500 m: "ROADWORKS 500 M"
 SYNTH-VMS-IN-06 at 2500 m: "ROADWORKS 2.5 KM"
-VSS-155-156 at 2216 m: 100 km/h
-VSS-157-158 at 1718 m: 80 km/h
-VSS-159-160 at 1165 m: 60 km/h
+VSS-153-154 at 2712 m: 100 km/h
+VSS-155-156 at 2216 m: 80 km/h
+VSS-157-158 at 1718 m: 60 km/h
+VSS-159-160 at 1165 m: 40 km/h
+warning: sef-stirling-ramp-inbound has no speed sign: its traffic joins at 90 km/h where the limit is 40
+warning: no sign on sef-inbound tells traffic to leave lane 1 before it is closed

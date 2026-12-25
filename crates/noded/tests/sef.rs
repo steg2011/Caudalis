@@ -107,7 +107,7 @@ fn propose(corridor: &str, kind: IncidentKind, position_m: u32, blocked: &[u8]) 
     step(state, PlanEvent::Incident(incident)).1.remove(0)
 }
 
-/// 031 AC8: every ramp ends on the freeway, before a sign that its traffic can see.
+/// 031 AC8 and 032 A7: every ramp ends on the freeway.
 #[test]
 fn the_ramps_join_the_freeway() {
     let road = road();
@@ -117,9 +117,15 @@ fn the_ramps_join_the_freeway() {
         .map(|(id, j)| (id, j.corridor.as_str(), j.position_m, j.length_m))
         .collect();
     let expected = [
+        ("sef-bridgewater-ramp-inbound", "sef-inbound", 60_351, 600),
+        ("sef-bridgewater-ramp-outbound", "sef-outbound", 14_314, 300),
         ("sef-crafers-ramp-inbound", "sef-inbound", 66_323, 460),
         ("sef-crafers-ramp-outbound", "sef-outbound", 8_599, 230),
+        ("sef-measdays-ramp-outbound", "sef-outbound", 6_818, 900),
+        ("sef-mount-osmond-ramp-inbound", "sef-inbound", 71_791, 220),
+        ("sef-mount-osmond-ramp-outbound", "sef-outbound", 2_426, 210),
         ("sef-stirling-ramp-inbound", "sef-inbound", 64_691, 380),
+        ("sef-stirling-ramp-outbound", "sef-outbound", 9_430, 600),
     ];
     assert_eq!(ramps, expected);
 }
