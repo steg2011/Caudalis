@@ -47,8 +47,8 @@ each with a spec, a branch and a pull request of its own:
 | Step | Spec | Pull request | State |
 | --- | --- | --- | --- |
 | 1. Blank when unknown (ADR 0013) | 019 | 33 | Done |
-| 2. Timers (ADR 0016) | 020 | | Next |
-| 3. The gate in the node, with the audited override (ADR 0015) | 021 | | |
+| 2. Timers (ADR 0016) | 020 | 34 | Done |
+| 3. The gate in the node, with the audited override (ADR 0015) | 021 | | Next |
 | 4. Break-glass (ADR 0014) | 022 | | |
 | 5. Detector measurements | 023 | | |
 | 6. Availability accounting in the probe | 024 | | |
@@ -124,13 +124,10 @@ is still provisional, and that is not to be decided.
 
 | What | Value now | Where it is set | Where it is defined |
 | --- | --- | --- | --- |
-| How long signs keep plans and overrides without a site | 60 s | `claim-hold` in `fp-agent.conf` | `PROVISIONAL_CLAIM_HOLD`, `crates/fp-agent/src/agent.rs` |
-| How long a plan may take to be confirmed | 3 s | `plan-timeout` in `node.conf` | `PROVISIONAL_PLAN_TIMEOUT`, `crates/core` |
 | Break-glass, to force one site active | Nothing exists | | `docs/architecture.md`, Open questions |
 | Who may sign plugins | Nothing is signed | | spec 007 |
 | Operators and sessions | Name, role, hash of a token | `operators.conf` | 008 A5 |
 | Operator UI | None | | out of scope |
-| How long signs keep an algorithm's value without a site | 20 s | `algorithm-timeout` in `fp-agent.conf` | `PROVISIONAL_ALGORITHM_TIMEOUT`, `crates/fp-agent/src/agent.rs` |
 | Thresholds of the queue protection | Guesses | code only | `PROVISIONAL_SPEED_RULES`, `crates/control` |
 | Priorities, speeds and texts of plans | Placeholders | code only | `PlanRules`, 003 A18 |
 | Steps in shadow before something newer may drive | 360, an hour | `shadow-steps` in `cli.conf` | 014 A4 |
@@ -499,3 +496,9 @@ drivers see: look at them first.
 - A7 If no sign holds a plan after an outage, the plan is deleted with its alarm, and the signs show their defaults.
 - A8 A device that a new configuration adds to a running field processor starts blank as well.
 - A9 State saved by the previous release counts as known, and a site of that release leaves no sign blank.
+
+### Spec 020: The timers that the owner confirmed (`specs/020-confirmed-timers.md`)
+
+- **A1** With both holds at 60 s, an algorithm's value and the claims go at the same moment, so the local fallback is never seen.
+- A2 An installation that never set the timers gets the new ones with the upgrade of each cabinet and node.
+- A3 The setting keeps the name `algorithm-timeout`.

@@ -8,7 +8,7 @@ no console in: look in its journal. `caudalis history events FROM UNTIL` lists o
 ## not_acknowledged
 
 **What it means.** The signs that it names have not confirmed a plan, or that it was cleared, within
-3 seconds (`plan-timeout`). After a change of control it can also mean that they do not show what the
+5 seconds (`plan-timeout`). After a change of control it can also mean that they do not show what the
 event log says.
 
 **By itself.** The rest of the plan stands. A command is sent once, so a sign that did not get it stays

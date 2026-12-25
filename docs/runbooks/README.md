@@ -45,7 +45,7 @@ simulator.
 - Stopping `caudalis-node` on the node in control moves control within 5 seconds, to the other node
   of the same site if that is ready. `caudalis handover` moves it to the other site within 1 second.
   Take the second if you have the choice.
-- Never stop the nodes of both sites at once. When a cabinet hears no node, its signs drop what algorithms
-  have set after 20 seconds, and plans and overrides after 60.
+- Never stop the nodes of both sites at once. When a cabinet hears no node for 60 seconds, its signs drop
+  everything that the centre has set, and go blank.
 - Before you repair something, save what it says: `journalctl --unit caudalis-node --since -1h`.
   [How to follow one command through all logs](../../deploy/README.md#logs).
