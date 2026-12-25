@@ -3,13 +3,14 @@
 use std::time::Duration;
 
 use caudalis_api::ClientError;
+use caudalis_core::{Way, compare_releases};
 use caudalis_host::Clock;
 use caudalis_proto::SiteId;
 use caudalis_proto::api::{Done, HandOver, NodeStatus};
 use tokio::task::JoinSet;
 
-use crate::gate::{Way, notes, reasons, way};
-use crate::look::{Look, compare_releases, road_name, road_number};
+use crate::gate::{gate, notes, reasons, steps, way_past};
+use crate::look::{Look, road_name, road_number};
 use crate::{Failure, Nodes, Settings};
 
 /// The node in control calls it off after a few seconds.
@@ -20,7 +21,17 @@ const CALLED_OFF: Duration = Duration::from_secs(3);
 /// How often to ask whether control has come.
 const LOOK: Duration = Duration::from_millis(50);
 
-pub async fn run(settings: &Settings, clock: &dyn Clock, to: &str) -> Result<String, Failure> {
+/// With a reason, control goes there even if other results have been worked out there (ADR 0015).
+pub async fn run(
+    settings: &Settings,
+    clock: &dyn Clock,
+    to: &str,
+    reason: Option<&str>,
+) -> Result<String, Failure> {
+    let reason = reason.map(str::trim);
+    if reason == Some("") {
+        return Err("an override needs a reason, for those who look at the history later".into());
+    }
     let (nodes, to) = (&settings.nodes, SiteId::new(to));
     let look = Look::at(nodes).await;
     if !look.sites().contains(&to) {
@@ -30,19 +41,37 @@ pub async fn run(settings: &Settings, clock: &dyn Clock, to: &str) -> Result<Str
     if *site == to {
         return Ok(format!("site {to} is in control already"));
     }
-    let reasons = reasons(&look, active, &to, settings.shadow_steps);
-    if !reasons.is_empty() {
-        let list = reasons.join("\n  ");
-        return Err(format!("control stays at site {site}:\n  {list}").into());
+    // That one would take no notice of the reason, and nobody would ever know that it was needed.
+    if reason.is_some() && active.shadow_steps == 0 {
+        let (node, release) = (&active.node_id, &active.release);
+        return Err(format!(
+            "node {node} is in control with release {release}, which knows no override. Its gate \
+             cannot be passed"
+        )
+        .into());
     }
-    let way = way(&look, active, &to);
+    let gate = gate(&look, active, &to, steps(active, settings.shadow_steps));
+    let differs = !gate.mismatches.is_empty();
+    if !gate.shut.is_empty() || (differs && reason.is_none()) {
+        let list = reasons(&gate).join("\n  ");
+        let past = way_past(&gate, &to).map(|past| format!("\n{past}"));
+        let past = past.unwrap_or_default();
+        return Err(format!("control stays at site {site}:\n  {list}{past}").into());
+    }
     let mut text = String::new();
+    if reason.is_some() {
+        text += match differs {
+            true => "note: the gate is overridden, which the history tells with the reason\n",
+            false => "note: nothing has to be overridden\n",
+        };
+    }
     for note in notes(&look, active, &to) {
         text += &format!("note: {note}\n");
     }
 
     let ask = HandOver {
         to_site: to.as_str().to_owned(),
+        override_reason: reason.unwrap_or_default().to_owned(),
     };
     let client = nodes
         .all
@@ -103,7 +132,7 @@ pub async fn run(settings: &Settings, clock: &dyn Clock, to: &str) -> Result<Str
     if let Some(surprise) = surprise {
         return Err(format!("{text}{surprise}").into());
     }
-    text += match way {
+    text += match gate.way {
         Way::Forward => "Next: `caudalis upgrade`, or `caudalis config finish` for a new road",
         Way::Back => "This was the way back, so the gate was not asked",
         Way::Swap => "Both sites run the same, so the gate was not asked",
@@ -170,6 +199,7 @@ mod tests {
 
     use caudalis_api::to_json;
     use caudalis_host::SystemClock;
+    use caudalis_proto::api::ShadowCount;
 
     use super::*;
     use crate::look::tests::look;
@@ -217,10 +247,14 @@ mod tests {
     }
 
     fn hand_over(settings: &Settings) -> Result<String, String> {
+        hand_over_because(settings, None)
+    }
+
+    fn hand_over_because(settings: &Settings, reason: Option<&str>) -> Result<String, String> {
         let runtime = tokio::runtime::Builder::new_current_thread();
         let runtime = { runtime }.enable_all().build().unwrap();
         let clock = SystemClock::new().unwrap();
-        let done = runtime.block_on(run(settings, &clock, "b"));
+        let done = runtime.block_on(run(settings, &clock, "b", reason));
         done.map_err(|error| error.to_string())
     }
 
@@ -270,6 +304,48 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("it had release 1.0"), "{error}");
+    }
+
+    /// Spec 021, AC5.
+    #[test]
+    fn an_override_needs_a_reason_and_a_node_that_writes_it_down() {
+        let differs = |steps: u64, compared: u64| {
+            look("1.0")
+                .with(&["a1"], |said| said.shadow_steps = steps)
+                .with(&["b1", "b2"], |said| {
+                    said.release = "1.1".into();
+                    said.shadow = vec![ShadowCount {
+                        release: "1.0".into(),
+                        compared,
+                        mismatched: 3,
+                        differed: vec!["north".into()],
+                        ..ShadowCount::default()
+                    }];
+                })
+        };
+        let goes = |look: &mut Look| {
+            goes(look);
+            true
+        };
+        let stays = |_: &mut Look| -> bool { panic!("it should not have been asked") };
+        let error = hand_over(&nodes(differs(9, 9), stays)).unwrap_err();
+        assert!(error.contains("in corridor north"), "{error}");
+        assert!(
+            error.contains("caudalis handover b --override REASON"),
+            "{error}"
+        );
+        let error = hand_over_because(&nodes(differs(9, 9), stays), Some(" ")).unwrap_err();
+        assert!(error.contains("needs a reason"), "{error}");
+        let text = hand_over_because(&nodes(differs(9, 9), goes), Some("new rules")).unwrap();
+        assert!(text.contains("the gate is overridden"), "{text}");
+        assert!(text.contains("site b is in control, "), "{text}");
+        // It goes by the number of the node, and that is no matter of opinion.
+        let error = hand_over_because(&nodes(differs(9, 8), stays), Some("x")).unwrap_err();
+        assert!(error.contains("repeated 8 of 9 steps"), "{error}");
+        assert!(!error.contains("--override"), "{error}");
+        // The release before.
+        let error = hand_over_because(&nodes(differs(0, 99), stays), Some("x")).unwrap_err();
+        assert!(error.contains("knows no override"), "{error}");
     }
 
     /// AC2: if it fails it says so soon, and where control is.

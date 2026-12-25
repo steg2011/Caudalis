@@ -122,6 +122,41 @@ message Status {
   // for the file of the installation. Absent while it is still trying one, because it may go
   // back.
   optional uint64 road_assignment = 5;
+  // What the node in control has to know before it hands over (ADR 0015). Absent from a node of a
+  // release that has no gate.
+  Standing standing = 6;
+}
+
+// What a node runs, and what it has found by repeating the steps of others.
+message Standing {
+  string release = 1;
+  StandingRoad road = 2;
+  // One for each release that was in control.
+  repeated Comparison comparisons = 3;
+}
+
+// The road of a node. The fields mean what they mean in `caudalis.api.v1.RoadStatus`.
+message StandingRoad {
+  uint64 version = 1;
+  uint64 assignment = 2;
+  uint64 wanted = 3;
+  string problem = 4;
+  uint64 other_site = 5;
+  bool file = 6;
+}
+
+// The fields mean what they mean in `caudalis.api.v1.ShadowCount`.
+message Comparison {
+  string release = 1;
+  uint64 compared = 2;
+  uint64 mismatched = 3;
+  uint64 agreed = 4;
+  bool apart = 5;
+  repeated string changed = 6;
+  uint64 quiet = 7;
+  bool no_detectors = 8;
+  repeated string differed = 9;
+  bool blind = 10;
 }
 
 // Events that the receiver lacks, in order within each epoch.
@@ -209,6 +244,20 @@ message HandoverAsked {
   string to_site = 2;
   // Why it was refused. Empty if it was not.
   string refused = 3;
+  // The operator overrode a mismatch for this one handover, or tried to (ADR 0015).
+  Overridden overridden = 4;
+}
+
+// An override of the gate.
+message Overridden {
+  // In the operator's words.
+  string reason = 1;
+  // The release that was in control.
+  string release_from = 2;
+  // The release that was to take over.
+  string release_to = 3;
+  // Where the two gave different results.
+  repeated string corridors = 4;
 }
 
 message AlarmRaised {

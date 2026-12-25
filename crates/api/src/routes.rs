@@ -19,6 +19,7 @@ use caudalis_core::{
 use caudalis_host::{random, token};
 use caudalis_node::NodeEvent;
 use caudalis_proto::field::OutputValue;
+use caudalis_proto::log::Overridden;
 use caudalis_proto::{DeviceId, IncidentId, Now, PlanId, SiteId, api, log};
 use prost::{Message, Name};
 use tokio::sync::broadcast::error::RecvError;
@@ -31,6 +32,8 @@ use crate::{Operator, Role, from_json, to_json};
 
 /// The largest request body.
 const LARGEST: usize = 16 * 1024;
+/// The longest reason for overriding the gate.
+const LONGEST_REASON: usize = 500;
 /// How long a request may take, from its head to the answer.
 const ANSWER: Duration = Duration::from_secs(5);
 /// How long a request to the core may wait there. After that it is not carried out any more: its
@@ -698,23 +701,40 @@ async fn hand_over<S: Site>(
     // It goes to the audit log, whatever it is.
     let to = token(&asked.to_site).map(SiteId::new);
     let to = to.map_err(Failure::invalid)?;
-    info!(operator = operator.name, %to, "handover asked for");
+    let reason = asked.override_reason.trim().to_owned();
+    if reason.len() > LONGEST_REASON || reason.contains(char::is_control) {
+        let message = "override_reason: one line of up to 500 bytes";
+        return Err(Failure::invalid(message));
+    }
+    info!(operator = operator.name, %to, reason, "handover asked for");
     // If whoever asked hangs up, it is carried out all the same, and has to be recorded.
     let done = tokio::spawn(async move {
-        let (name, site) = (operator.name.clone(), to.clone());
+        let (name, site, why) = (operator.name.clone(), to.clone(), reason.clone());
         let done = act(&shared, &operator, move |core, now| {
-            let done = core.hand_over(now.uptime, &to);
-            done.map(|()| ((), Vec::new()))
+            let reason = Some(why.as_str()).filter(|why| !why.is_empty());
+            let done = core.hand_over(now.uptime, &to, reason);
+            done.map(|overridden| (overridden, Vec::new()))
                 .map_err(|error| match error {
                     HandoverError::NotInControl(_) => Failure::not_in_control(core),
                     HandoverError::NotReady => Failure::conflict("no_successor", error),
+                    HandoverError::Shut(_) => Failure::conflict("gate_shut", error),
+                    HandoverError::Differs(_) => Failure::conflict("gate_mismatch", error),
                 })
         })
         .await;
+        // Whoever tried to override it is known too.
+        let tried = || Overridden {
+            reason: reason.clone(),
+            ..Overridden::default()
+        };
         shared.app.site.tell(NodeEvent::HandoverAsked {
             operator: name,
             to: site,
             refused: done.as_ref().err().map(|f| f.error.message.clone()),
+            overridden: match &done {
+                Ok(overridden) => overridden.clone(),
+                Err(_) => (!reason.is_empty()).then(tried),
+            },
         });
         done
     });

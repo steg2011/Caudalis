@@ -134,6 +134,12 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
             "plan-timeout" => {
                 node.site.plan_timeout = line.time_within(PLAN_TIMEOUTS.0, PLAN_TIMEOUTS.1)?
             }
+            "shadow-steps" => {
+                node.site.shadow_steps = line.only()?;
+                if node.site.shadow_steps == 0 {
+                    return Err(line.wrong("the gate cannot open without a comparison"));
+                }
+            }
             "plugin" => {
                 let [plugin] = line.exactly()?;
                 if !node.plugins.insert(identifier(&line, plugin)?.to_owned()) {
@@ -247,6 +253,9 @@ mod tests {
         let site = read_config(EXAMPLE).unwrap().node.site;
         assert_eq!(site.plan_timeout, Duration::from_secs(5));
         assert!(EXAMPLE.contains("\n#plan-timeout 5s\n"));
+        // Not decided by the ADR.
+        assert_eq!(site.shadow_steps, 360);
+        assert!(EXAMPLE.contains("\n#shadow-steps 360\n"));
     }
 
     /// AC1.
@@ -272,6 +281,7 @@ mod tests {
             ("site-node b s b:1", "another node has"),
             ("plan-timeout 0s", "from 500ms to 60s"),
             ("plan-timeout 61s", "from 500ms to 60s"),
+            ("shadow-steps 0", "without a comparison"),
             ("plugin p\nplugin p", "there already"),
             ("api 8080", "8080"),
             ("colour red", "no such setting"),
@@ -350,7 +360,7 @@ mod tests {
         #[test]
         fn no_file_makes_it_panic(
             lines in proptest::collection::vec(
-                "(node|network|installation|site-node|etcd|event-log|plan-timeout|plugin|api|tls|no-tls)\
+                "(node|network|installation|site-node|etcd|event-log|plan-timeout|shadow-steps|plugin|api|tls|no-tls)\
                  ( [a-z0-9:.]{0,6}| lab| 3s| http://x| \"\")*",
                 0..12,
             )

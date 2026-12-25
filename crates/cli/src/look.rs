@@ -1,9 +1,10 @@
 //! How the installation is, from what every node says of itself.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use caudalis_proto::api::{NodeStatus, RoadStatus, ShadowCount};
+use caudalis_core::missing_road;
+use caudalis_proto::api::{NodeStatus, ShadowCount};
+use caudalis_proto::log::{Comparison, Standing, StandingRoad};
 use caudalis_proto::{NodeId, SiteId};
 
 use crate::Nodes;
@@ -66,7 +67,7 @@ impl Look {
             if !said.ready {
                 add("is not ready, because it is still catching up or alone");
             }
-            let road = said.road.clone().unwrap_or_default();
+            let road = standing(said).road.unwrap_or_default();
             if let Some(why) = missing_road(&road) {
                 add(&why);
             }
@@ -138,72 +139,56 @@ fn line(said: &NodeStatus) -> String {
     line
 }
 
-/// Why a node does not run the version that it should.
-pub fn missing_road(road: &RoadStatus) -> Option<String> {
-    (!road.problem.is_empty())
-        .then(|| format!("does not run road {}: {}", road.wanted, road.problem))
+/// What a node says of itself, as the gate of the core wants it.
+pub fn standing(said: &NodeStatus) -> Standing {
+    let road = said.road.as_ref().map(|road| StandingRoad {
+        version: road.version,
+        assignment: road.assignment,
+        wanted: road.wanted,
+        problem: road.problem.clone(),
+        other_site: road.other_site,
+        file: road.file,
+    });
+    Standing {
+        release: said.release.clone(),
+        road,
+        comparisons: said.shadow.iter().map(comparison).collect(),
+    }
+}
+
+fn comparison(shadow: &ShadowCount) -> Comparison {
+    Comparison {
+        release: shadow.release.clone(),
+        compared: shadow.compared,
+        mismatched: shadow.mismatched,
+        agreed: shadow.agreed,
+        apart: shadow.apart,
+        changed: shadow.changed.clone(),
+        quiet: shadow.quiet,
+        no_detectors: shadow.no_detectors,
+        differed: shadow.differed.clone(),
+        blind: shadow.blind,
+    }
 }
 
 pub fn mismatch(shadow: &ShadowCount) -> String {
-    format!(
-        "from the same input as release {} it worked out something else, in {} of {} steps",
-        shadow.release, shadow.mismatched, shadow.compared
-    )
-}
-
-/// Compares the names of two releases as people read them: numbers between dots, and a
-/// pre-release after a dash, which comes before the release itself. What follows a plus is
-/// compared last, because another build is another program. Anything else is compared as text.
-pub fn compare_releases(one: &str, other: &str) -> Ordering {
-    let parts = |release| {
-        let (name, build) = str::split_once(release, '+').unwrap_or((release, ""));
-        let (numbers, before) = match name.split_once('-') {
-            Some((numbers, before)) => (numbers, Some(before)),
-            None => (name, None),
-        };
-        let numbers: Option<Vec<u64>> = numbers.split('.').map(|n| n.parse().ok()).collect();
-        // A version without a dash is the greatest of its number.
-        numbers.map(|numbers| (numbers, before.is_none(), before.map(words), words(build)))
-    };
-    // Those that are no versions come first, so that any three have an order.
-    let order = parts(one).cmp(&parts(other));
-    order.then_with(|| one.cmp(other))
-}
-
-/// The numbers and what stands between them, so that rc10 comes after rc2.
-fn words(text: &str) -> Vec<(Option<u64>, &str)> {
-    let mut words = Vec::new();
-    let mut rest = text;
-    while let Some(first) = rest.chars().next() {
-        let digits = first.is_ascii_digit();
-        let end = rest.find(|c: char| c.is_ascii_digit() != digits);
-        let (word, after) = rest.split_at(end.unwrap_or(rest.len()));
-        // Too long for a number is a word.
-        words.push((word.parse().ok(), word));
-        rest = after;
-    }
-    words
+    caudalis_core::mismatch(&comparison(shadow))
 }
 
 /// The number of a node's road in the database, or 0 for the file of the installation.
 pub fn road_number(said: &NodeStatus) -> u64 {
-    let road = said.road.as_ref().filter(|road| !road.file);
-    road.map_or(0, |road| road.version)
+    caudalis_core::road_number(&standing(said))
 }
 
 /// The road of a node, for people.
 pub fn road_name(said: &NodeStatus) -> String {
-    match road_number(said) {
-        0 => "of its file".to_owned(),
-        number => number.to_string(),
-    }
+    caudalis_core::road_name(road_number(said))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub mod tests {
-    use caudalis_proto::api::HistoryStatus;
-    use proptest::prelude::*;
+    use caudalis_proto::api::{HistoryStatus, RoadStatus};
 
     use super::*;
 
@@ -311,42 +296,5 @@ pub mod tests {
             .with(&["b1"], |s| s.release = "1.1".into())
             .with(&["b2"], |s| s.release = "1.2".into());
         assert!(many.problems()[0].contains("three releases"));
-    }
-
-    #[test]
-    fn releases_have_an_order() {
-        let sorted = [
-            "no version",
-            "0.9",
-            "1.0.0-rc2",
-            "1.0.0-rc10",
-            "1.0.0-rc.2",
-            "1.0.0-rc.10",
-            "1.0.0",
-            "1.0.0+x",
-            "1.0.1",
-            "1.10",
-            "1.10+2",
-            "1.10+10",
-            "2",
-        ];
-        for pair in sorted.windows(2) {
-            assert_eq!(
-                compare_releases(pair[0], pair[1]),
-                Ordering::Less,
-                "{pair:?}"
-            );
-            assert_eq!(compare_releases(pair[1], pair[0]), Ordering::Greater);
-        }
-        assert_eq!(compare_releases("1.0", "1.0"), Ordering::Equal);
-    }
-
-    proptest! {
-        #[test]
-        fn any_two_releases_have_an_order(a in "\\PC*|[0-9.-]*", b in "\\PC*|[0-9.-]*") {
-            let order = compare_releases(&a, &b);
-            prop_assert_eq!(order, compare_releases(&b, &a).reverse());
-            prop_assert_eq!(compare_releases(&a, &a), Ordering::Equal);
-        }
     }
 }

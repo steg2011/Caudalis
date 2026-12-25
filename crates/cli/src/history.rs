@@ -239,7 +239,19 @@ fn audit_line(entry: &AuditEntry) -> String {
                 why => format!(", refused: {why}"),
             };
             let (who, to) = (&asked.operator, &asked.to_site);
-            format!("{who} asked for a handover to site {to}{done}")
+            let overridden = asked.overridden.as_ref().map(|gate| {
+                let differed = match gate.corridors.as_slice() {
+                    [] => String::new(),
+                    corridors => format!(", which differ in {}", corridors.join(", ")),
+                };
+                let releases = match (gate.release_from.as_str(), gate.release_to.as_str()) {
+                    ("", "") => String::new(),
+                    (from, to) => format!(" from release {from} to {to}{differed}"),
+                };
+                format!(", overriding the gate{releases}, because: {}", gate.reason)
+            });
+            let overridden = overridden.unwrap_or_default();
+            format!("{who} asked for a handover to site {to}{overridden}{done}")
         }
         Some(What::Alarm(alarm)) => {
             let mut about = alarm.devices.clone();

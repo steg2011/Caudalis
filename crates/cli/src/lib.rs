@@ -26,6 +26,9 @@ pub const USAGE: &str = "usage: caudalis [--settings FILE] COMMAND
   status                 how every node is, and what somebody should look at
   handover SITE          move control there. To a newer release or road only if every node there has
                          given the same results as the node in control for long enough
+  handover SITE --override REASON
+                         the same, though the results differ, because they are meant to. Only this once.
+                         The history says who did it and why
   upgrade                which step of an upgrade comes next. Changes nothing
 
   config add FILE NOTE   check a road.conf and add it as a new version
@@ -56,7 +59,10 @@ pub async fn run(
 ) -> Result<String, Failure> {
     match arguments {
         ["status"] => Ok(Look::at(&settings.nodes).await.text()),
-        ["handover", site] => handover::run(settings, clock, site).await,
+        ["handover", site] => handover::run(settings, clock, site, None).await,
+        ["handover", site, "--override", reason] => {
+            handover::run(settings, clock, site, Some(reason)).await
+        }
         ["upgrade"] => upgrade::run(settings, clock).await,
         ["config", rest @ ..] => config::run(settings, author, rest).await,
         ["history", rest @ ..] => history::run(settings, rest).await,

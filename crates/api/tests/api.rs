@@ -18,7 +18,10 @@ use caudalis_proto::api::{
 use caudalis_proto::field::AckResult;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::log::event::Change;
-use caudalis_proto::log::{Event, IncidentKind};
+use caudalis_proto::log::peer_message::Body;
+use caudalis_proto::log::{
+    Comparison, Event, IncidentKind, Overridden, PeerMessage, Standing, StandingRoad, Status,
+};
 use common::bench::Disk;
 use common::{Fake, Server, refused};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -649,7 +652,13 @@ async fn a_supervisor_can_ask_for_a_handover() {
     let to_site = "b".to_owned();
     let sam = server.client("supervisor");
     let answer = sam
-        .post::<Done>("/v1/handover", &HandOver { to_site })
+        .post::<Done>(
+            "/v1/handover",
+            &HandOver {
+                to_site,
+                ..HandOver::default()
+            },
+        )
         .await;
     // There is no node there.
     assert_eq!(refused(answer), (409, "no_successor".into()));
@@ -669,6 +678,7 @@ async fn a_handover_leaves_a_trace_whatever_happens() {
     let sam = server.client("supervisor");
     let to = |site: &str| HandOver {
         to_site: site.to_owned(),
+        ..HandOver::default()
     };
     let hasty = to("b");
     let asked = sam.post::<Done>("/v1/handover", &hasty);
@@ -691,6 +701,93 @@ async fn a_handover_leaves_a_trace_whatever_happens() {
     let forged = to("b\nkim: all well");
     let answer = sam.post::<Done>("/v1/handover", &forged);
     assert_eq!(refused(answer.await), (400, "invalid".into()));
+}
+
+/// Spec 021, AC4: who went past the gate, why, and what differed. Also if it was of no use.
+#[tokio::test]
+async fn an_override_leaves_a_trace() {
+    let server = Server::new();
+    // b1 has a newer release, and has worked out something else.
+    let says = |node: &mut common::Node, compared: u64| {
+        let road = node.bench.core.road().version;
+        let road = StandingRoad {
+            version: road,
+            file: true,
+            ..StandingRoad::default()
+        };
+        let found = Comparison {
+            release: node.bench.core.release().to_owned(),
+            compared,
+            mismatched: 3,
+            differed: vec!["north".into()],
+            ..Comparison::default()
+        };
+        let status = Status {
+            ready: true,
+            standing: Some(Standing {
+                release: "99.0.0".into(),
+                road: Some(road),
+                comparisons: vec![found],
+            }),
+            ..Status::default()
+        };
+        let message = PeerMessage {
+            node_id: "b1".into(),
+            body: Some(Body::Status(status)),
+        };
+        let now = common::bench::up(node.bench.now);
+        node.bench.core.on_peer(now, &message);
+    };
+    let release = server.node.with(move |node| {
+        let disk = node.bench.disk.clone();
+        node.bench.core = common::bench::core_with_peer("a1", 900, disk);
+        for _ in 0..200 {
+            says(node, 359);
+            node.bench.wait(100);
+        }
+        node.bench.core.release().to_owned()
+    });
+    server.settle().await;
+    let mut events = server.node.events().unwrap();
+    let mut recorded = async || loop {
+        if let NodeEvent::HandoverAsked {
+            refused,
+            overridden,
+            ..
+        } = events.recv().await.unwrap()
+        {
+            return (refused, overridden);
+        }
+    };
+    let sam = server.client("supervisor");
+    let because = |reason: &str| HandOver {
+        to_site: "b".into(),
+        override_reason: reason.into(),
+    };
+    let ask = async |reason| sam.post::<Done>("/v1/handover", &because(reason)).await;
+    // One step is missing, and no reason makes up for that.
+    assert_eq!(refused(ask("new rules").await), (409, "gate_shut".into()));
+    let (why, tried) = recorded().await;
+    assert!(why.unwrap().contains("359 of 360"));
+    assert_eq!(tried.unwrap().reason, "new rules");
+
+    server.node.with(move |node| says(node, 360));
+    assert_eq!(refused(ask(" ").await), (409, "gate_mismatch".into()));
+    let (why, tried) = recorded().await;
+    assert!(why.unwrap().contains("worked out something else"));
+    assert_eq!(tried, None);
+    // A line that somebody made up must not get into the log.
+    let forged = ask("fine\nkim: all well").await;
+    assert_eq!(refused(forged), (400, "invalid".into()));
+
+    ask("new rules").await.unwrap();
+    let overridden = Overridden {
+        reason: "new rules".into(),
+        release_from: release,
+        release_to: "99.0.0".into(),
+        corridors: vec!["north".into()],
+    };
+    assert_eq!(recorded().await, (None, Some(overridden)));
 }
 
 /// AC12: strangers cannot keep operators out, however many come and whatever they do.

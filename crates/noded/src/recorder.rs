@@ -186,11 +186,13 @@ impl Waiting {
                 operator,
                 to,
                 refused,
+                overridden,
             } => {
                 let asked = HandoverAsked {
                     operator,
                     to_site: to.as_str().to_owned(),
                     refused: refused.unwrap_or_default(),
+                    overridden,
                 };
                 self.note(now, What::HandoverAsked(asked));
             }
@@ -474,6 +476,7 @@ fn remove<T: PartialEq>(waiting: &mut VecDeque<T>, last: Option<&T>) {
 mod tests {
     use caudalis_core::Alarm;
     use caudalis_proto::field::{Measurement, Shown};
+    use caudalis_proto::log::Overridden;
 
     use super::*;
 
@@ -517,6 +520,11 @@ mod tests {
     #[test]
     fn what_happens_to_a_node_is_noted_once() {
         waiting(|waiting| {
+            let overridden = Overridden {
+                reason: "new rules".into(),
+                corridors: vec!["north".into()],
+                ..Overridden::default()
+            };
             let until = at(3).uptime;
             let events = [
                 NodeEvent::Authority { epoch: 4, until },
@@ -525,6 +533,7 @@ mod tests {
                     operator: "kim".into(),
                     to: "b".into(),
                     refused: Some("no".into()),
+                    overridden: Some(overridden.clone()),
                 },
                 NodeEvent::Ended { epoch: 4 },
                 NodeEvent::Alarm(Alarm::BusLost),
@@ -546,6 +555,7 @@ mod tests {
                 operator: "kim".into(),
                 to_site: "b".into(),
                 refused: "no".into(),
+                overridden: Some(overridden),
             };
             assert_eq!(what[1], What::HandoverAsked(asked));
             assert_eq!(what[2], What::ControlEnded(4));

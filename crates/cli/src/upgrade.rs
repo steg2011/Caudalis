@@ -4,14 +4,15 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use caudalis_core::compare_releases;
 use caudalis_db::merge;
 use caudalis_host::{Clock, utc};
 use caudalis_proto::log::AuditEntry;
 use caudalis_proto::log::audit_entry::What;
 use caudalis_proto::{NodeId, SiteId, Timestamp};
 
-use crate::gate::{notes, reasons};
-use crate::look::{Look, compare_releases};
+use crate::gate::{gate, notes, reasons, steps, way_past};
+use crate::look::Look;
 use crate::{Failure, Settings};
 
 pub async fn run(settings: &Settings, clock: &dyn Clock) -> Result<String, Failure> {
@@ -29,7 +30,8 @@ pub async fn run(settings: &Settings, clock: &dyn Clock) -> Result<String, Failu
     let active = look.in_control().ok().map(|(_, active)| active);
     let entries = merge(found).entries;
     let since = active.and_then(|active| in_control_since(&entries, &active.release, active.epoch));
-    text += &next_step(&look, settings.shadow_steps, settings.soak, since, now)?;
+    let steps = active.map_or(0, |active| steps(active, settings.shadow_steps));
+    text += &next_step(&look, steps, settings.soak, since, now)?;
     Ok(text)
 }
 
@@ -135,7 +137,8 @@ fn next_step(
             text += &format!("Next: put release {new} on {}\n", names(&left));
             return Ok(text);
         }
-        let reasons = reasons(look, active, standby, steps);
+        let gate = gate(look, active, standby, steps);
+        let reasons = reasons(&gate);
         for note in notes(look, active, standby) {
             text += &format!("note: {note}\n");
         }
@@ -143,9 +146,12 @@ fn next_step(
             true => format!("The gate is open.\nNext: caudalis handover {standby}\n"),
             false => format!("The gate is shut:\n  {}\n", reasons.join("\n  ")),
         };
+        if let Some(past) = way_past(&gate, standby) {
+            text += &format!("{past}\n");
+        }
         return Ok(text);
     }
-    let shut = reasons(look, active, standby, steps);
+    let shut = reasons(&gate(look, active, standby, steps));
     let back = match shut.is_empty() {
         true => format!("The way back, at once: caudalis handover {standby}\n"),
         false => format!("The way back is SHUT:\n  {}\n", shut.join("\n  ")),

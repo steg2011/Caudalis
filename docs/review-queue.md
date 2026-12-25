@@ -34,6 +34,9 @@ that a failing test proved.
   it, so that a dark sign lights up blank. In `field.proto`, all new and optional: `OutputValue.blank`,
   `Slots.unknown`, `COMMAND_ACTION_SHOW_DEFAULT` and `Welcome.settles_unknown`. Proved by the tests with
   `inv_33` in their name.
+- **The gate in the node** (spec 021, ADR 0015). Only messages, all new and optional fields. In `log.proto`:
+  `Status.standing` (what a node runs and has found) and `HandoverAsked.overridden`. In `api.proto`:
+  `HandOver.override_reason`, `NodeStatus.shadow_steps`, and `ShadowCount.differed` and `blind`.
 
 ## Open questions, with provisional defaults
 
@@ -46,7 +49,7 @@ value it takes one from the configuration.
 | Who may sign plugins | Nothing. Plugins exist since M7 and are not signed. |
 | Operator identity and sessions | A list of names, roles and token hashes in each node's configuration (spec 008, A5). No sessions, no local break-glass accounts. |
 | Replication and failover of the database (ADR 0008 asks for both and names no product) | Nothing. A node reads from the first server that answers (spec 011, A3). |
-| How many steps must agree before a newer release or road drives the signs (ADR 0011 gives no number) | `shadow-steps` in `cli.conf`. Provisional default 360, which is an hour (spec 014, A4). |
+| How many steps must agree before a newer release or road drives the signs (ADR 0011 gives no number) | `shadow-steps` in `node.conf`. Provisional default 360, which is an hour (spec 014, A4, and 021, A6). |
 | How long telemetry waits for a site that cannot be reached (no document gives it) | `buffer` in `fp-agent.conf`. Provisional default 60 min (spec 015, A5). |
 | How long to keep history (no document gives it) | Measurements 90 days, a provisional default that `caudalis history keep` changes. Everything else for ever (spec 012, A8). |
 | Operator UI stack | Out of scope of this run. |
@@ -412,3 +415,14 @@ value it takes one from the configuration.
 - **Confirm:** 020 A1. An algorithm's value and the claims now go at the same moment, so nobody ever sees the
   fallback of a sign, unless `algorithm-timeout` is set shorter than `claim-hold`.
 - **Read first:** `inv_16_33_everything_is_held_for_a_minute` in `crates/sim/tests/plans.rs`.
+
+## The gate in the node, spec 021: pull request 35
+
+- **Added:** ADR 0015. The node in control asks the gate of ADR 0011 itself, so nobody goes around it through the
+  API. `caudalis handover SITE --override REASON` goes past different results, once. The audit log has who, when,
+  why, both releases and the corridors.
+- **Confirm:** 021 A4 (what an override does not cover), A3 (the way back is never shut, also to a node that does
+  not say what it runs), A8 (the node hands over to an equal site while a node there is silent, and only `caudalis`
+  minds), A9 (refused tries are recorded).
+- **Confirm:** until spec 026 brings roles, any supervisor may override.
+- **Read first:** `crates/core/src/gate.rs`, then `hand_over` in `crates/core/src/site.rs`.

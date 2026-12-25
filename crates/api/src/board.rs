@@ -96,6 +96,8 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
             quiet: counts.quiet,
             no_detectors: counts.no_detectors,
             changed: counts.changed.iter().map(ToString::to_string).collect(),
+            differed: counts.differed.iter().map(ToString::to_string).collect(),
+            blind: counts.blind,
         }
     });
     let source = core.road_source();
@@ -113,6 +115,7 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
             .unwrap_or_default(),
         shadow: shadow.collect(),
         lab: core.lab(),
+        shadow_steps: core.shadow_steps(),
         // The core knows nothing of it.
         history: None,
         road: Some(RoadStatus {

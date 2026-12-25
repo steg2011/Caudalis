@@ -44,6 +44,9 @@ message NodeStatus {
   RoadStatus road = 10;
   // How the history gets to its database. Absent if the node writes none.
   HistoryStatus history = 11;
+  // How many steps have to agree before this node hands over to something newer. Zero from a node of
+  // a release that does not ask.
+  uint64 shadow_steps = 12;
 }
 
 message HistoryStatus {
@@ -91,6 +94,10 @@ message ShadowCount {
   uint64 quiet = 7;
   // There is no detector on the road, so there is nothing to agree on.
   bool no_detectors = 8;
+  // Corridors in which a step gave another result.
+  repeated string differed = 9;
+  // This node has no measurements where the other one has some.
+  bool blind = 10;
 }
 
 // GET /v1/view: everything there is to see.
@@ -269,6 +276,9 @@ message Probed {
 // POST /v1/handover. Watch the status to see it happen.
 message HandOver {
   string to_site = 1;
+  // Why control should go there although the algorithms give other results there. Counts for this
+  // one handover, and goes to the audit log (ADR 0015).
+  string override_reason = 2;
 }
 
 // DELETE /v1/plans/{plan}, DELETE /v1/incidents/{incident} and POST /v1/handover answer with

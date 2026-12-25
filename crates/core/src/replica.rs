@@ -3,13 +3,14 @@ use std::time::Duration;
 
 use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{
-    Corridor, CorridorHash, CorridorRequest, Event, Hashes, LogRecord, PeerMessage, Records, Status,
+    Corridor, CorridorHash, CorridorRequest, Event, Hashes, LogRecord, PeerMessage, Records,
+    Standing, Status,
 };
 use caudalis_proto::{BadEvent, EventId, Message, NodeId, SiteId, Uptime};
 use tracing::{error, info, warn};
 
 use crate::log::{EVENT_BYTES, EventLog, MESSAGE_BYTES};
-use crate::{Alarm, Extent, LogStore, LogStoreError, Projection};
+use crate::{Alarm, Extent, LogStore, LogStoreError, Projection, Said};
 
 /// Settings of one node's copy of the event log.
 #[derive(Clone, Debug)]
@@ -72,6 +73,8 @@ struct Peer {
     answer: Option<Extent>,
     /// The assignment that brought the road that it runs for good, as far as it has said.
     road: Option<u64>,
+    /// What it runs and has found.
+    standing: Option<Standing>,
 }
 
 /// One node's copy of the event log, and the picture it builds from it.
@@ -102,6 +105,8 @@ pub struct Replica<S> {
     parts: Vec<Corridor>,
     /// See [`tell_road`](Self::tell_road).
     road: Option<u64>,
+    /// See [`tell_standing`](Self::tell_standing).
+    standing: Standing,
     started_at: Uptime,
     /// The operator knows that the disk fails.
     disk_failed: bool,
@@ -137,6 +142,7 @@ impl<S: LogStore> Replica<S> {
             lacking_since: None,
             parts: Vec::new(),
             road: None,
+            standing: Standing::default(),
             started_at: now,
             ticked_at: now,
             silence: Duration::ZERO,
@@ -254,6 +260,7 @@ impl<S: LogStore> Replica<S> {
             },
             answer,
             road_assignment: self.road,
+            standing: Some(self.standing.clone()),
         };
         self.send(to, Body::Status(status));
     }
@@ -273,6 +280,36 @@ impl<S: LogStore> Replica<S> {
     /// it may go back to another.
     pub fn tell_road(&mut self, assignment: Option<u64>) {
         self.road = assignment;
+    }
+
+    /// Whether the next tick tells the others how this node is.
+    pub(crate) fn status_due(&self, now: Uptime) -> bool {
+        now >= self.next_status
+    }
+
+    /// What this node runs and has found, for the gate of the node in control (ADR 0015).
+    pub(crate) fn tell_standing(&mut self, standing: Standing) {
+        self.standing = standing;
+    }
+
+    /// What the nodes of a site have said of themselves just now.
+    pub(crate) fn standings(
+        &self,
+        now: Uptime,
+        site: &SiteId,
+    ) -> BTreeMap<NodeId, Result<Said, String>> {
+        let there = self.config.peers.iter().filter(|(_, at)| *at == site);
+        let said = there.map(|(id, _)| {
+            let peer = self.peers.get(id);
+            let recent = |p: &&Peer| p.heard_at.is_some_and(|at| now.since(at) < RECENT);
+            let said = peer.filter(recent).map(|peer| Said {
+                ready: peer.ready,
+                standing: peer.standing.clone(),
+            });
+            let said = said.ok_or_else(|| format!("nothing heard for {RECENT:?}"));
+            (id.clone(), said)
+        });
+        said.collect()
     }
 
     /// The other nodes, and what they last said about the road that they run for good.
@@ -378,6 +415,7 @@ impl<S: LogStore> Replica<S> {
             peer.extent = extent;
             peer.ready = status.ready;
             peer.road = status.road_assignment;
+            peer.standing.clone_from(&status.standing);
         }
         if status.question != 0 {
             self.send_status(from, status.question);

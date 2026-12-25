@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use caudalis_core::Alarm;
+use caudalis_core::{Alarm, SiteConfig};
 use caudalis_fp_agent::Reading;
 use caudalis_integration::{Event, Lab, NODES, WITNESS, site_of};
 use caudalis_proto::api::{CommandSent, Done, HandOver, SetOverride};
@@ -179,7 +179,15 @@ fn hand_over(lab: &Lab, from: &str, to: &str) {
     // As an operator does.
     let to_site = to[..1].to_owned();
     let client = lab.client(from).unwrap();
-    let asked = async { client.post("/v1/handover", &HandOver { to_site }).await };
+    let asked = async {
+        {
+            let handover = HandOver {
+                to_site,
+                ..HandOver::default()
+            };
+            client.post("/v1/handover", &handover).await
+        }
+    };
     let _: Done = lab.runtime.block_on(asked).unwrap();
 }
 
@@ -478,6 +486,52 @@ fn inv_30_shadow_steps_are_compared() {
     let alarms = lab.record.alarms();
     let mismatch = |alarm: &Alarm| matches!(alarm, Alarm::ShadowMismatch { .. });
     assert!(!alarms.iter().any(|(_, alarm)| mismatch(alarm)));
+}
+
+/// Spec 021, AC6: a release at the other site that acts differently. The node in control asks the gate
+/// itself, whoever wants the handover, and a reason is the only way past.
+#[test]
+fn inv_28_30_a_release_that_differs_needs_an_override() {
+    let (lab, holder) = installation();
+    let others = NODES.into_iter().filter(|node| node[..1] != holder[..1]);
+    let others: Vec<_> = others.collect();
+    for node in &others {
+        lab.kill_program(node);
+        lab.start_node_with(node, |site| {
+            site.release = "99.0".into();
+            site.speed_rules.limit_kmh = 70;
+        });
+    }
+    let release = SiteConfig::default().release;
+    lab.wait_until("both have worked out something else", seconds(45), || {
+        others.iter().all(|node| {
+            let release = release.clone();
+            let ask = lab.node(node).unwrap();
+            let ask = ask.ask(move |core, _| {
+                core.replica().ready() && core.shadow_counts(&release).mismatched > 0
+            });
+            lab.runtime.block_on(ask).unwrap()
+        })
+    });
+    // They say so five times a second.
+    std::thread::sleep(seconds(1));
+    let ask = |reason: &str| {
+        let client = lab.client(holder).unwrap();
+        let handover = HandOver {
+            to_site: others[0][..1].to_owned(),
+            override_reason: reason.into(),
+        };
+        let asked = async { client.post::<Done>("/v1/handover", &handover).await };
+        lab.runtime.block_on(asked)
+    };
+    let refused = ask("").unwrap_err().to_string();
+    assert!(refused.contains("worked out something else"), "{refused}");
+    assert_eq!(lab.holder(), Some(holder));
+    ask("new rules").unwrap();
+    lab.wait_until("control goes there", seconds(5), || {
+        lab.holder().is_some_and(|node| others.contains(&node))
+    });
+    assert_eq!(lab.record.check(), Vec::<String>::new());
 }
 
 /// Cabinets are in the lower-trust zone (ADR 0004). One of them says something of a sign of another

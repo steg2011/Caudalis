@@ -15,7 +15,9 @@ use caudalis_proto::field::{
 };
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::peer_message::Body;
-use caudalis_proto::log::{Deletion, Event, Override, PeerMessage, Plan};
+use caudalis_proto::log::{
+    Comparison, Deletion, Event, Overridden, Override, PeerMessage, Plan, Standing, StandingRoad,
+};
 use caudalis_proto::{
     CorridorId, DeviceId, EventId, IncidentId, NodeId, Now, PlanId, SiteId, Timestamp, Uptime,
 };
@@ -25,12 +27,16 @@ use crate::journal::{corridor_of, incident_event, plan_event, sign};
 use crate::projection::{incident_entity, override_entity, plan_entity};
 use crate::shadow::Shadow;
 use crate::{
-    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, FORGET_AFTER, LiveState, LogStore,
-    NotInControl, Order, Probe, Projection, Replica, STALE_AFTER, ShadowCounts,
+    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, FORGET_AFTER, Gate, LiveState,
+    LogStore, NotInControl, Order, Probe, Projection, Question, Replica, STALE_AFTER, ShadowCounts,
+    gate,
 };
 
 /// The default of `plan_timeout` (ADR 0016).
 pub const PLAN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// PROVISIONAL (ADR 0016). How many steps the gate asks for: an hour.
+pub const PROVISIONAL_SHADOW_STEPS: u64 = 360;
 
 /// Settings of the core.
 #[derive(Clone, Debug)]
@@ -47,6 +53,8 @@ pub struct SiteConfig {
     /// What this build is called. Nodes count for each release apart how they compare with it
     /// (ADR 0011).
     pub release: String,
+    /// How many steps have to agree before control goes to something newer (ADR 0011).
+    pub shadow_steps: u64,
     /// This installation is for development (ADR 0010).
     pub lab: bool,
 }
@@ -59,6 +67,7 @@ impl Default for SiteConfig {
             handover_timeout: Duration::from_millis(500),
             speed_rules: PROVISIONAL_SPEED_RULES,
             release: env!("CARGO_PKG_VERSION").to_owned(),
+            shadow_steps: PROVISIONAL_SHADOW_STEPS,
             lab: false,
         }
     }
@@ -80,7 +89,7 @@ pub enum ProposeError {
 }
 
 /// Control stays where it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HandoverError {
     /// This node may not command, so it has nothing to hand over.
     #[error(transparent)]
@@ -88,6 +97,12 @@ pub enum HandoverError {
     /// No node at that site can take over now.
     #[error("no node at that site is ready")]
     NotReady,
+    /// What is there is newer, and has not shown that it does the same (ADR 0011).
+    #[error("{}", .0.join("; "))]
+    Shut(Vec<String>),
+    /// What is there does something else. Only an override with a reason goes past this (ADR 0015).
+    #[error("{}", .0.join("; "))]
+    Differs(Vec<String>),
 }
 
 /// A proposal was not confirmed. Nothing was sent.
@@ -422,7 +437,7 @@ impl<S: LogStore> SiteCore<S> {
         replica: Replica<S>,
         planner: PlanState,
     ) -> Self {
-        Self {
+        let mut core = Self {
             shadow: Shadow::new(config.speed_rules.clone(), config.release.clone()),
             config,
             commander,
@@ -442,7 +457,11 @@ impl<S: LogStore> SiteCore<S> {
             dispatches: Vec::new(),
             road_source: RoadSource::default(),
             operator: String::new(),
-        }
+        };
+        // It may answer another node before its first tick.
+        let standing = core.standing();
+        core.replica.tell_standing(standing);
+        core
     }
 
     /// Does something for an operator, whose name goes into the events that this causes.
@@ -1076,20 +1095,100 @@ impl<S: LogStore> SiteCore<S> {
         }
     }
 
-    /// Hands control over to a site (INV-28).
+    /// What this node runs, and what it has found by repeating the steps of others.
+    fn standing(&self) -> Standing {
+        let comparisons = self.shadow.releases().map(|release| {
+            let counts = self.shadow_counts(release);
+            let names = |ids: &BTreeSet<CorridorId>| ids.iter().map(ToString::to_string).collect();
+            Comparison {
+                release: release.to_owned(),
+                compared: counts.compared,
+                mismatched: counts.mismatched,
+                agreed: counts.agreed,
+                apart: counts.apart,
+                changed: names(&counts.changed),
+                quiet: counts.quiet,
+                no_detectors: counts.no_detectors,
+                differed: names(&counts.differed),
+                blind: counts.blind,
+            }
+        });
+        let source = &self.road_source;
+        let (wanted, problem) = source.missed.clone().unwrap_or_default();
+        Standing {
+            release: self.config.release.clone(),
+            comparisons: comparisons.collect(),
+            road: Some(StandingRoad {
+                version: self.planner.road.version,
+                assignment: source.assignment,
+                wanted,
+                problem,
+                other_site: source.other_site,
+                file: source.version == 0,
+            }),
+        }
+    }
+
+    /// Whether control may go to a site, from what its nodes have said just now (ADR 0011).
+    pub fn gate(&self, now: Uptime, to: &SiteId) -> Gate {
+        gate(&Question {
+            active: self.replica.node(),
+            standing: &self.standing(),
+            to,
+            there: &self.replica.standings(now, to),
+            steps: self.config.shadow_steps,
+        })
+    }
+
+    /// How many steps the gate asks for.
+    pub fn shadow_steps(&self) -> u64 {
+        self.config.shadow_steps
+    }
+
+    /// Hands control over to a site (INV-28), if the gate is open.
+    ///
+    /// With a reason, it goes there even if the algorithms there give other results (ADR 0015).
+    /// That holds for this one time. Returns what has been overridden, if anything has, which
+    /// belongs in the audit log.
     ///
     /// This node stops commanding at once. It releases the lease as soon as a node there
     /// has the whole event log. If that takes too long it carries on and raises an alarm.
-    pub fn hand_over(&mut self, now: Uptime, to: &SiteId) -> Result<(), HandoverError> {
+    pub fn hand_over(
+        &mut self,
+        now: Uptime,
+        to: &SiteId,
+        reason: Option<&str>,
+    ) -> Result<Option<Overridden>, HandoverError> {
         self.authority(now)?;
         if !self.replica.can_take_over(now, to, false) {
             return Err(HandoverError::NotReady);
+        }
+        let gate = self.gate(now, to);
+        if !gate.shut.is_empty() {
+            let reasons = gate.shut.into_iter().chain(gate.mismatches);
+            return Err(HandoverError::Shut(reasons.collect()));
+        }
+        let overridden = match (gate.mismatches.is_empty(), reason) {
+            (true, _) => None,
+            (false, None) => return Err(HandoverError::Differs(gate.mismatches)),
+            (false, Some(reason)) => Some(Overridden {
+                reason: reason.to_owned(),
+                release_from: self.config.release.clone(),
+                release_to: gate.release,
+                corridors: gate.corridors.into_iter().collect(),
+            }),
+        };
+        if let Some(Overridden {
+            reason, corridors, ..
+        }) = &overridden
+        {
+            warn!(%to, reason, ?corridors, "the gate is overridden");
         }
         info!(%to, "handing over");
         if let Some(tenure) = &mut self.tenure {
             tenure.handover = Some((to.clone(), now));
         }
-        Ok(())
+        Ok(overridden)
     }
 
     /// Leaves control to somebody who hears what happens (spec 005, A18).
@@ -1127,6 +1226,10 @@ impl<S: LogStore> SiteCore<S> {
     /// Does what is due. Returns the next request for the lease store.
     pub fn on_tick(&mut self, now: Now) -> Option<StoreRequest> {
         let authority = self.commander.authority(now.uptime);
+        if self.replica.status_due(now.uptime) {
+            let standing = self.standing();
+            self.replica.tell_standing(standing);
+        }
         self.replica.on_tick(now.uptime, authority.is_some());
         if self.replica.deaf() {
             self.give_up(now.uptime);

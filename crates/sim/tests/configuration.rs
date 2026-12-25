@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use caudalis_control::RoadModel;
-use caudalis_control::{Incident, IncidentKind, fixture};
-use caudalis_core::{Alarm, ShadowCounts};
+use caudalis_control::{Incident, IncidentKind, SpeedRules, fixture};
+use caudalis_core::{Alarm, HandoverError, ShadowCounts};
 use caudalis_fp_agent::Reading;
 use caudalis_proto::DeviceId;
 use caudalis_proto::field::OutputValue;
@@ -29,6 +29,69 @@ fn world() -> World {
         world.set_traffic(&station, Some(free));
     }
     world
+}
+
+/// Spec 021, AC1 and AC2: a newer road with other rules. The node in control asks the gate, whoever
+/// it is that wants the handover.
+#[test]
+fn inv_30_a_node_refuses_what_the_gate_refuses() {
+    let mut world = World::new(
+        WorldConfig {
+            shadow_steps: 4,
+            ..WorldConfig::corridor(LinkProfile::steady(20))
+        },
+        1,
+    );
+    for station in world.stations() {
+        let slow = Reading {
+            vehicles: 40,
+            speed_kmh: 20,
+            occupancy_permille: 100,
+        };
+        world.set_traffic(&station, Some(slow));
+    }
+    world.run_for(seconds(2));
+    world.hand_over("a").ok();
+    world.run_for(seconds(3));
+    for node in ["b1", "b2"] {
+        world.crash_node(&node.into());
+        let other = SpeedRules {
+            limit_kmh: 70,
+            ..SpeedRules::default()
+        };
+        world.set_speed_rules(&node.into(), other);
+        world.start_node(&node.into());
+    }
+    let mut road = world.first_road().clone();
+    road.version = 9;
+    world.assign_road("b", road);
+    world.run_for(seconds(20));
+    // Not enough steps, whatever the reason.
+    for reason in [None, Some("new rules")] {
+        let refused = world.hand_over_because("b", reason).unwrap_err();
+        assert!(matches!(refused, HandoverError::Shut(_)), "{refused:?}");
+    }
+    world.run_for(seconds(60));
+    let refused = world.hand_over("b").unwrap_err();
+    assert!(matches!(refused, HandoverError::Differs(_)), "{refused:?}");
+    assert!(world.controller().unwrap().as_str().starts_with('a'));
+    let overridden = world.hand_over_because("b", Some("new rules")).unwrap();
+    let overridden = overridden.unwrap();
+    assert_eq!(overridden.reason, "new rules");
+    assert_eq!(overridden.corridors, [fixture::CORRIDOR]);
+    world.run_for(seconds(5));
+    assert!(world.controller().unwrap().as_str().starts_with('b'));
+    // The way back is open, and nothing is overridden by it.
+    assert_eq!(world.hand_over_because("a", Some("back")), Ok(None));
+    world.run_for(seconds(5));
+    assert!(world.controller().unwrap().as_str().starts_with('a'));
+    // That was for one handover.
+    let refused = world.hand_over("b").unwrap_err();
+    assert!(matches!(
+        refused,
+        HandoverError::Shut(_) | HandoverError::Differs(_)
+    ));
+    assert_eq!(check(&world.finish()), []);
 }
 
 fn version(world: &World, node: &str) -> u64 {
@@ -206,6 +269,25 @@ fn sign_that_goes(world: &World) -> (DeviceId, RoadModel) {
     (sign, road)
 }
 
+/// The site in control fails for some seconds. The gate, which is for handovers, would refuse this.
+fn take_over(world: &mut World, to: &str, away: u64) {
+    assert!(matches!(world.hand_over(to), Err(HandoverError::Shut(_))));
+    let failing = if to == "a" {
+        ["b1", "b2"]
+    } else {
+        ["a1", "a2"]
+    };
+    for node in failing {
+        world.crash_node(&node.into());
+    }
+    world.run_for(seconds(away));
+    for node in failing {
+        world.start_node(&node.into());
+    }
+    world.run_for(seconds(10));
+    assert!(world.controller().unwrap().as_str().starts_with(to));
+}
+
 /// AC5: a node that may not take a version yet inherits a sign that its neighbour has set.
 #[test]
 fn a_node_knows_the_signs_of_a_version_that_it_holds_back() {
@@ -223,8 +305,8 @@ fn a_node_knows_the_signs_of_a_version_that_it_holds_back() {
     with_sign.version = 5;
     world.assign_road("a", with_sign);
     world.run_for(seconds(20));
-    world.hand_over("a").unwrap();
-    world.run_for(seconds(5));
+    // Not for long: a node that hears nobody else does not go on.
+    take_over(&mut world, "a", 2);
     world.start_node(&"a1".into());
     world.run_for(seconds(20));
     assert_eq!([version(&world, "a1"), version(&world, "a2")], [2, 5]);
@@ -265,8 +347,7 @@ fn a_lagging_server_takes_no_way_away() {
     }
     world.run_for(seconds(20));
     assert_eq!([version(&world, "a1"), version(&world, "b1")], [2, 1]);
-    world.hand_over("b").unwrap();
-    world.run_for(seconds(5));
+    take_over(&mut world, "b", 10);
     assert!(world.operator_command(&sign, text("FOG").unwrap()));
     world.run_for(seconds(5));
     for node in ["b1", "b2"] {
