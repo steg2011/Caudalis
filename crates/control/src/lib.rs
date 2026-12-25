@@ -6,6 +6,7 @@
 //! What does not: clocks, I/O, threads, randomness and unordered collections. Time arrives
 //! as a field on the input event. `clippy.toml` in this crate enforces the common cases.
 
+mod adjust;
 mod behaviour;
 pub mod fixture;
 mod plan;
@@ -13,6 +14,7 @@ mod road;
 mod speed;
 mod working;
 
+pub use adjust::Changes;
 pub use behaviour::behaviour;
 pub use plan::{
     Conflict, ConflictingSigns, Incident, IncidentKind, PlanEvent, PlanRules, PlanState,
