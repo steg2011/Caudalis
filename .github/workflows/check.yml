@@ -32,6 +32,24 @@ jobs:
       - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: just check
 
+  ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/just
+            ~/.cargo/bin/cargo-nextest
+            ~/.cargo/registry
+            target
+          key: check-2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'scripts/setup.sh', 'Cargo.lock') }}
+          restore-keys: check-2-${{ runner.os }}-
+      - run: scripts/setup.sh
+      - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: just ui
+
   arm:
     runs-on: ubuntu-24.04
     timeout-minutes: 40

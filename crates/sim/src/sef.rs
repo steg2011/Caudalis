@@ -50,7 +50,7 @@ impl WorldConfig {
 
 /// What a station of the corridor counts in one round of a busy hour (spec 030, A13): a tenth of the
 /// published volume of a day, half of it in each direction.
-pub(crate) fn busy_hour(station: &DeviceId) -> Option<Reading> {
+pub fn busy_hour(station: &DeviceId) -> Option<Reading> {
     const SPEED_KMH: u32 = 85;
     const LANES: u32 = 3;
     /// A car, and the length of the detector.

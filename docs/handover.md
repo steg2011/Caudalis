@@ -17,18 +17,10 @@ spec that you work on.
   systemd, or with a real sign.**
 - No person has reviewed any of it yet.
 
-## Where the work stopped on 25 December 2026
+## To see it work
 
-The owner moved the work to another machine. The three branches stand on each other in this order, and each holds
-the one before: `fp-agent/blank-when-unknown` (pull request 33), `fp-agent/timers`, `core/gate-in-the-node`.
-
-1. Merge 33 when its six checks are green. The Handoff of spec 019 says what failed last in CI.
-2. Merge `main` into `fp-agent/timers`, run what the Handoff of spec 020 lists, open its pull request.
-3. The same for `core/gate-in-the-node`, with the Handoff of spec 021.
-4. Go on with step 4 of the table below.
-
-The documents name pull requests 34 and 35 for steps 2 and 3. Correct them if GitHub gives other numbers.
-Pull request 32 is not part of this work.
+`just demo` runs the platform on a simulated South Eastern Freeway and prints a link for a browser. Nothing else has to
+be installed or started: `specs/028-operator-interface.md`.
 
 ## State of each milestone
 
@@ -68,7 +60,7 @@ each with a spec, a branch and a pull request of its own:
 | 7. Plugin signing | 025 | | |
 | 8. Identity: local accounts, sessions, LDAP | 026 | | |
 | 9. Patroni in the lab | 027 | | |
-| 10. Operator UI | 028 | | |
+| 10. Operator UI | 028 | 41 | The map, incidents and plans. What it lacks is in its Handoff |
 
 `docs/review-queue.md` says what each brought, what to confirm, and lists the pull requests that belong to no
 milestone.
@@ -90,7 +82,8 @@ Kept by the session that works on ADR 0017.
 - **The South Eastern Freeway** is in `data/sef/`, made from public data: `specs/030-sef-corridor.md`. The simulator and
   the lab run on it (pull requests 34 to 36). `data/sef/NOTICE.md` has the sources and licences.
 - **The road model** has limits by place, a largest distance for speed signs, ramps and static signs:
-  `specs/031-road-model.md`.
+  `specs/031-road-model.md`. A plan warns where the road has too few signs, and an operator can override that with a
+  reason: `specs/032-warnings-and-lane-distance.md`, pull request 40.
 - On a machine that has never run the lab, `docker pull timescale/timescaledb:2.32.3-pg17` first. The tests of `just
   lab-test` are stopped after 3 minutes, and downloading it took most of that.
 - `fetch.py` downloads the data again. That can change `sources/`, and then `build.py` and the golden files have to be
@@ -126,7 +119,7 @@ messages cut down to an earlier schema, because there is no previous release (00
 - **Detectors cannot be connected.** The contract for drivers (spec 007) has no message for what they measure,
   so the agent uses `NoDetectors`, and the algorithm sees nothing in a real installation.
 - The unit and Quadlet files are checked by `systemd-analyze` and Podman's generator only.
-- No real sign protocol, no operator UI, no signed plugins, no break-glass procedure: out of scope or undecided.
+- No real sign protocol, no signed plugins, no break-glass procedure: out of scope or undecided.
 - A blank sign can stand inside a speed taper (ADR 0013). What that means to a driver has to be confirmed with the
   first road authority.
 - A speed sign that an earlier plan holds and a later plan skipped can be more than one step above the next limit
@@ -167,7 +160,6 @@ is still provisional, and that is not to be decided.
 | Break-glass, to force one site active | Nothing exists | | `docs/architecture.md`, Open questions |
 | Who may sign plugins | Nothing is signed | | spec 007 |
 | Operators and sessions | Name, role, hash of a token | `operators.conf` | 008 A5 |
-| Operator UI | None | | out of scope |
 | Thresholds of the queue protection | Guesses | code only | `PROVISIONAL_SPEED_RULES`, `crates/control` |
 | Priorities, speeds and texts of plans | Placeholders | code only | `PlanRules`, 003 A18 |
 | Steps in shadow before something newer may drive | 360, an hour | `shadow-steps` in `node.conf` | 014 A4, 021 A6 |

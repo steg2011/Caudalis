@@ -488,3 +488,15 @@ value it takes one from the configuration.
   planner takes it that traffic does 90 there and warns, although nobody can reach that in 29 m.
 - **No existing message of `crates/proto` changed.** The override is in the audit log as an alarm.
 - **Read first:** `signs_end` in `crates/control/src/plan.rs`, then `crates/control/tests/zones.rs`.
+
+## The operator interface and a demonstration, spec 028: pull request 41
+
+- **Added:** `ui/`, in TypeScript with React and MapLibre (ADR 0016), and `crates/demo`, which runs the simulator in real time
+  behind the operator API. `just demo` starts both.
+- **Changed:** `ApiConfig::pages` lets a program serve files without a token. `caudalis-node` serves none.
+- **Decide:** how early a lane closes. Trying it shows it well: with the left lane blocked at 69.57 km inbound, the red cross
+  is 52 m before the incident and the arrow 136 m before it, although there are more gantries behind them. The planner
+  takes the last two gantries, however close they stand. A traffic engineer has to say how much is needed.
+- **Decide:** the street map comes from OpenStreetMap over the Internet (028 A5). A control room needs its own.
+- **Confirm:** 028 A8. The switches that make a sign fail take no token, and exist in the demonstration only.
+- **Read first:** `crates/demo/src/site.rs`, then `ui/src/App.tsx`.
