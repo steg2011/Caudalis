@@ -339,6 +339,11 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             // Leave it for the retry. The controller holds its own frame meanwhile.
             Err(rejection) => {
                 warn!(device = %id, %rejection, "saved output refused at start");
+                let refused = matches!(rejection, ControllerRejection::Refused(_));
+                if refused && device.shown.as_ref() == Some(&value) {
+                    // The disk was behind: it shows something else by now, and has to be asked again.
+                    device.shown = None;
+                }
                 device.refused = Some((value.clone(), rejection.to_string()));
             }
         }
