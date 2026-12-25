@@ -126,7 +126,8 @@ impl Commander {
     pub fn on_store_reply(&mut self, now: Uptime, reply: &StoreReply) -> Option<CommandDesk> {
         match self.lease.on_reply(now, reply)? {
             LeaseEvent::Acquired { epoch } => {
-                self.desk.replace(CommandDesk::new(epoch, self.validity))
+                let desk = CommandDesk::new(epoch, self.validity);
+                self.desk.replace(desk.sent_to(self.gateways.len()))
             }
             LeaseEvent::Lost => self.desk.take(),
         }

@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use caudalis_control::RoadModel;
 use caudalis_control::{Incident, IncidentKind, fixture};
-use caudalis_core::ShadowCounts;
+use caudalis_core::{Alarm, ShadowCounts};
 use caudalis_fp_agent::Reading;
 use caudalis_proto::DeviceId;
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
-use caudalis_sim::{LinkProfile, World, WorldConfig, check, road_version};
+use caudalis_sim::{Event, LinkProfile, World, WorldConfig, check, road_version};
 
 fn seconds(s: u64) -> Duration {
     Duration::from_secs(s)
@@ -307,6 +307,62 @@ fn a_sign_off_the_road_can_only_be_released() {
     assert!(!world.operator_command(&sign, text("ICE").unwrap()));
     assert_eq!(world.showing(sign.as_str()), text(""));
     assert_eq!(check(&world.finish()), []);
+}
+
+/// A road where every node has forgotten a sign. Then the sign comes back, but these nodes read a
+/// server of the database that lags behind.
+fn sign_that_comes_back(late: &[&str]) -> (World, DeviceId) {
+    let mut world = world();
+    world.run_for(seconds(2));
+    world.hand_over("a").ok();
+    let (sign, road) = sign_that_goes(&world);
+    world.load_road(road);
+    world.run_for(seconds(30));
+    world.stop_replication();
+    for node in late {
+        assert!(!world.reaches(&(*node).into(), &sign));
+        world.read_replica(&(*node).into(), true);
+    }
+    let mut with_sign = world.first_road().clone();
+    with_sign.version = 5;
+    world.load_road(with_sign);
+    world.run_for(seconds(10));
+    (world, sign)
+}
+
+/// A command goes to the gateways of both sites. One that does not know the way speaks only for
+/// itself.
+#[test]
+fn inv_08_a_gateway_that_does_not_know_a_sign_refuses_nothing() {
+    let (mut world, sign) = sign_that_comes_back(&["b1", "b2"]);
+    assert!(world.operator_command(&sign, text("FOG").unwrap()));
+    world.run_for(seconds(5));
+    assert_eq!(world.showing(sign.as_str()), text("FOG"));
+    let refused = world.history().entries.iter().any(|entry| {
+        matches!(
+            &entry.event,
+            Event::Alarm {
+                alarm: Alarm::OverrideRefused { .. },
+                ..
+            }
+        )
+    });
+    assert!(!refused);
+}
+
+/// The field processor has its session with the node of a site that knows less than the other.
+#[test]
+fn inv_21_a_node_hears_of_signs_that_its_neighbour_does_not_know() {
+    for (late, node) in [("a1", "a2"), ("a2", "a1")] {
+        let (mut world, sign) = sign_that_comes_back(&[late]);
+        assert!(!world.reaches(&late.into(), &sign));
+        // By hand, at the cabinet, since a command has to go through a gateway too.
+        world.set_maintenance(&sign, text("FOG"));
+        world.run_for(seconds(10));
+        let core = world.core(&node.into()).unwrap();
+        let shows = core.live().device(&sign).unwrap().output.clone();
+        assert_eq!(shows, text("FOG"), "{node}");
+    }
 }
 
 /// AC6: the gate opens for a new version, and names what nobody could compare.

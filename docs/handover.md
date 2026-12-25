@@ -9,10 +9,10 @@ spec that you work on.
 
 ## In one minute
 
-- `main` has milestones 0 to 17. GitHub Actions runs again, and is the gate: a pull request is merged when its
+- `main` has milestones 0 to 18. GitHub Actions runs again, and is the gate: a pull request is merged when its
   checks are green.
-- Milestone 18, strengthening, is under way: `specs/018-strengthening.md`. The test of every invariant has been
-  audited: `docs/audit.md` has the results.
+- Milestone 18 was strengthening: `specs/018-strengthening.md`. The test of every invariant has been audited:
+  `docs/audit.md` has the results.
 - Everything has been tried in simulation and in Docker. **Nothing has ever run on real machines, with
   systemd, or with a real sign.**
 - No person has reviewed any of it yet.
@@ -39,7 +39,7 @@ spec that you work on.
 | M15 Field hardening | 015 | 16 | Merged as 28a87f2 |
 | M16 Metrics, logs | 016 | 17 | Merged as 4838ad7 |
 | M17 Runbooks | 017 | 18 | Merged as 1ea15d8 |
-| M18 Strengthening | 018 | 21 to 27 | Steps 1 to 4 of 5 |
+| M18 Strengthening | 018 | 21 to 28 | Merged. 28 was the last |
 
 `docs/review-queue.md` says what each brought, what to confirm, and lists the pull requests that belong to no
 milestone.
@@ -97,7 +97,8 @@ For the owner:
 3. Play the untried runbooks on test machines, and install the units on one.
 4. Give the driver contract a message for measurements. Without it there is no automatic control.
 
-For a session: the Handoff of `specs/018-strengthening.md`.
+For a session: no spec is open. Whatever comes next needs one of the decisions above first, or is a longer run of
+`just sim`.
 
 ## Provisional defaults
 

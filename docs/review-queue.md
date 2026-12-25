@@ -360,7 +360,7 @@ value it takes one from the configuration.
 - **Confirm:** that a metric is enough. It could be an alarm for operators too, but they can do nothing about it.
 - **Read first:** `crates/node/src/members.rs`.
 
-## The audit, and M18 step 2, the matrix: pull request 27
+## The audit, and M18 step 2, the matrix: pull request 27, merged 2026-12-25 as 7ae2785
 
 - **Added:** `docs/audit.md`, with a verdict on the test of every invariant, and `docs/coverage.md`, the list of all
   tests for each, which a test keeps up to date. 119 lines were broken on purpose. 11 breaks went unnoticed or hung a
@@ -368,3 +368,14 @@ value it takes one from the configuration.
 - **Confirm:** INV-13 and INV-29 do not say what the code can do (findings 5 and 6). Either the rule or the code has to
   change, and that is for you.
 - **Read first:** the table and the findings in `docs/audit.md`.
+
+## M18 step 5, many seeds: pull request 28
+
+- **Fixed:** for the moment in which nodes know different versions of the road, one gateway could refuse a command that
+  another had passed on, and a node could keep a sign for ever that its neighbour had forgotten. "The seeds" in
+  spec 018 has both.
+- **Confirm:** a node now passes on to the other node of its site what a cabinet says of a sign that it does not know
+  itself. The other one checks it. One of the previous release does not, so while a site is being upgraded, a cabinet
+  that somebody has broken into could speak for a sign that only the older node knows.
+- **Read first:** `relay_report` and `filter_report` in `crates/gateway/src/lib.rs`, and `on_ack` in
+  `crates/core/src/commands.rs`.

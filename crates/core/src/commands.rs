@@ -128,6 +128,10 @@ pub struct CommandDesk {
     sent: BTreeMap<CommandId, CommandStatus>,
     /// Those that wait for an answer, by when they expire.
     pending: BTreeSet<(Timestamp, CommandId)>,
+    /// How many gateways get each command.
+    gateways: usize,
+    /// How many of them said that they do not know the way, for those in `pending`.
+    no_way: BTreeMap<CommandId, usize>,
     /// The commands of the algorithm in `sent`, oldest first.
     of_algorithm: VecDeque<CommandId>,
     /// The latest probes, oldest first.
@@ -162,10 +166,18 @@ impl CommandDesk {
             last_sequence: BTreeMap::new(),
             sent: BTreeMap::new(),
             pending: BTreeSet::new(),
+            gateways: 1,
+            no_way: BTreeMap::new(),
             of_algorithm: VecDeque::new(),
             probes: VecDeque::new(),
             tally: Tally::default(),
         }
+    }
+
+    /// Says how many gateways get each command. One, if nobody says so.
+    pub fn sent_to(mut self, gateways: usize) -> Self {
+        self.gateways = gateways;
+        self
     }
 
     /// Stamps a command for one device and records it as pending.
@@ -287,6 +299,19 @@ impl CommandDesk {
                 warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, reason = ?ack.result(), "copy not applied");
                 return None;
             }
+            // A gateway says this, and not a field processor. Nodes take another version of the
+            // road at different moments, so another gateway may know the way.
+            AckResult::UnknownDevice if ack.via_site.is_empty() => {
+                if !matches!(status, CommandStatus::Pending { .. }) {
+                    return None;
+                }
+                let said = self.no_way.entry(id.clone()).or_default();
+                *said += 1;
+                if *said < self.gateways {
+                    return None;
+                }
+                CommandStatus::Refused(AckResult::UnknownDevice)
+            }
             // A duplicate proves that an earlier copy was applied, even if its own reply
             // was lost.
             AckResult::Applied | AckResult::AlreadyApplied => CommandStatus::Applied,
@@ -297,6 +322,7 @@ impl CommandDesk {
         }
         if let CommandStatus::Pending { expires_at } = *status {
             self.pending.remove(&(expires_at, id.clone()));
+            self.no_way.remove(&id);
             match settled {
                 CommandStatus::Applied => self.tally.applied += 1,
                 _ => self.tally.refused += 1,
@@ -320,7 +346,8 @@ impl CommandDesk {
             && by.is_none_or(|by| by >= *expires_at)
             && let Some((_, id)) = self.pending.pop_first()
         {
-            warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, "command unconfirmed");
+            let no_way = self.no_way.remove(&id).unwrap_or_default();
+            warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, no_way, "command unconfirmed");
             self.sent.insert(id, CommandStatus::Unconfirmed);
             self.tally.unconfirmed += 1;
         }
@@ -424,6 +451,31 @@ mod tests {
         desk.on_ack(&command.ack(AckResult::StaleEpoch, ""));
         let refused = CommandStatus::Refused(AckResult::ControllerRejected);
         assert_eq!(status(&desk), &refused);
+    }
+
+    #[test]
+    fn a_gateway_that_does_not_know_the_way_speaks_only_for_itself() {
+        let mut desk = CommandDesk::new(1, DEFAULT_VALIDITY).sent_to(2);
+        let command = issue(&mut desk, "s1");
+        let no_way = command.ack(AckResult::UnknownDevice, "no route");
+        assert_eq!(desk.on_ack(&no_way), None);
+        assert!(matches!(status(&desk), CommandStatus::Pending { .. }));
+        // The other one has passed it on, but the answer is lost.
+        desk.on_tick(NOW + DEFAULT_VALIDITY);
+        assert_eq!(status(&desk), &CommandStatus::Unconfirmed);
+        // Nobody knows the way.
+        let command = issue(&mut desk, "s2");
+        let no_way = command.ack(AckResult::UnknownDevice, "no route");
+        assert_eq!(desk.on_ack(&no_way), None);
+        let refused = CommandStatus::Refused(AckResult::UnknownDevice);
+        assert_eq!(desk.on_ack(&no_way), Some(&refused));
+        // The field processor itself does not have it.
+        let command = issue(&mut desk, "s3");
+        let unknown = CommandAck {
+            via_site: "a".into(),
+            ..command.ack(AckResult::UnknownDevice, "")
+        };
+        assert_eq!(desk.on_ack(&unknown), Some(&refused));
     }
 
     #[test]

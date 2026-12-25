@@ -55,7 +55,7 @@ put right.
 - [x] AC3 (INV-04): The model of the store and etcd give the same answers to requests that name an epoch.
 - [x] AC4 (INV-05, INV-19): A node in control whose commands are refused because of their epoch raises an
   alarm, once in a tenure, and keeps control.
-- [ ] AC5: 20,000 random runs keep every invariant. What they find is fixed and has its seed in a test.
+- [x] AC5: 20,000 random runs keep every invariant. What they find is fixed and has its seed in a test.
 - [x] AC6 (INV-26): 5,000 field processors lose both sites at once and come back. The time until all are
   connected is measured, no node loses control or stops being ready because of it, and the canary
   is not interrupted for longer than 5 seconds after its own connection is back.
@@ -115,12 +115,28 @@ What still grows, and may:
 - Commands of operators and of plans are kept for the whole tenure. People send too few to matter.
 - An agent saves twice for each command: before it acts and after. INV-15 and INV-05 need both.
 
+## The seeds
+
+2026-12-25. The first 20,000 random runs, with the 32,800 of the scenarios and of mixed releases beside them,
+broke a rule in 17 seeds. All had the same cause: nodes take another version of the road at different moments, or
+forget a sign that left the road at different moments. For that long, their gateways know different signs.
+
+- Every command goes to the gateways of both sites. One that did not know the sign refused it, and the core took that
+  for the answer, although another gateway had passed the command on. An operator was told that the sign had refused
+  an override, or its part of a plan, while it showed it. **Fixed:** such a gateway speaks only for itself. A
+  command is refused for this if every gateway says so.
+- A gateway drops what a field processor says of signs that are not its own. It did so for the other node of its site as
+  well, by what it knew itself. If it had forgotten a sign first, the other node never heard that nobody holds the sign.
+  It kept it for ever, with what it last showed, and with plans that were over. **Fixed:** a gateway drops only what
+  it knows to be another's, and each node looks at the rest by what it knows itself (INV-05, INV-21).
+
+The seeds are in `seeds_that_found_something_stay_clean`. After that all 52,800 runs were clean.
+
 ## Handoff
 
 - **Done:** step 1, the epoch after a loss, as pull requests 21 and 22; step 2, the matrix, together with the
   audit in `docs/audit.md`, as pull request 27; step 3, the storm, as pull request 23; step 4, the profile, as pull
-  request 24. What the audit found on the way is in pull requests 25 and 26.
-- **Next:** step 5, many seeds (AC5).
+  request 24; step 5, many seeds, as pull request 28. What the audit found on the way is in pull requests 25 and 26.
+- **Next:** nothing. The milestone is complete.
 - **Failing:** nothing.
 - **Blocked:** nothing.
-- For step 5: 1,500 seeds (3,960 runs) were clean on `m15/field-hardening`. No long run was made after that.

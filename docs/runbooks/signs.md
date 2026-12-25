@@ -29,6 +29,8 @@ means that nobody knows. The sign shows the truth, and the next report tells it,
 2. All of them? Then it is the node in control. If `caudalis_loop_gap_seconds` counts rounds longer
    than 0.5 s, the machine is too slow, and `caudalis_bus_connected` tells whether it reaches the other servers.
    `caudalis handover` to the other site if that one is well.
+3. Only a sign that is new on the road? A node that has not taken the version yet does not know the way to it.
+   `caudalis status` tells which version each node runs. See [The road](road.md#a-version-is-refused).
 
 Tried by: `inv_19_the_metrics_tell_what_happens`
 
