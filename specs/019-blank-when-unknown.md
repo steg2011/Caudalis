@@ -94,9 +94,11 @@ runs out with both sites out of reach; a field processor starts with nothing sav
 
 ## Handoff
 
-- **Done:** all plan steps. `just check`, `just sim`, `just integration` and `just lab-test` pass.
-- **Next:** nothing in this spec.
-- **Failing:** nothing.
+- **Done:** all plan steps. `just check`, 5,000 seeds and `just integration` pass.
+- **Next:** pull request 33 has to be green, and is then merged.
+- **Failing:** at 20c2211 `inv_15_26_the_lab_plays_outages` failed twice in CI at "the cabinet has heard it". The test
+  wanted a line of `cabinet signs` to end after the override, but a sign whose mark is not taken away yet has
+  more to say there. The test has been changed, and only CI can tell whether that was all.
 - **Blocked:** nothing.
 - **For people to decide:** what a blank speed sign means to a driver (ADR 0013 asks for the first
   customer to confirm it), and whether a speed sign should go blank if the latest plan skipped it
