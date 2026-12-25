@@ -80,7 +80,7 @@ An outage of 5 s. "Before" is with the sessions, links and TLS settings from bef
 | 5,000 | 1 | 4.0 s | 6.2 s | 0.13 s |
 | 2,500 | 2 | 5.1 s | 8.3 s | 0.15 s |
 | 5,000, before | 1 | 23.1 s | not measured | not measured |
-| 5,000, before | 2 | never: 49,000 connections given up at each server in 60 s | | |
+| 5,000, before | 2 | not within two minutes, and nearly every connection was given up | | |
 | 5,000 | 2 | never: holding 10,000 sessions takes more than this machine has | | |
 
 No node lost control or stopped being ready, and none took longer than 20 ms to answer.
