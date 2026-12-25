@@ -104,7 +104,7 @@ General:
   Test: `fp-agent a_driver_that_hangs_costs_one_wait`.
 - [x] AC3 (INV-14): a value that the sample driver refuses is acknowledged as refused by the
   controller, with the reason, over a real bus and a real process.
-  Test: `sample-sign inv_14_15_a_driver_in_a_process_of_its_own`.
+  Test: `sample-sign inv_14_15_33_a_driver_in_a_process_of_its_own`.
 - [x] AC4 (INV-15): killing and restarting the driver process, or the agent, changes no sign. A
   sign whose display was lost is corrected when the driver is back.
   Test: the same, `fp-agent inv_15_a_restarted_driver_is_told_only_what_is_not_so`.
