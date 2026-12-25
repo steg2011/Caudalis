@@ -31,7 +31,10 @@ impl Entity {
 /// It is the same whatever order the events came in and however often each came (INV-23).
 #[derive(Clone, Debug, Default)]
 pub struct Projection {
+    /// Those that were deleted as well: what is known of them beats what may still come.
     entities: BTreeMap<String, Entity>,
+    /// Those that were not. The others only ever become more.
+    existing: BTreeSet<String>,
 }
 
 /// The entity ID of an incident.
@@ -61,6 +64,11 @@ impl Projection {
         let old = self.entities.get(&entity.event.entity_id);
         if old.is_none_or(|old| old.rank() < entity.rank()) {
             let id = entity.event.entity_id.clone();
+            if entity.deleted() {
+                self.existing.remove(&id);
+            } else {
+                self.existing.insert(id.clone());
+            }
             self.entities.insert(id, entity);
         }
         Ok(())
@@ -78,9 +86,15 @@ impl Projection {
         (names(false), names(true))
     }
 
+    /// The entities that exist, in the order of their IDs.
+    fn existing(&self) -> impl Iterator<Item = (&str, &Entity)> {
+        let ids = self.existing.iter();
+        ids.filter_map(|id| Some((id.as_str(), self.entities.get(id)?)))
+    }
+
     fn changes(&self) -> impl Iterator<Item = (&str, &Change)> {
-        let entities = self.entities.iter();
-        entities.filter_map(|(id, e)| Some((id.as_str(), e.event.change.as_ref()?)))
+        self.existing()
+            .filter_map(|(id, e)| Some((id, e.event.change.as_ref()?)))
     }
 
     /// The plans that were confirmed and not cleared.
@@ -95,7 +109,7 @@ impl Projection {
     /// The overrides that exist, by device, newest first.
     pub fn overrides(&self) -> BTreeMap<DeviceId, Vec<(&str, &Override)>> {
         let mut found: BTreeMap<DeviceId, Vec<(EventId, &str, &Override)>> = BTreeMap::new();
-        for (id, entity) in &self.entities {
+        for (id, entity) in self.existing() {
             if let Some(Change::Override(set)) = &entity.event.change {
                 let device = found.entry(DeviceId::new(&set.device_id)).or_default();
                 device.push((entity.record.event_id(), id, set));
@@ -111,9 +125,8 @@ impl Projection {
 
     /// The incidents that are open, each with its corridor.
     pub fn incidents(&self) -> impl Iterator<Item = (&str, &Incident)> {
-        self.entities
-            .values()
-            .filter_map(|entity| match &entity.event.change {
+        self.existing()
+            .filter_map(|(_, entity)| match &entity.event.change {
                 Some(Change::Incident(incident)) => {
                     Some((entity.event.corridor.as_str(), incident))
                 }
@@ -134,7 +147,8 @@ impl Projection {
         Some(&entity.event.corridor)
     }
 
-    pub(crate) fn is_deleted(&self, entity: &str) -> bool {
+    /// Whether it existed once.
+    pub fn is_deleted(&self, entity: &str) -> bool {
         self.entities.get(entity).is_some_and(Entity::deleted)
     }
 
@@ -173,6 +187,8 @@ impl Projection {
     pub(crate) fn replace_corridor(&mut self, corridor: &str, records: &[LogRecord]) -> bool {
         let before = self.hashes();
         self.entities.retain(|_, e| e.event.corridor != corridor);
+        let entities = &self.entities;
+        self.existing.retain(|id| entities.contains_key(id));
         for record in records {
             // The sender could read it. If this release cannot, the hashes stay different
             // and the alarm comes back.
@@ -183,6 +199,7 @@ impl Projection {
 
     /// Loses an entity, as a damaged database might. For tests of the repair.
     pub fn damage(&mut self, entity: &str) -> bool {
+        self.existing.remove(entity);
         self.entities.remove(entity).is_some()
     }
 }
