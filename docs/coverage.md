@@ -224,6 +224,7 @@ In one crate:
 - `control` inv_13_no_drop_beyond_the_maximum_step
 - `core` inv_13_14_an_alarm_when_a_sign_stops_following_its_plan
 - `core` inv_13_a_proposal_goes_out_of_date_when_a_skipped_sign_returns
+- `noded` inv_13_no_plan_shows_more_than_the_published_limit
 
 In simulation:
 
@@ -321,6 +322,11 @@ In one crate:
 - `control` inv_17_golden_dark_signs
 - `control` inv_17_golden_middle_lane_blocked
 - `control` inv_17_golden_right_lane_blocked
+- `noded` inv_17_golden_sef_accident_on_the_descent
+- `noded` inv_17_golden_sef_all_lanes_blocked_before_the_toll_gate
+- `noded` inv_17_golden_sef_breakdown_in_the_heysen_tunnel
+- `noded` inv_17_golden_sef_queue_after_the_mount_osmond_interchange
+- `noded` inv_17_golden_sef_roadworks_between_stirling_and_crafers
 
 ## INV-18
 

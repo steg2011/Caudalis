@@ -25,13 +25,15 @@ as_root() {
 }
 
 # System packages. `cc` links Rust binaries; `clang` and
-# `llvm-ar` build the C parts of dependencies for the field processor target; `jq` is used by the scripts in .claude.
+# `llvm-ar` build the C parts of dependencies for the field processor target; `jq` is used by the scripts in .claude and
+# `python3` by data/sef.
 packages=()
 have curl || packages+=(curl ca-certificates)
 have cc || packages+=(build-essential)
 have clang || packages+=(clang)
 have llvm-ar || packages+=(llvm)
 have jq || packages+=(jq)
+have python3 || packages+=(python3)
 # libprotobuf-dev holds the well-known types, which protobuf-compiler only recommends.
 have protoc || packages+=(protobuf-compiler)
 [ -e /usr/include/google/protobuf/timestamp.proto ] || packages+=(libprotobuf-dev)

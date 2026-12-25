@@ -387,3 +387,14 @@ value it takes one from the configuration.
 - **Decide:** whether nodes should tell each other which versions of the road they have heard of. That closes the gap in
   011 A8, and needs a new optional field in a message between nodes, for which CLAUDE.md asks for your sign-off.
 - **Read first:** `look_for_lost_signs` in `crates/sim/src/world.rs`, which does not report that gap any more.
+
+## The South Eastern Freeway, step 1 of spec 030: the data and the road
+
+- **Added:** `data/sef/`: cuts of six public datasets with their licences, the scripts that fetch them and make a road
+  version from them, and golden plans for five incidents. No program changed.
+- **Confirm:** the download of dataset 2594. No page links to it: `data/sef/NOTICE.md`, "How dataset 2594 was found".
+- **Confirm:** 030 A4 (a left sign and a median sign are one device), A5 (3 lanes where the dataset does not say, and which
+  two where it says 2), A6 (normal limits of 100 and 90), A8 (where the made-up message signs are).
+- **Decide:** "What the road model cannot say" in spec 030. A real road has several normal limits, and the planner has
+  no largest or smallest distance: in the Heysen Tunnels a merge arrow stands 60 m before the closed lane.
+- **Read first:** `data/sef/NOTICE.md`, then `data/sef/golden/`.
