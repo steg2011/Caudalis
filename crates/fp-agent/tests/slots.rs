@@ -381,6 +381,32 @@ fn a_release_that_was_refused_survives_a_restart() {
     assert_eq!(bench.showing("s1"), kmh(100));
 }
 
+/// INV-15: the disk was behind, so it names a value that the sign has given up since. The sign refuses
+/// that value at the restart, and has to be asked for it again.
+#[test]
+fn inv_15_a_saved_value_refused_at_the_restart_is_asked_for_again() {
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
+    let mut agent = bench.start(0);
+    apply(&mut agent, &centre.plan("s1", "p", Some(kmh(60))));
+    // This also saves what the other sign shows by now.
+    let closed = lane(LaneState::Closed);
+    apply(&mut agent, &centre.plan("l1", "p", Some(closed)));
+    bench.0.borrow_mut().disk_full = true;
+    for second in 0..=HOLD / 1_000 {
+        agent.on_tick(at(second * 1_000));
+    }
+    assert_eq!(bench.showing("s1"), blank());
+    drop(agent);
+    bench.refuse(&kmh(60));
+    let mut agent = bench.start(0);
+    // It does not claim what it cannot know.
+    assert_eq!(agent.output("s1"), None);
+    bench.accept_everything();
+    agent.on_tick(at(1_000));
+    assert_eq!(bench.showing("s1"), kmh(60));
+    assert_eq!(agent.output("s1"), Some(&kmh(60)));
+}
+
 #[test]
 fn maintenance_is_kept_over_a_restart_and_not_taken_if_it_cannot_be_saved() {
     let bench = Bench::settled();
