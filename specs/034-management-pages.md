@@ -66,21 +66,21 @@ The owner asked for this on 26 December 2026.
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-13, INV-17, INV-30): A limit of 60 at the incident gives 60, 80, 100, and one that begins further back moves the
+- [x] AC1 (INV-13, INV-17, INV-30): A limit of 60 at the incident gives 60, 80, 100, and one that begins further back moves the
   whole slow-down back. Two runs give identical bytes. Test: `crates/control/tests/adjusted.rs`.
-- [ ] AC2 (INV-13): A sign set by hand shows that value. A proposal warns of every drop that breaks the largest step, and of a
+- [x] AC2 (INV-13): A sign set by hand shows that value. A proposal warns of every drop that breaks the largest step, and of a
   lane that nothing closes any more. Same test.
-- [ ] AC3 (INV-20): Arrows against those of the plan that is to go are a conflict. Same test.
-- [ ] AC4 (INV-18, INV-19): A changed plan is sent whole, and the plan before is cleared only after every sign has confirmed.
+- [x] AC3 (INV-20): Arrows against those of the plan that is to go are a conflict. Same test.
+- [x] AC4 (INV-18, INV-19): A changed plan is sent whole, and the plan before is cleared only after every sign has confirmed.
   If one does not, it stays, with an alarm. Tests: `crates/core/tests/changes.rs`.
-- [ ] AC5 (INV-11, INV-12, INV-13): In the simulator no sign shows its usual value while a plan is changed, also when a cabinet is
+- [x] AC5 (INV-11, INV-12, INV-13): In the simulator no sign shows its usual value while a plan is changed, also when a cabinet is
   lost in the middle or control passes to another node. Tests: `crates/sim/tests/changes.rs`, and the random runs.
-- [ ] AC6: The API takes changes only from operators, refuses what a sign cannot show, and shows field processors and nodes.
+- [x] AC6: The API takes changes only from operators, refuses what a sign cannot show, and shows field processors and nodes.
   Test: `crates/api/tests/api.rs`.
-- [ ] AC7: In the demonstration an operator goes on working when the node in control is switched off, and every fault can be
+- [x] AC7: In the demonstration an operator goes on working when the node in control is switched off, and every fault can be
   repaired. Test: `crates/demo/tests/demo.rs`.
-- [ ] AC8: A click on a lane gives that lane and the place. Test: `ui/src/geometry.test.ts`.
-- [ ] AC9: Somebody has done all of it in a browser.
+- [x] AC8: A click on a lane gives that lane and the place. Test: `ui/src/geometry.test.ts`.
+- [x] AC9: Somebody has done all of it in a browser.
 
 ## Plan
 
@@ -91,7 +91,14 @@ The owner asked for this on 26 December 2026.
 
 ## Handoff
 
-- **Done:** the spec.
-- **Next:** step 1.
+- **Done:** all four steps. AC9 on 2026-12-26 in Chrome, 1500 pixels wide: a lane picked on the map and a second one added, 40
+  changed to 60, the limit moved back by a place with signs, a sign left out, the plan changed while in force, a sign set by
+  hand and released, the server in control switched off, the plan changed at the next one, everything repaired.
+- **Found on the way:** an agent took a value that a sign had refused at a restart as shown. Mended apart, in pull request 43.
+- **Not tried:** a telephone, a screen reader, several operators at once, and the handover button with a site that
+  calculates something else.
+- **Not there:** restarting a field processor from the interface. There is no message for that in the field protocol. The page
+  shows it and releases its overrides.
 - **Failing:** nothing.
-- **Blocked:** nothing.
+- **For people to decide:** how many lanes the road has at each place. No published dataset says so, so it is one number for
+  each carriageway (030 A7), and the map draws that many everywhere.

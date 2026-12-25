@@ -67,8 +67,9 @@ The owner asked for this on 25 December 2026.
 
 - **Done:** all three steps. AC6 on 2026-12-25 in Chrome 1500 pixels wide: a place picked on the map, left lane blocked,
   direction changed, signs set, cleared, a sign failed and repaired, warnings overridden with a reason.
-- **Next, none of it begun:** signs set one by one, handover, history, the other site when this one is not in control,
-  and serving the interface from `caudalis-node`.
+- **Since then:** signs set one by one, handover, plans changed in force, pages for signs, field processors and servers, and a page to
+  break the simulation in place of the switch at each sign: `specs/034-management-pages.md`.
+- **Next, none of it begun:** history, and serving the interface from `caudalis-node`.
 - **Not tried:** a telephone, a screen reader, and more than one operator at once.
 - **Failing:** nothing.
 - **For people to decide:** how early a lane closes, and the source of the street map (`docs/review-queue.md`).
