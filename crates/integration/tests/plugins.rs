@@ -104,6 +104,8 @@ fn inv_01_04_one_integration_is_active() {
     let [(third, last)] = open(&active)[..] else {
         panic!("not one");
     };
+    // The others read the store every 150 ms. What none of them has read yet, only the holder knows.
+    std::thread::sleep(Duration::from_secs(1));
     lab.runtime.block_on(async {
         let mut etcd = lab.etcd_client(WITNESS).await;
         let epoch = format!("caudalis/lease/plugin-{PLUGIN}/last");
