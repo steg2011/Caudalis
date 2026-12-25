@@ -314,7 +314,7 @@ value it takes one from the configuration.
   the others read the store that often.
 - **Read first:** `StoreOutcome::Held` in `crates/lease/src/store.rs`, then `crates/node/src/plugin_lease.rs`.
 
-## M18 Strengthening, step 3, the storm: pull request 23
+## M18 Strengthening, step 3, the storm: pull request 23, merged 2026-12-25 as 2f32adc
 
 - **Fixed:** 5,000 field processors that came back at once kept a bus server busy with connections that they
   had given up already. Before, the last was connected after 23 s, or never if the server had less to spare.
@@ -328,3 +328,13 @@ value it takes one from the configuration.
 - **Read first:** `patience` in `crates/fp-agent/src/session.rs`, and "The storm, measured" in spec 018.
 - **Left:** the NATS client reads all that the system trusts for every connection, though it is not used. That is a few
   milliseconds of a cabinet's time, and a system whose list cannot be read could not connect at all.
+
+## M18 Strengthening, step 4, the profile: pull request 24
+
+- **Fixed:** each tick of the node in control looked at every command of its tenure and at every plan and
+  override that was ever deleted. After some 4 million commands of the algorithm a tick would have
+  taken longer than the time between two. It could not have shown before the algorithm sets limits
+  by itself.
+- **Confirm:** a node forgets commands of the algorithm that are settled, but for the last 1,000. The API then
+  answers "not sent" for them. Those of operators and plans are kept until the tenure ends.
+- **Read first:** `forget` and `expire` in `crates/core/src/commands.rs`, then "The profile" in spec 018.
