@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use caudalis_control::Corridor;
+use caudalis_control::{Corridor, Gantry};
 use caudalis_core::Alarm;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{Command, CommandAction, OutputValue};
@@ -153,75 +153,111 @@ pub fn outcome(
     let Some(road) = road.filter(|_| signs.values().all(own)) else {
         return;
     };
-    // The speed signs that show a limit, in the direction of travel.
-    let limits_on = |corridor: &Corridor| {
-        let limits = corridor.gantries.iter().filter_map(|gantry| {
-            let device = gantry.speed.as_ref()?;
-            let sign = signs.get(device).filter(|sign| !sign.dark)?;
-            match sign.shown?.value {
-                Some(Value::SpeedKmh(kmh)) => Some(Limit {
-                    position_m: gantry.position_m,
-                    normal: corridor.normal_at(gantry.position_m),
-                    device: device.clone(),
-                    // An operator or somebody at the cabinet may want a step that no plan would
-                    // make.
-                    planned: sign.by_plan_or_default && !told_of.contains(device),
-                    skipped_later: ever_told.iter().any(|(_, told)| *told == device)
-                        && skipped_later(sign),
-                    kmh,
-                }),
-                _ => None,
+    // What the traffic in a lane reads, in the direction of travel. `None` is an arrow or a cross: the
+    // lane is to be empty behind it, so the limits begin anew (spec 033, A6).
+    let limits_on = |corridor: &Corridor, lane: u8| {
+        let mut gantries: Vec<_> = corridor.gantries.iter().collect();
+        gantries.sort_by_key(|gantry| gantry.position_m);
+        let mut limits: Vec<(u32, Option<Limit>)> = Vec::new();
+        for gantry in gantries {
+            let at = gantry.position_m;
+            for device in signs_for(gantry, lane) {
+                let Some(sign) = signs.get(device).filter(|sign| !sign.dark) else {
+                    continue;
+                };
+                match sign.shown.and_then(|shown| shown.value.as_ref()) {
+                    Some(Value::SpeedKmh(kmh)) => {
+                        let limit = Limit {
+                            normal: corridor.normal_at(at),
+                            device: device.clone(),
+                            // An operator or somebody at the cabinet may want a step that no plan
+                            // would make.
+                            planned: sign.by_plan_or_default && !told_of.contains(device),
+                            skipped_later: ever_told.iter().any(|(_, told)| *told == device)
+                                && skipped_later(sign),
+                            kmh: *kmh,
+                        };
+                        limits.push((at, Some(limit)));
+                    }
+                    Some(Value::Lane(_)) if gantry.lanes.get(&lane) == Some(device) => {
+                        limits.push((at, None));
+                    }
+                    _ => {}
+                }
             }
-        });
-        let mut limits: Vec<_> = limits.collect();
-        limits.sort_by_key(|limit| limit.position_m);
+        }
         limits
     };
-    for corridor in road.corridors.values() {
-        let mut limits = limits_on(corridor);
-        // Traffic on a ramp comes to the first sign after its end (spec 031, A8).
-        if let Some(join) = &corridor.joins
-            && let Some(onto) = road.corridors.get(&join.corridor)
-        {
-            let mut after = limits_on(onto).into_iter();
-            limits.extend(after.find(|limit| limit.position_m >= join.position_m));
-        }
-        if !limits.iter().all(|limit| limit.planned) {
-            continue;
-        }
-        // A sign that lost its part of a plan is blank, and the operator was told that the plan is
-        // not in force as confirmed. The hole that it leaves is no fault of the plan.
-        let lost = |device: &DeviceId| {
-            let shown = signs.get(device).and_then(|sign| sign.shown);
-            told_of.contains(device) && shown.is_some_and(OutputValue::is_blank)
+    // A sign that lost its part of a plan is blank, and the operator was told that the plan is not in
+    // force as confirmed. The hole that it leaves is no fault of the plan.
+    let lost = |device: &DeviceId| {
+        let shown = signs.get(device).and_then(|sign| sign.shown);
+        told_of.contains(device) && shown.is_some_and(OutputValue::is_blank)
+    };
+    // Where a lane has no sign, an operator may have hidden the limit on those beside it.
+    let hidden = |gantry: &Gantry, lane: u8| {
+        let hides = |sign: &Sign| {
+            let shown = sign.shown.and_then(|shown| shown.value.as_ref());
+            !sign.by_plan_or_default && matches!(shown, Some(Value::Lane(_)))
         };
+        let mut beside = gantry.lanes.values().filter_map(|sign| signs.get(sign));
+        !gantry.lanes.contains_key(&lane) && beside.any(hides)
+    };
+    let mut steep = BTreeSet::new();
+    for corridor in road.corridors.values() {
         let onto = corridor.joins.as_ref();
-        let onto = onto.and_then(|join| road.corridors.get(&join.corridor));
-        let gantries = corridor
-            .gantries
-            .iter()
-            .chain(onto.iter().flat_map(|c| &c.gantries));
-        let mut speeds = gantries.filter_map(|g| g.speed.as_ref());
-        if speeds.any(lost) {
-            continue;
-        }
-        for pair in limits.windows(2) {
-            let [first, second] = pair else { continue };
-            // Over a dark sign, the normal limits may differ by more. No plan did that.
-            let most = second.kmh + corridor.max_step_kmh;
-            let idle = second.kmh == second.normal && first.normal > most;
-            if first.kmh > most && !idle && !first.skipped_later {
-                found.push(Violation {
-                    rule: "INV-13",
-                    at: end,
-                    detail: format!(
+        let onto = onto.and_then(|join| Some((road.corridors.get(&join.corridor)?, join)));
+        // Traffic on a ramp comes to the first sign after its end (spec 031, A8), in any lane.
+        let ways = (1..=corridor.lanes).flat_map(|lane| {
+            let after = 1..=onto.map_or(1, |(onto, _)| onto.lanes);
+            after.map(move |other| (lane, other))
+        });
+        for (lane, other) in ways {
+            let mut limits = limits_on(corridor, lane);
+            let mut passed: Vec<_> = corridor.gantries.iter().map(|g| (g, lane)).collect();
+            if let Some((onto, join)) = onto {
+                let mut after = limits_on(onto, other).into_iter();
+                limits.extend(after.find(|(at, _)| *at >= join.position_m));
+                passed.extend(onto.gantries.iter().map(|g| (g, other)));
+            }
+            let planned = |(_, limit): &(u32, Option<Limit>)| {
+                limit.as_ref().is_none_or(|limit| limit.planned)
+            };
+            let unknown = |(gantry, lane): (&Gantry, u8)| {
+                hidden(gantry, lane) || signs_for(gantry, lane).any(lost)
+            };
+            if !limits.iter().all(planned) || passed.into_iter().any(unknown) {
+                continue;
+            }
+            for pair in limits.windows(2) {
+                let [(_, Some(first)), (_, Some(second))] = pair else {
+                    continue;
+                };
+                // Over a dark sign, the normal limits may differ by more. No plan did that.
+                let most = second.kmh + corridor.max_step_kmh;
+                let idle = second.kmh == second.normal && first.normal > most;
+                if first.kmh > most && !idle && !first.skipped_later {
+                    steep.insert(format!(
                         "{} km/h at {}, then {} at {}, and no alarm",
                         first.kmh, first.device, second.kmh, second.device
-                    ),
-                });
+                    ));
+                }
             }
         }
     }
+    found.extend(steep.into_iter().map(|detail| Violation {
+        rule: "INV-13",
+        at: end,
+        detail,
+    }));
+}
+
+/// The signs at a gantry that traffic in a lane reads: the speed sign and the one over the lane, or
+/// those beside it if there is none.
+fn signs_for(gantry: &Gantry, lane: u8) -> impl Iterator<Item = &DeviceId> {
+    let own = gantry.lanes.get(&lane);
+    let beside = gantry.lanes.values().filter(move |_| own.is_none());
+    gantry.speed.iter().chain(own).chain(beside)
 }
 
 /// Whether the latest plan with a say on a sign is one that skipped it, so that it shows what an
@@ -284,9 +320,8 @@ fn blanks(
     }
 }
 
-/// What a speed sign shows, and where it stands.
+/// The limit that a sign shows.
 struct Limit {
-    position_m: u32,
     normal: u32,
     device: DeviceId,
     planned: bool,

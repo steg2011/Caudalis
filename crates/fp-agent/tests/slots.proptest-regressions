@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 72cd6cb85b78849cdc810275ea63f3bed0391913c11415fb4a1bb8e34d25c257 # shrinks to steps = [Write { device: 0, writer: Maintenance, value: None }]
+cc 0137ac1ab6faff85a5066f579b74cb19d86a3914ada8f79402e4d8e9826f255c # shrinks to (claims, shuffled) = ([((1, Maintenance), 4)], [((1, Maintenance), 4)])
+cc 6650ff1a64b4e57e7aefde71ecb90ce0d18dac166c7c1e3db1de5c068ead8b7b # shrinks to steps = [Write { device: 1, writer: Plan(0), value: Some(1) }, Write { device: 1, writer: Plan(1), value: Some(4) }]

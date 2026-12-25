@@ -448,6 +448,7 @@ pub(crate) fn random_value(rng: &mut Rng, kind: DeviceKind) -> OutputValue {
     let value = match kind {
         DeviceKind::Speed if rng.chance(50) => Value::SpeedKmh(55),
         DeviceKind::Speed => Value::SpeedKmh(rng.between(3, 13) as u32 * 10),
+        DeviceKind::Lane if rng.chance(400) => Value::SpeedKmh(rng.between(3, 13) as u32 * 10),
         DeviceKind::Lane => {
             use LaneState::{Closed, MergeLeft, MergeRight, Open};
             let states = [Open, MergeLeft, MergeRight, Closed];

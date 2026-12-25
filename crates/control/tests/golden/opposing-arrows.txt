@@ -1,7 +1,14 @@
 Breakdown on north at 4300 m, lanes blocked {2}
 road model 1, priority 30
+l6-1 at 1300 m: 80 km/h
+l6-2 at 1300 m: 80 km/h
+l6-3 at 1300 m: 80 km/h
+l7-1 at 800 m: 60 km/h
 l7-2 at 800 m: MergeLeft
+l7-3 at 800 m: 60 km/h
+l8-1 at 300 m: 40 km/h
 l8-2 at 300 m: Closed
+l8-3 at 300 m: 40 km/h
 m5 at 1800 m: "BROKEN DOWN VEHICLE 1.8 KM"
 m8 at 300 m: "BROKEN DOWN VEHICLE 300 M"
 s6 at 1300 m: 80 km/h

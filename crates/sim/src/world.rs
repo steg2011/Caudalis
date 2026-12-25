@@ -13,7 +13,7 @@ use caudalis_fp_agent::{
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId, to_keep};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{Command, CommandAck, LaneState, OutputValue, StateReport, Telemetry};
+use caudalis_proto::field::{Command, CommandAck, OutputValue, StateReport, Telemetry};
 use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{LogRecord, Overridden, PeerMessage, Records};
 use caudalis_proto::{
@@ -97,7 +97,7 @@ pub(crate) fn devices_of(road: &RoadModel) -> impl Iterator<Item = (u32, DeviceI
             Value::SpeedKmh(normal),
             Some(Value::SpeedKmh(normal - 10)),
         );
-        let lane = device(DeviceKind::Lane, Value::Lane(LaneState::Open.into()), None);
+        let lane = device(DeviceKind::Lane, Value::SpeedKmh(normal), None);
         let message = device(DeviceKind::Message, Value::Text(String::new()), None);
         let speeds = gantry.speed.iter().map(move |id| (id, speed.clone()));
         let lanes = gantry.lanes.values().map(move |id| (id, lane.clone()));

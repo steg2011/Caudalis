@@ -1,6 +1,13 @@
 Accident on north at 4200 m, lanes blocked {3}
 road model 1, priority 40
+l6-1 at 1200 m: 80 km/h
+l6-2 at 1200 m: 80 km/h
+l6-3 at 1200 m: 80 km/h
+l7-1 at 700 m: 60 km/h
+l7-2 at 700 m: 60 km/h
 l7-3 at 700 m: MergeLeft
+l8-1 at 200 m: 40 km/h
+l8-2 at 200 m: 40 km/h
 l8-3 at 200 m: Closed
 m5 at 1700 m: "ACCIDENT 1.7 KM"
 m8 at 200 m: "ACCIDENT 200 M"

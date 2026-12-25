@@ -32,7 +32,7 @@ const SAVE_EVERY: Duration = Duration::from_secs(5);
 pub enum DeviceKind {
     /// Variable speed sign.
     Speed,
-    /// Lane-use sign.
+    /// Lane-use sign: a speed, an arrow or a cross over one lane (ADR 0018).
     Lane,
     /// Variable message sign.
     Message,
@@ -45,7 +45,7 @@ impl DeviceKind {
             (self, &value.value),
             (_, Some(Value::Blank(_)))
                 | (Self::Speed, Some(Value::SpeedKmh(_)))
-                | (Self::Lane, Some(Value::Lane(1..=4)))
+                | (Self::Lane, Some(Value::Lane(1..=4) | Value::SpeedKmh(_)))
                 | (Self::Message, Some(Value::Text(_)))
         )
     }

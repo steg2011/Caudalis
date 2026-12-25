@@ -42,7 +42,11 @@ export function Face({ id, kind, shown }: { id: string; kind: "speed" | "lane" |
       {dark ? (
         "?"
       ) : kind === "lane" ? (
-        <Lane state={value?.lane} />
+        value?.speedKmh !== undefined ? (
+          <span className="kmh">{value.speedKmh}</span>
+        ) : (
+          <Lane state={value?.lane} />
+        )
       ) : kind === "speed" ? (
         value?.speedKmh
       ) : (

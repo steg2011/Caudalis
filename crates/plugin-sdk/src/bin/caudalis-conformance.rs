@@ -21,7 +21,7 @@ fn sign(argument: &str) -> Result<TestSign, Error> {
     let (device, kind) = argument.split_once('=').ok_or("a device without a kind")?;
     let values = match kind {
         "speed" => [50, 80].map(|kmh| Value::SpeedKmh(kmh).into()),
-        "lane" => [LaneState::Closed, LaneState::Open].map(|lane| Value::Lane(lane.into()).into()),
+        "lane" => [Value::Lane(LaneState::Closed.into()), Value::SpeedKmh(60)].map(Into::into),
         "message" => ["TEST 1", "TEST 2"].map(|text| Value::Text(text.into()).into()),
         _ => return Err(format!("no such kind: {kind}").into()),
     };

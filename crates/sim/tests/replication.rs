@@ -387,7 +387,7 @@ fn inv_22_the_log_follows_the_road_after_a_site_is_lost() {
     let told = |(node, alarm): &(&str, &Alarm)| {
         *node == holder.as_str()
             && matches!(alarm, Alarm::NotAcknowledged { plan: p, devices }
-                if *p == plan && devices.len() == 7)
+                if *p == plan && devices.len() == 14)
     };
     assert!(alarms(&world).iter().any(told), "{:?}", alarms(&world));
     for node in site("a") {

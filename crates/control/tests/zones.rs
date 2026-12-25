@@ -150,14 +150,14 @@ fn a_plan_goes_on_up_a_ramp() {
     let after = propose(&road, &[], incident(IncidentKind::Accident, "a", 3_200));
     // Both ways to the sign at 3,000 rise by one step for each sign.
     let all = [("a1000", 80), ("a2000", 60), ("a3000", 40), ("r300", 60)];
-    assert_eq!(speeds(&after), all.into());
+    let lane = ("lane", 60);
+    assert_eq!(speeds(&after), all.into_iter().chain([lane]).collect());
     assert_eq!(after.devices["r300"].distance_m, 700 + 100);
     let text = Value::Text("ACCIDENT 800 M".into());
     assert_eq!(after.devices["words"].value, text.into());
-    // Lane 1 of the ramp is another one.
+    // Lane 1 of the ramp is another one, and is not closed.
     let closed = Value::Lane(LaneState::Closed.into());
     assert_eq!(after.devices["closed"].value, closed.into());
-    assert!(!after.devices.contains_key("lane"));
     // Where the ramp has joined, but no sign follows it.
     let between = propose(&road, &[], incident(IncidentKind::Accident, "a", 2_500));
     assert_eq!(between.devices["r300"].value, Value::SpeedKmh(40).into());
@@ -186,13 +186,15 @@ fn lane_signs_keep_to_the_largest_distance() {
     let road = road([("a", a)]);
     let at = |position| {
         let plan = propose(&road, &[], incident(IncidentKind::Accident, "a", position));
-        let lanes = ["l1", "l2", "l3"].map(|sign| plan.devices.contains_key(sign));
+        let action = |value: &Value| matches!(value, Value::Lane(_));
+        let value = |sign| plan.devices.get(sign)?.value.value.as_ref();
+        let lanes = ["l1", "l2", "l3"].map(|sign| value(sign).is_some_and(action));
         assert!(plan.devices.contains_key("words"));
         let kinds: Vec<_> = plan.warnings.iter().map(Warning::kind).collect();
         (lanes, kinds)
     };
     assert_eq!(at(4_000), ([true, true, false], vec!["steep_drop"]));
-    // The arrow would be too far away.
+    // The arrow would be too far away. The sign has the speed of its gantry (spec 033).
     let arrow = vec!["steep_drop", "no_merge_arrow"];
     assert_eq!(at(4_001), ([false, true, false], arrow));
     let none = vec!["no_speed_sign", "lane_not_closed"];

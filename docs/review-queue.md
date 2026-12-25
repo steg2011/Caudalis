@@ -494,9 +494,24 @@ value it takes one from the configuration.
 - **Added:** `ui/`, in TypeScript with React and MapLibre (ADR 0016), and `crates/demo`, which runs the simulator in real time
   behind the operator API. `just demo` starts both.
 - **Changed:** `ApiConfig::pages` lets a program serve files without a token. `caudalis-node` serves none.
-- **Decide:** how early a lane closes. Trying it shows it well: with the left lane blocked at 69.57 km inbound, the red cross
-  is 52 m before the incident and the arrow 136 m before it, although there are more gantries behind them. The planner
-  takes the last two gantries, however close they stand. A traffic engineer has to say how much is needed.
+- **Decide:** how early a lane closes. See the entry for spec 033 below.
 - **Decide:** the street map comes from OpenStreetMap over the Internet (028 A5). A control room needs its own.
 - **Confirm:** 028 A8. The switches that make a sign fail take no token, and exist in the demonstration only.
 - **Read first:** `crates/demo/src/site.rs`, then `ui/src/App.tsx`.
+
+## Speeds over lanes, spec 033 and ADR 0018: pull request 42
+
+- **Corrected** by the owner on 26 December 2026: a lane-use sign is a variable speed sign over one lane. With the left lane
+  blocked, the nearest gantry has a cross, 40 and 40, and the one before it merge right, 60 and 60.
+- **Decided** by the owner: the change to what a field processor accepts and in which order claims win (INV-11, ADR 0018),
+  and that a lane-use sign usually shows the normal limit of its place.
+- **Changed in `crates/fp-agent`, signed off:** a lane-use sign takes a speed, and closed beats an arrow, which beats the
+  lowest speed, which beats open.
+- **Decide:** a least distance between two steps (033 A9). Every gantry is a step now. Towards Adelaide in the Heysen Tunnels
+  that takes traffic from 90 to 40 in 141 m, and the arrow is 68 m before the cross. A traffic engineer has to say
+  how much is needed.
+- **Confirm:** 033 A3. From the first cross up to the incident, the limit stays that of the incident.
+- **Confirm:** 033 A4. Where one sign of a gantry is dark, the slow-down begins one gantry earlier.
+- **Before an upgrade:** field processors first. An earlier one refuses a speed over a lane.
+- **Read first:** `strongest` in `crates/fp-agent/src/slots.rs`, `Respond` in `crates/control/src/plan.rs`, then
+  `crates/control/tests/lanes.rs`.

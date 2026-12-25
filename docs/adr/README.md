@@ -3,8 +3,8 @@
 One file per decision. Each records the context, the decision, its consequences and the
 alternatives that were rejected.
 
-0001 to 0012 were reviewed and accepted on 24 December 2026, and 0013 to 0016 on
-25 December 2026. Changing one needs a new ADR that supersedes it. Where a later ADR
+0001 to 0012 were reviewed and accepted on 24 December 2026, 0013 to 0016 on
+25 December 2026, and 0018 on 26 December 2026. Changing one needs a new ADR that supersedes it. Where a later ADR
 supersedes part of an earlier one, the later one wins.
 
 | ADR | Decision | Status |
@@ -26,3 +26,4 @@ supersedes part of an earlier one, the later one wins.
 | 0015 | The shadow gate can be overridden with an audited reason. Supersedes part of 0011 | Accepted |
 | 0016 | Confirmed defaults and product choices of 25 December 2026 | Accepted |
 | 0017 | Sign drivers for the RTA protocol and NTCIP, and the South Eastern Freeway as reference corridor | Accepted |
+| 0018 | A lane-use sign shows a speed, an arrow or a cross. Extends 0006 | Accepted |

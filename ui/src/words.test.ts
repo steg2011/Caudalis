@@ -36,8 +36,8 @@ test("the usual limit is that of the place", () => {
 
 test("each limit says how it came about", () => {
   const sign: WorkedSign = { deviceId: "s", corridor: "a", positionM: 0, distanceM: 0, reason: "step_above", kmh: 40, lane: 1 };
-  expect(why(sign, { speedKmh: 60 }, road)).toBe("The next sign has 40: one step of 20 up");
-  expect(why({ ...sign, kmh: 80 }, { speedKmh: 90 }, road)).toBe("The next sign has 80, and the usual limit here is 90");
+  expect(why(sign, { speedKmh: 60 }, road)).toBe("Next is 40: one step of 20 up");
+  expect(why({ ...sign, kmh: 80 }, { speedKmh: 90 }, road)).toBe("Next is 80, and the usual limit here is 90");
   expect(why({ ...sign, reason: "closes_lane" }, { lane: "LANE_STATE_CLOSED" }, road)).toBe("Closes the left lane");
   expect(why({ ...sign, reason: "normal", kmh: 60 }, undefined, road)).toContain("usual limit of 60");
 });

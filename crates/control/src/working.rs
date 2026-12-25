@@ -8,7 +8,7 @@ use caudalis_proto::{CorridorId, DeviceId};
 /// force, and may want it all the same.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Warning {
-    /// No speed sign that works is near enough to the incident.
+    /// No sign with a speed that works is near enough to the incident.
     NoSpeedSign {
         /// Where.
         corridor: CorridorId,
@@ -138,9 +138,9 @@ pub struct Working {
 /// Why a sign shows what it does in a proposal, or has no part in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// The nearest speed sign that works has the limit for the incident.
+    /// The limit for the incident: the nearest gantry with a speed, and all as far as the first cross.
     AtIncident,
-    /// One step above the next sign that traffic meets, which has this limit.
+    /// One step above the next gantry of which every sign works, which has this limit.
     StepAbove(u32),
     /// Lower than that: a plan in force has a limit further on and none for this sign.
     HeldLow,

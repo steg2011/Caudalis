@@ -1,11 +1,24 @@
 Accident on north at 4200 m, lanes blocked {3}
 road model 1, priority 40
+l4-1 at 2200 m: 80 km/h
+l4-2 at 2200 m: 80 km/h
+l4-3 at 2200 m: 80 km/h
+l5-1 at 1700 m: 60 km/h
+l5-2 at 1700 m: 60 km/h
+l5-3 at 1700 m: 60 km/h
+l6-1 at 1200 m: 40 km/h
+l6-2 at 1200 m: 40 km/h
 l6-3 at 1200 m: MergeLeft
+l7-1 at 700 m: 40 km/h
+l7-2 at 700 m: 40 km/h
 l7-3 at 700 m: Closed
+l8-1 at 200 m: 40 km/h
+l8-2 at 200 m: 40 km/h
 m2 at 3200 m: "ACCIDENT 3.2 KM"
 m5 at 1700 m: "ACCIDENT 1.7 KM"
-s5 at 1700 m: 80 km/h
-s6 at 1200 m: 60 km/h
+s4 at 2200 m: 80 km/h
+s5 at 1700 m: 60 km/h
+s6 at 1200 m: 40 km/h
 s8 at 200 m: 40 km/h
 skipped l8-3
 skipped m8

@@ -136,6 +136,9 @@ itself. The order is always the same (ADR 0011):
    until the upgrade is finished.
 5. Put the new release on the other site.
 
+The release that shows speeds over lanes (ADR 0018) needs one step before these: put it on every field processor first, and
+only then on a site. An older field processor refuses a speed for a lane-use sign, and a plan is then partly applied.
+
 `caudalis handover` is also for the change of the active site each month. Both sites run the same
 then, so the gate is not asked. It does want an answer from every node there, because any of them may
 take control. Take one that is off for good out of `cli.conf`. Never run more than two releases at

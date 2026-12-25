@@ -37,6 +37,8 @@ export function Strip({ working, proposal, corridors, names, at, signs, onSelect
                 const gantry = corridor?.gantries.find((g) => g.positionM === positionM);
                 const lanes = [...(gantry?.lanes ?? [])].sort((a, b) => a.lane - b.lane);
                 const has = (sign: string) => worked.some((w) => w.deviceId === sign);
+                const speeds = worked.some((w) => w.deviceId !== gantry?.message);
+                const whys = new Set(worked.map((sign) => why(sign, values.get(sign.deviceId), corridor)));
                 const unused = worked.every((w) => !values.has(w.deviceId));
                 return (
                   <li key={positionM} className={unused ? "unused" : ""}>
@@ -57,12 +59,12 @@ export function Strip({ working, proposal, corridors, names, at, signs, onSelect
                         )}
                       </span>
                       <b>{distance(worked[0]!.distanceM)}</b>
-                      {gantry?.speed && has(gantry.speed) && corridor && (
+                      {speeds && corridor && (
                         <small>usual limit {normalAt(corridor, positionM)}</small>
                       )}
-                      {worked.map((sign) => (
-                        <span key={sign.deviceId} className="why">
-                          {why(sign, values.get(sign.deviceId), corridor)}
+                      {[...whys].map((text) => (
+                        <span key={text} className="why">
+                          {text}
                         </span>
                       ))}
                     </button>

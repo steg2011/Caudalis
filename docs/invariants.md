@@ -31,7 +31,7 @@ still to be chosen.
 | ID | Rule | How it is tested |
 |---|---|---|
 | INV-10 | A device output equals the value in its highest-priority occupied slot: local maintenance, then operator, then response plan, then algorithm, then local fallback. | Property test over arbitrary slot writes and releases. |
-| INV-11 | With several speed or lane claims in the response plan slot, the most restrictive applies: lowest speed, and closed beats open. | Property test; result must not depend on arrival order. |
+| INV-11 | With several speed or lane claims in the response plan slot, the most restrictive applies: closed, then a merge arrow, then the lowest speed, then open (ADR 0018). | Property test; result must not depend on arrival order. |
 | INV-12 | Removing a claim leaves exactly the value implied by the remaining claims and slots. | Property test: add and remove claims in random order, compare with a recomputed reference. |
 | INV-13 | Once every active plan is fully acknowledged, speeds on consecutive lit signs in the direction of travel never drop by more than the maximum step, which is configured per corridor and defaults to 20 km/h. A blank sign is not counted as a speed. | Property test on plan composition, including overlapping plans. History check at the end of every simulation run. |
 | INV-14 | A controller rejection, such as a blocked permissive frame, is reported against the plan ID and the plan is shown as partially applied. | Simulated controller that rejects a frame. |
