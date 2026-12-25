@@ -515,9 +515,29 @@ fn catches_plan_commands_that_nobody_confirmed() {
         rules_at(start().into_iter().chain(later)),
         Vec::<&str>::new()
     );
+    // Another node cleared it, and this one has not heard of that.
+    let cleared = Event::Cleared {
+        node: "b1".into(),
+        plan: "p1".into(),
+    };
+    let unheard = [
+        (5, confirmed.clone()),
+        (6, cleared),
+        (7, send(blank.clone())),
+    ];
+    assert_eq!(
+        rules_at(start().into_iter().chain(unheard)),
+        Vec::<&str>::new()
+    );
     for bad in [
         vec![(5, sent.clone())],
-        vec![(5, send(blank))],
+        vec![(5, send(blank.clone()))],
+        // This node knew that it was cleared.
+        vec![
+            (5, confirmed.clone()),
+            (6, logged("a1", 1, 2, delete("plan/p1"))),
+            (7, send(blank)),
+        ],
         // Later than the confirmation: not one dispatch.
         vec![(5, confirmed.clone()), (6, sent)],
         vec![
@@ -804,6 +824,67 @@ fn catches_a_step_that_is_too_steep() {
     });
     assert_eq!(with_gap(vec![lost]), Vec::<&str>::new());
     assert_eq!(with_gap(vec![blank("s0")]), Vec::<&str>::new());
+    // A known gap: a sign still follows a plan, and a later one skipped it. Only if the operator
+    // was told, and not if it is the earlier one that skipped it.
+    let on_gap = |sequence, plan: &str, value: OutputValue| {
+        let mut command = plan_command(sequence, plan, 0, 0);
+        command.device_id = "gap".into();
+        command.value = Some(value);
+        let Event::Decided {
+            clock,
+            command,
+            result,
+            in_doubt,
+            ..
+        } = obeyed(command)
+        else {
+            unreachable!()
+        };
+        Event::Decided {
+            field: "fp2".into(),
+            clock,
+            command,
+            result,
+            in_doubt,
+        }
+    };
+    let skipped_by = |knows: &str, skipped: &str, told: bool| {
+        let claims = [
+            confirmed(knows),
+            confirmed(skipped),
+            on_gap(1, knows, speed(100)),
+            on_gap(2, skipped, OutputValue::blank()),
+        ];
+        let events = other().into_iter().chain([road(30)]).chain(claims);
+        let mut found = planned(true, events.chain(told.then(|| returned("gap"))));
+        found.retain(|rule| *rule == "INV-13");
+        found
+    };
+    assert_eq!(skipped_by("1-9", "1-10", true), Vec::<&str>::new());
+    assert_eq!(skipped_by("1-9", "1-10", false), ["INV-13"]);
+    assert_eq!(skipped_by("1-10", "1-9", true), ["INV-13"]);
+}
+
+/// Spec 019, A9: a node of the release before takes a blank claim for the part of the plan that the
+/// sign has lost. One of this release has to say that it is lost.
+#[test]
+fn a_blank_claim_misleads_only_the_release_before() {
+    let mut command = plan_command(2, "p1", 0, 0);
+    command.value = Some(OutputValue::blank());
+    let blank = Event::Showed {
+        field: "fp1".into(),
+        device: "s1".into(),
+        value: OutputValue::blank(),
+    };
+    let lost = |release| {
+        let runs = Event::Runs {
+            machine: "a1".into(),
+            release,
+        };
+        planned(true, [runs, obeyed(command.clone()), blank.clone()])
+    };
+    assert_eq!(lost(Release::Previous), Vec::<&str>::new());
+    assert_eq!(lost(Release::Current), ["INV-14"]);
 }
 
 /// INV-33: the three cases of ADR 0013.

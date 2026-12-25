@@ -153,7 +153,7 @@ fn inv_19_the_alarm_names_every_sign_that_has_not_confirmed() {
     // fp4 has gantries 7 and 8, fp3 has 5 and 6.
     world.set_cut(&all_nodes(), &["fp4".into()], true);
     for node in all_nodes() {
-        let slow = LinkProfile::steady(2_000);
+        let slow = LinkProfile::steady(2_800);
         world.net.set_link(&node, &"fp3".into(), slow);
     }
     let confirmed_at = world.history().entries.last().unwrap().at;
@@ -189,7 +189,7 @@ fn inv_14_a_blocked_frame_is_reported_against_the_plan() {
     let mut world = corridor();
     world.block_sign(&"s7".into(), true);
     let (proposal, plan) = respond(&mut world);
-    world.run_for(seconds(4));
+    world.run_for(seconds(6));
     let raised = alarms(&world);
     let [
         Alarm::Rejected {
