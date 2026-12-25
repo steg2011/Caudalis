@@ -126,10 +126,18 @@ pub struct CommandDesk {
     validity: Duration,
     last_sequence: BTreeMap<DeviceId, u64>,
     sent: BTreeMap<CommandId, CommandStatus>,
+    /// Those that wait for an answer, by when they expire.
+    pending: BTreeSet<(Timestamp, CommandId)>,
+    /// The commands of the algorithm in `sent`, oldest first.
+    of_algorithm: VecDeque<CommandId>,
     /// The latest probes, oldest first.
     probes: VecDeque<Probe>,
     tally: Tally,
 }
+
+/// How many commands of the algorithm to remember once they are settled. It sends them all day long, and
+/// nobody asks for an old one. Operators send few, and those are all kept.
+const OF_ALGORITHM: usize = 1_000;
 
 /// How many probes to remember. Each asks for its result within a second.
 const PROBES: usize = 20;
@@ -153,6 +161,8 @@ impl CommandDesk {
             validity,
             last_sequence: BTreeMap::new(),
             sent: BTreeMap::new(),
+            pending: BTreeSet::new(),
+            of_algorithm: VecDeque::new(),
             probes: VecDeque::new(),
             tally: Tally::default(),
         }
@@ -166,9 +176,27 @@ impl CommandDesk {
         let source = command.source_class();
         info!(%device, epoch = id.epoch, plan, sequence = id.sequence, ?source, "command issued");
         let expires_at = now + self.validity;
+        self.pending.insert((expires_at, id.clone()));
+        if source == SourceClass::Algorithm {
+            self.of_algorithm.push_back(id.clone());
+            self.forget();
+        }
         self.sent.insert(id, CommandStatus::Pending { expires_at });
         self.tally.issued += 1;
         command
+    }
+
+    /// Forgets the oldest commands of the algorithm, up to the first that still waits for an answer.
+    fn forget(&mut self) {
+        while self.of_algorithm.len() > OF_ALGORITHM
+            && let Some(oldest) = self.of_algorithm.front()
+        {
+            if matches!(self.sent.get(oldest), Some(CommandStatus::Pending { .. })) {
+                return;
+            }
+            self.sent.remove(oldest);
+            self.of_algorithm.pop_front();
+        }
     }
 
     /// The same for a probe, which comes every second. It is soon forgotten.
@@ -192,7 +220,7 @@ impl CommandDesk {
 
     /// The tenure is over, and nobody will match an answer to its commands any more.
     pub fn end(mut self) -> Tally {
-        self.expire(|_| true);
+        self.expire(None);
         self.tally
     }
 
@@ -267,7 +295,8 @@ impl CommandDesk {
         if *status == CommandStatus::Applied || *status == settled {
             return None;
         }
-        if matches!(status, CommandStatus::Pending { .. }) {
+        if let CommandStatus::Pending { expires_at } = *status {
+            self.pending.remove(&(expires_at, id.clone()));
             match settled {
                 CommandStatus::Applied => self.tally.applied += 1,
                 _ => self.tally.refused += 1,
@@ -282,20 +311,23 @@ impl CommandDesk {
 
     /// Marks commands that have expired without an answer.
     pub fn on_tick(&mut self, now: Timestamp) {
-        self.expire(|expires_at| now >= expires_at);
+        self.expire(Some(now));
     }
 
-    fn expire(&mut self, due: impl Fn(Timestamp) -> bool) {
-        for (id, status) in &mut self.sent {
-            if matches!(status, CommandStatus::Pending { expires_at } if due(*expires_at)) {
-                warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, "command unconfirmed");
-                *status = CommandStatus::Unconfirmed;
-                self.tally.unconfirmed += 1;
-            }
+    /// Gives up on what has expired by then, or on everything.
+    fn expire(&mut self, by: Option<Timestamp>) {
+        while let Some((expires_at, _)) = self.pending.first()
+            && by.is_none_or(|by| by >= *expires_at)
+            && let Some((_, id)) = self.pending.pop_first()
+        {
+            warn!(device = %id.device, epoch = id.epoch, sequence = id.sequence, "command unconfirmed");
+            self.sent.insert(id, CommandStatus::Unconfirmed);
+            self.tally.unconfirmed += 1;
         }
     }
 
-    /// Every command sent in this epoch and what is known about it.
+    /// The commands sent in this epoch and what is known about them. Of those of the algorithm only the
+    /// latest.
     pub fn sent(&self) -> &BTreeMap<CommandId, CommandStatus> {
         &self.sent
     }
