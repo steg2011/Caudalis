@@ -177,6 +177,8 @@ on the road has to warn it.
 **What it means.** An operator changed a plan that was in force. Every sign has confirmed the changed plan, and the plan
 before has been taken off the road. This is no fault.
 
+**By itself.** Signs that only the plan before used go back to what they show without it.
+
 **Do.** Nothing.
 
 ## change_incomplete
