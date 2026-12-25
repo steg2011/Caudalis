@@ -515,3 +515,13 @@ value it takes one from the configuration.
 - **Before an upgrade:** field processors first. An earlier one refuses a speed over a lane.
 - **Read first:** `strongest` in `crates/fp-agent/src/slots.rs`, `Respond` in `crates/control/src/plan.rs`, then
   `crates/control/tests/lanes.rs`.
+
+## A sign that refused its saved value at a restart: pull request 43
+
+- **Bug that was on `main`, found by the random runs of spec 034:** a field processor whose disk is behind stops
+  and starts again, and the sign refuses at that moment the value that the disk names. The agent took it that the sign showed it
+  already. It never asked again and reported the wrong value.
+- **Changed in `crates/fp-agent`:** `restore` in `agent.rs` forgets what the disk says a sign shows if the sign has just refused
+  exactly that. What commands are accepted has not changed.
+- **Changed in the checker of the simulator:** a command that may have been carried out before a crash is settled by what
+  the field processor reports, also if another plan has set the sign since.

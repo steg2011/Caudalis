@@ -285,6 +285,7 @@ In one crate:
 - `fp-agent` inv_15_a_driver_that_comes_late_is_told_what_was_saved
 - `fp-agent` inv_15_a_restart_leaves_time_to_find_a_site
 - `fp-agent` inv_15_a_restarted_driver_is_told_only_what_is_not_so
+- `fp-agent` inv_15_a_saved_value_refused_at_the_restart_is_asked_for_again
 - `fp-agent` inv_15_restart_changes_no_display_and_keeps_the_fence
 - `sample-sign` inv_10_15_a_driver_that_starts_late
 - `sample-sign` inv_14_15_33_a_driver_in_a_process_of_its_own

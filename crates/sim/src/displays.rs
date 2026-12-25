@@ -69,6 +69,9 @@ struct Field<'a> {
     on_disk: Option<Wants>,
     /// A command that was refused but that a restart may still carry out.
     in_doubt: Option<&'a Command>,
+    /// One that was in doubt when a command for another slot of the same sign was carried out. The
+    /// sign need not tell, so what the field processor reports of the plans does.
+    maybe: Option<&'a Command>,
     /// Its signs were just told that they may show their defaults. If it crashes at that moment,
     /// nobody knows whether that is on its disk.
     defaults_in_doubt: bool,
@@ -206,7 +209,13 @@ pub fn displays<'a>(
                         field.on_disk = Some(field.wants.clone());
                     }
                     if accepted || (*in_doubt && release) {
-                        field.in_doubt = None;
+                        // The newest command for a slot decides.
+                        let slot = |c: &Command| {
+                            let plan = c.plan.as_ref().map(|plan| plan.plan_id.clone());
+                            (c.device_id.clone(), c.source_class, plan)
+                        };
+                        let earlier = field.in_doubt.take().or(field.maybe);
+                        field.maybe = earlier.filter(|c| slot(c) != slot(command));
                         field.on_disk = None;
                         field.obey(command);
                         if let Some((device, _)) =
@@ -311,7 +320,14 @@ pub fn displays<'a>(
                 plans,
                 ..
             } => {
-                let field = owner.get(device).and_then(|f| fields.get(f));
+                let field = owner.get(device).and_then(|f| fields.get_mut(f));
+                let known = plans.iter().map(PlanId::as_str);
+                let field = field.map(|field| {
+                    field.learn(device, |field| {
+                        known.clone().eq(field.plans_on(device, false).iter())
+                    });
+                    &*field
+                });
                 let actual = field.map(|f| f.plans_on(device, false)).unwrap_or_default();
                 if !plans.iter().map(PlanId::as_str).eq(actual.iter()) {
                     let detail =
@@ -328,6 +344,7 @@ pub fn displays<'a>(
                         }
                         field.finish_doubtful(device, value);
                     }
+                    field.learn(device, |field| field.wanted(device) == *value);
                     field.wanted(device)
                 });
                 if wanted.as_ref() != Some(value) {
@@ -401,6 +418,7 @@ impl<'a> Field<'a> {
             wants,
             on_disk: None,
             in_doubt: None,
+            maybe: None,
             defaults_in_doubt: false,
             gave_up_at: None,
             running: true,
@@ -476,6 +494,22 @@ impl<'a> Field<'a> {
                 self.in_doubt = None;
                 // Whatever happens next, another restart would do the same again.
                 self.before = self.wants.clone();
+            } else {
+                self.wants = without;
+            }
+        }
+    }
+
+    /// Carries out the command that may have been, if that explains what was seen and nothing else does.
+    fn learn(&mut self, device: &DeviceId, explained: impl Fn(&Self) -> bool) {
+        let maybe = self.maybe.filter(|c| c.device_id == device.as_str());
+        if let Some(command) = maybe
+            && !explained(self)
+        {
+            let without = self.wants.clone();
+            self.obey(command);
+            if explained(self) {
+                (self.maybe, self.before) = (None, self.wants.clone());
             } else {
                 self.wants = without;
             }
