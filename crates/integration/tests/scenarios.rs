@@ -530,10 +530,13 @@ fn inv_05_21_a_field_processor_speaks_only_for_its_own_signs() {
     lab.wait_until("its own reply counts", seconds(5), || !refused().is_empty());
     assert_eq!(refused(), std::slice::from_ref(&own));
 
+    // Nobody knows the last one. A node passes that on, as the other of its site may know it.
+    let nobodys = DeviceId::new("nobodys");
+    let said = [&foreign, &nobodys, &own];
     let report = StateReport {
         field_processor_id: "fp2".into(),
         revision: 1_000_000,
-        devices: both
+        devices: said
             .map(|device| DeviceReport {
                 device_id: device.to_string(),
                 faulty: true,
@@ -552,11 +555,11 @@ fn inv_05_21_a_field_processor_speaks_only_for_its_own_signs() {
         lab.runtime.block_on(ask).unwrap() == Some(true)
     };
     lab.wait_until("its own report counts", seconds(5), || faulty(&own));
-    assert!(!faulty(&foreign));
+    assert!(!faulty(&foreign) && !faulty(&nobodys));
 
-    let said = Telemetry {
+    let telling = Telemetry {
         field_processor_id: "fp2".into(),
-        shown: both
+        shown: said
             .map(|device| Shown {
                 device_id: device.to_string(),
                 index: 1_000_000,
@@ -565,7 +568,7 @@ fn inv_05_21_a_field_processor_speaks_only_for_its_own_signs() {
             .into(),
         ..Telemetry::default()
     };
-    speak("field.fp1.telemetry", said.encode_to_vec());
+    speak("field.fp1.telemetry", telling.encode_to_vec());
     let heard = lab.runtime.block_on(async {
         loop {
             let heard = tokio::time::timeout(seconds(5), telemetry.recv()).await;

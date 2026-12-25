@@ -1406,6 +1406,10 @@ impl World {
                     self.gateway_report(&to, &from, report);
                 }
                 Ok(report) => {
+                    let Some(node) = self.nodes.get(&to) else {
+                        return;
+                    };
+                    let report = node.gateway.filter_report(report);
                     self.ask(&to, |core, now| core.on_report(now.uptime, &report));
                 }
                 Err(error) => self.note(format!("undecodable report: {error}")),
@@ -1416,6 +1420,10 @@ impl World {
                         self.gateway_telemetry(&to, &from, telemetry);
                     }
                     Ok(telemetry) => {
+                        let Some(node) = self.nodes.get(&to) else {
+                            return;
+                        };
+                        let telemetry = node.gateway.filter_telemetry(telemetry);
                         self.ask(&to, |core, now| core.on_telemetry(now.wall, &telemetry));
                     }
                     Err(error) => self.note(format!("undecodable telemetry: {error}")),
@@ -1674,7 +1682,7 @@ impl World {
             return;
         };
         let field = FieldProcessorId::new(field.as_str());
-        let report = node.gateway.filter_report(&field, report);
+        let report = node.gateway.relay_report(&field, report);
         for core in peers_of(gateway) {
             self.send(gateway, &core, Channel::ReportToCore, &report);
         }
@@ -1686,7 +1694,7 @@ impl World {
             return;
         };
         let field = FieldProcessorId::new(field.as_str());
-        let telemetry = node.gateway.filter_telemetry(&field, telemetry);
+        let telemetry = node.gateway.relay_telemetry(&field, telemetry);
         for core in peers_of(gateway) {
             self.send(gateway, &core, Channel::TelemetryToCore, &telemetry);
         }

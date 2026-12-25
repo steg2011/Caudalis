@@ -146,6 +146,7 @@ A valid command is accepted from either site's session.
 In simulation:
 
 - `sim` inv_02_08_a_probe_goes_through_both_sites_and_changes_nothing
+- `sim` inv_08_a_gateway_that_does_not_know_a_sign_refuses_nothing
 - `sim` inv_08_commands_travel_through_both_sites
 
 ## INV-09
@@ -399,6 +400,7 @@ In one crate:
 
 In simulation:
 
+- `sim` inv_21_a_node_hears_of_signs_that_its_neighbour_does_not_know
 - `sim` inv_21_the_next_holder_knows_the_plan_from_the_road
 
 Against real servers:

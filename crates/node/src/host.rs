@@ -688,9 +688,12 @@ impl Node {
             (Some("node"), _, Some("ack")) => {
                 CommandAck::decode(payload).map(|ack| self.ack_to_core(&ack))
             }
-            (Some("node"), _, Some("report")) => StateReport::decode(payload)
-                .map(|report| self.core.on_report(self.clock.now().uptime, &report)),
+            (Some("node"), _, Some("report")) => StateReport::decode(payload).map(|report| {
+                let report = self.gateway.filter_report(report);
+                self.core.on_report(self.clock.now().uptime, &report);
+            }),
             (Some("node"), _, Some("telemetry")) => Telemetry::decode(payload).map(|telemetry| {
+                let telemetry = self.gateway.filter_telemetry(telemetry);
                 self.core.on_telemetry(self.clock.now().wall, &telemetry);
                 if self.telemetry.receiver_count() > 0 {
                     let _ = self.telemetry.send(telemetry);
@@ -713,7 +716,7 @@ impl Node {
                         StateReport::decode(payload).map(|report| self.report_from(&field, report))
                     }
                     "telemetry" => Telemetry::decode(payload).map(|telemetry| {
-                        let telemetry = self.gateway.filter_telemetry(&field, telemetry);
+                        let telemetry = self.gateway.relay_telemetry(&field, telemetry);
                         self.send_to_site(|node| subject::node_telemetry(node), &telemetry);
                     }),
                     _ => Ok(()),
@@ -808,7 +811,7 @@ impl Node {
 
     /// Reports go to this site only. The field processor reports to the other site itself.
     fn report_from(&self, field: &FieldProcessorId, report: StateReport) {
-        let report = self.gateway.filter_report(field, report);
+        let report = self.gateway.relay_report(field, report);
         self.send_to_site(|node| subject::node_report(node), &report);
     }
 

@@ -122,6 +122,11 @@ impl Gateway {
         self.routes.get(device) == Some(from)
     }
 
+    /// Whether some node may know that this device is on this field processor, though this one need not.
+    fn may_own(&self, from: &FieldProcessorId, device: &str) -> bool {
+        self.routes.get(device).is_none_or(|owner| owner == from)
+    }
+
     /// One line however many there were, so that a field processor cannot flood the log.
     fn dropped(from: &FieldProcessorId, count: usize) {
         if count > 0 {
@@ -129,9 +134,41 @@ impl Gateway {
         }
     }
 
-    /// Keeps the measurements and signs that the sender may speak for.
-    pub fn filter_telemetry(&self, from: &FieldProcessorId, mut telemetry: Telemetry) -> Telemetry {
+    /// Prepares a report for the nodes of this site, which look at it with
+    /// [`filter_report`](Self::filter_report). They may know signs that this one does not, because
+    /// nodes take another version of the road at different moments. So it keeps those that nobody
+    /// has here, but none that another field processor has. It names the real sender.
+    pub fn relay_report(&self, from: &FieldProcessorId, mut report: StateReport) -> StateReport {
+        from.as_str().clone_into(&mut report.field_processor_id);
+        let all = report.devices.len();
+        report
+            .devices
+            .retain(|device| self.may_own(from, &device.device_id));
+        Self::dropped(from, all - report.devices.len());
+        report
+    }
+
+    /// The same for measurements and what signs have shown.
+    pub fn relay_telemetry(&self, from: &FieldProcessorId, mut telemetry: Telemetry) -> Telemetry {
         from.as_str().clone_into(&mut telemetry.field_processor_id);
+        let all = telemetry.measurements.len() + telemetry.shown.len();
+        telemetry
+            .measurements
+            .retain(|measured| self.may_own(from, &measured.station_id));
+        telemetry
+            .shown
+            .retain(|shown| self.may_own(from, &shown.device_id));
+        Self::dropped(
+            from,
+            all - telemetry.measurements.len() - telemetry.shown.len(),
+        );
+        telemetry
+    }
+
+    /// Keeps the measurements and signs that the sender may speak for. A node of this site has passed
+    /// it on, and vouches for who that is.
+    pub fn filter_telemetry(&self, mut telemetry: Telemetry) -> Telemetry {
+        let from = &FieldProcessorId::new(&telemetry.field_processor_id);
         let measurements = &mut telemetry.measurements;
         let all = measurements.len();
         measurements.retain(|measured| self.owns(from, &measured.station_id));
@@ -144,9 +181,10 @@ impl Gateway {
         telemetry
     }
 
-    /// Keeps the parts of a report that the sender may speak for.
-    pub fn filter_report(&self, from: &FieldProcessorId, mut report: StateReport) -> StateReport {
-        from.as_str().clone_into(&mut report.field_processor_id);
+    /// Keeps the parts of a report that the sender may speak for. A node of this site has passed it
+    /// on, and vouches for who that is.
+    pub fn filter_report(&self, mut report: StateReport) -> StateReport {
+        let from = &FieldProcessorId::new(&report.field_processor_id);
         let all = report.devices.len();
         report
             .devices
@@ -269,12 +307,21 @@ mod tests {
         };
         let report = StateReport {
             field_processor_id: "fp2".into(),
+            devices: vec![about("s1"), about("s2"), about("s3")],
+            ..StateReport::default()
+        };
+        // Another node of the site may know s3.
+        let relayed = gateway().relay_report(&"fp1".into(), report);
+        assert_eq!(relayed.field_processor_id, "fp1");
+        assert_eq!(relayed.devices, [about("s1"), about("s3")]);
+        assert_eq!(gateway().filter_report(relayed).devices, [about("s1")]);
+        // A node that knows less has passed this on.
+        let report = StateReport {
+            field_processor_id: "fp1".into(),
             devices: vec![about("s1"), about("s2")],
             ..StateReport::default()
         };
-        let kept = gateway().filter_report(&"fp1".into(), report);
-        assert_eq!(kept.field_processor_id, "fp1");
-        assert_eq!(kept.devices, [about("s1")]);
+        assert_eq!(gateway().filter_report(report).devices, [about("s1")]);
 
         // INV-21: nor measure for another's detector.
         let measured = |station: &str| Measurement {
@@ -287,13 +334,20 @@ mod tests {
         };
         let telemetry = Telemetry {
             field_processor_id: "fp2".into(),
-            measurements: vec![measured("s1"), measured("s2")],
-            shown: vec![shown("s2"), shown("s1")],
+            measurements: vec![measured("s1"), measured("s2"), measured("s3")],
+            shown: vec![shown("s3"), shown("s2"), shown("s1")],
             boot: 1,
             sent_at_ms: 0,
         };
-        let kept = gateway().filter_telemetry(&"fp1".into(), telemetry);
-        assert_eq!(kept.field_processor_id, "fp1");
+        let relayed = gateway().relay_telemetry(&"fp1".into(), telemetry.clone());
+        assert_eq!(relayed.field_processor_id, "fp1");
+        assert_eq!(relayed.measurements, [measured("s1"), measured("s3")]);
+        assert_eq!(relayed.shown, [shown("s3"), shown("s1")]);
+        let telemetry = Telemetry {
+            field_processor_id: "fp1".into(),
+            ..telemetry
+        };
+        let kept = gateway().filter_telemetry(telemetry);
         assert_eq!(kept.measurements, [measured("s1")]);
         assert_eq!(kept.shown, [shown("s1")]);
     }

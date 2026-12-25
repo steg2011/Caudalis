@@ -115,6 +115,23 @@ What still grows, and may:
 - Commands of operators and of plans are kept for the whole tenure. People send too few to matter.
 - An agent saves twice for each command: before it acts and after. INV-15 and INV-05 need both.
 
+## The seeds
+
+2026-12-25. The first 20,000 random runs, with the 32,800 of the scenarios and of mixed releases beside them,
+broke a rule in 17 seeds. All had the same cause: nodes take another version of the road at different moments, or
+forget a sign that left the road at different moments. For that long, their gateways know different signs.
+
+- Every command goes to the gateways of both sites. One that did not know the sign refused it, and the core took that
+  for the answer, although another gateway had passed the command on. An operator was told that the sign had refused
+  an override, or its part of a plan, while it showed it. **Fixed:** such a gateway speaks only for itself. A
+  command is refused for this if every gateway says so.
+- A gateway drops what a field processor says of signs that are not its own. It did so for the other node of its site as
+  well, by what it knew itself. If it had forgotten a sign first, the other node never heard that nobody holds the sign.
+  It kept it for ever, with what it last showed, and with plans that were over. **Fixed:** a gateway drops only what
+  it knows to be another's, and each node looks at the rest by what it knows itself (INV-05, INV-21).
+
+The seeds are in `seeds_that_found_something_stay_clean`.
+
 ## Handoff
 
 - **Done:** step 1, the epoch after a loss, as pull requests 21 and 22; step 2, the matrix, together with the

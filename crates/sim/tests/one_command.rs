@@ -225,6 +225,19 @@ fn run_seeds(seeds: u64) -> Vec<Report> {
     })
 }
 
+/// Those of the first 20,000 random runs that broke a rule once (spec 018, AC5). Gateways that
+/// knew different signs refused for each other, and kept reports from each other.
+#[test]
+fn seeds_that_found_something_stay_clean() {
+    for seed in [
+        2973, 3306, 4661, 5902, 7060, 7697, 8812, 9845, 10821, 12743, 12819, 13799, 15128, 16174,
+        17816, 17910, 18729,
+    ] {
+        let found = run_seed(seed).violations;
+        assert_eq!(found, [], "just sim-replay {seed}");
+    }
+}
+
 /// The fast tier of the random suite. `just sim` runs many more seeds.
 #[test]
 fn random_runs_keep_every_invariant() {
