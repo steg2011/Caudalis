@@ -46,6 +46,8 @@ struct Sign {
     due: Option<OutputValue>,
     /// What the driver's last status or answer says.
     shows: Option<OutputValue>,
+    /// The last request that was sent for it.
+    request: u64,
     healthy: bool,
     /// How often it could not be corrected, and when to try again.
     failures: u32,
@@ -165,7 +167,7 @@ impl DriverLink {
         let correcting = self.correcting.as_ref();
         let ahead = correcting.is_some_and(|sent| now.since(sent.at) < ANSWER_WITHIN);
         let within = ANSWER_WITHIN * if ahead { 2 } else { 1 };
-        let request = self.request(now, value);
+        let request = self.request(now, device, value);
         self.asked = Some(Sent {
             request: request.request,
             device: device.clone(),
@@ -175,9 +177,12 @@ impl DriverLink {
         DriverStep::Ask(request, within)
     }
 
-    fn request(&mut self, now: Uptime, value: &OutputValue) -> Show {
+    fn request(&mut self, now: Uptime, device: &DeviceId, value: &OutputValue) -> Show {
         self.requests += 1;
         self.sent_at = now;
+        if let Some(sign) = self.signs.get_mut(device) {
+            sign.request = self.requests;
+        }
         Show {
             request: self.requests,
             agent: self.agent,
@@ -197,8 +202,11 @@ impl DriverLink {
         };
         if let Some(sign) = self.signs.get_mut(&sent.device) {
             if answer.refusal.is_empty() {
-                // Something else may be due by now.
-                sign.shows = Some(sent.value);
+                // Something else may be due by now. And if a later request timed out, it may have been
+                // carried out, so the next status has to tell.
+                if sign.request == sent.request {
+                    sign.shows = Some(sent.value);
+                }
                 sign.try_soon();
             } else {
                 warn!(device = %sent.device, reason = answer.refusal, "the sign cannot be corrected");
@@ -292,7 +300,7 @@ impl DriverLink {
         warn!(%device, "the sign shows something else; correcting it");
         // Until the answer comes, nobody knows what it shows.
         sign.shows = None;
-        let show = self.request(now, &due);
+        let show = self.request(now, &device, &due);
         self.correcting = Some(Sent {
             request: show.request,
             device: device.clone(),
