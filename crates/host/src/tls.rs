@@ -38,7 +38,12 @@ pub enum TlsError {
 // A12).
 #[allow(deprecated)]
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    use rustls::crypto::ring::{default_provider, kx_group};
+    let mut provider = default_provider();
+    // The first is what a client offers, and a server takes it. By default that is the slowest, which
+    // costs a bus server nearly twice the time for each connection (spec 018).
+    provider.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+    Arc::new(provider)
 }
 
 impl Tls {
@@ -163,6 +168,13 @@ fn key(file: &PathBuf) -> Result<PrivateKeyDer<'static>, TlsError> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Spec 018, AC6.
+    #[test]
+    fn the_cheapest_key_exchange_comes_first() {
+        let first = provider().kx_groups[0].name();
+        assert_eq!(first, rustls::NamedGroup::X25519);
+    }
 
     #[test]
     fn the_variables_belong_together() {

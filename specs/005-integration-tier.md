@@ -57,7 +57,8 @@ Bus:
   reaches another node through that node's server.
 - A8. A field processor keeps one connection to each site. It says hello twice a second, and
   the gateway behind that server answers. Without an answer for 2 s the session is over and
-  it tries the site's other node. So a NATS server without a working gateway counts as
+  it tries the site's other node. If that does not answer either, it gives the next 4 s, and then 8 s,
+  because a server to which everybody comes back at once may need that long (spec 018). So a NATS server without a working gateway counts as
   unreachable, and INV-16 is about gateways, not about TCP.
 - A9. Nothing is queued for a server that cannot be reached. What cannot be sent at once is
   dropped, as in the simulator: reports are repeated, events are compared, and an operator

@@ -21,7 +21,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 use tracing::{error, info, warn};
 
-use crate::session::{SessionStep, SiteSession};
+use crate::session::{MAX_PATIENCE, SessionStep, SiteSession};
 use crate::{
     Agent, AgentConfig, AgentEvent, Detectors, Displays, Outbox, Reader, SignDriver, StartError,
     StateFile, Stations,
@@ -556,7 +556,8 @@ impl<D> Sessions<D> {
                             tls: self.tls.clone(),
                         };
                         let inbox = self.inbox.clone();
-                        site.link = Some(Link::open(link, self.clock.clone(), inbox));
+                        let clock = self.clock.clone();
+                        site.link = Some(Link::open_within(link, MAX_PATIENCE, clock, inbox));
                     }
                     SessionStep::Hello(session) => {
                         if let Some(link) = &site.link {

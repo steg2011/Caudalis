@@ -173,6 +173,7 @@ pub fn check_server(server: &str) -> Result<(), BadServer> {
 
 /// How often to check that the server still answers. It is given up after the third time.
 const PING_EVERY: Duration = Duration::from_millis(500);
+/// How long a connection may take to be made, unless somebody says otherwise.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(1_000);
 /// How long a message may wait to be sent (spec 005, A9).
 const MAX_WAIT: Duration = Duration::from_millis(1_000);
@@ -284,10 +285,21 @@ impl Drop for Link {
 impl Link {
     /// Starts connecting, and returns at once. What is received goes to `inbox`.
     pub fn open(config: LinkConfig, clock: Arc<dyn Clock>, inbox: mpsc::Sender<Incoming>) -> Self {
+        Self::open_within(config, CONNECT_TIMEOUT, clock, inbox)
+    }
+
+    /// The same, where a connection may take so long to be made. This is for those who come by the
+    /// thousand: what they give up on the server has done in vain, and they only come again.
+    pub fn open_within(
+        config: LinkConfig,
+        within: Duration,
+        clock: Arc<dyn Clock>,
+        inbox: mpsc::Sender<Incoming>,
+    ) -> Self {
         let (queue, outgoing) = mpsc::channel(CAPACITY);
         let connections = Arc::<AtomicU64>::default();
         let made = connections.clone();
-        let task = tokio::spawn(run(config, clock.clone(), outgoing, inbox, made));
+        let task = tokio::spawn(run(config, within, clock.clone(), outgoing, inbox, made));
         Self {
             queue,
             task,
@@ -327,6 +339,7 @@ impl Link {
 
 async fn run(
     config: LinkConfig,
+    within: Duration,
     clock: Arc<dyn Clock>,
     mut outgoing: mpsc::Receiver<Outgoing>,
     inbox: mpsc::Sender<Incoming>,
@@ -337,7 +350,7 @@ async fn run(
     loop {
         // While there is no connection, nothing waits for one.
         let connection = tokio::select! {
-            connection = connect(&config, &inbox, &said) => connection,
+            connection = connect(&config, within, &inbox, &said) => connection,
             () = discard(&mut outgoing) => return,
         };
         match connection {
@@ -414,6 +427,7 @@ type Connection = (Client, JoinSet<()>, watch::Receiver<()>);
 /// down.
 async fn connect(
     config: &LinkConfig,
+    within: Duration,
     inbox: &mpsc::Sender<Incoming>,
     said: &Said,
 ) -> Result<Connection, async_nats::Error> {
@@ -428,7 +442,7 @@ async fn connect(
         .max_reconnects(1)
         .ignore_discovered_servers()
         .ping_interval(PING_EVERY)
-        .connection_timeout(CONNECT_TIMEOUT)
+        .connection_timeout(within)
         .subscription_capacity(CAPACITY)
         .event_callback(move |event| {
             match event {
@@ -480,7 +494,7 @@ mod tests {
     use super::*;
     use caudalis_proto::Now;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
 
     #[test]
     fn a_name_cannot_address_somebody_else() {
@@ -518,6 +532,10 @@ mod tests {
     /// after a loss, just as it is dropped.
     async fn serve_one(listener: &TcpListener, wanted: usize) -> Option<Vec<String>> {
         let (stream, _) = listener.accept().await.unwrap();
+        greet(stream, wanted).await
+    }
+
+    async fn greet(stream: TcpStream, wanted: usize) -> Option<Vec<String>> {
         let mut stream = BufReader::new(stream);
         let info = r#"{"server_id":"x","server_name":"x","version":"2.12.0","go":"x","host":"x","port":1,"headers":true,"max_payload":1048576,"proto":1,"client_id":1}"#;
         let info = format!("INFO {info}\r\n");
@@ -588,6 +606,39 @@ mod tests {
             link.send("last".into(), &b""[..]);
         });
         assert_eq!(sent.0, ["current", "waited"]);
+    }
+
+    /// Spec 018, AC6: a server to which everybody comes back at once.
+    #[tokio::test]
+    async fn a_slow_server_is_given_the_time_that_it_was_promised() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = LinkConfig {
+            id: 0,
+            server: listener.local_addr().unwrap().to_string(),
+            name: "test".into(),
+            subjects: vec![],
+            tls: None,
+        };
+        let clock = Arc::new(TestClock(Mutex::new(0)));
+        let (inbox, _received) = mpsc::channel(1);
+        let within = CONNECT_TIMEOUT * 5;
+        let link = Link::open_within(config, within, clock, inbox);
+        // It takes longer than most may.
+        let slow = async {
+            let waits = listener.accept().await.unwrap();
+            tokio::time::sleep(CONNECT_TIMEOUT * 3 / 2).await;
+            greet(waits.0, 1).await
+        };
+        let sends = async {
+            loop {
+                link.send("start".into(), &b""[..]);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            messages = slow => assert_eq!(messages, Some(vec!["start".to_owned()])),
+            () = sends => {}
+        }
     }
 
     /// A field processor drops a link every few seconds while a site is down.
