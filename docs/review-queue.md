@@ -409,6 +409,8 @@ value it takes one from the configuration.
   would take away a closed lane or a text that the earlier plan still wants.
 - **Confirm:** 019 A10, a change to how proposals are worked out: next to a plan that skipped a sign, the limit on
   that sign can be lower than the table of responses says.
+- **Confirm:** 019 A13 and A14, found when limits by place (spec 031) met blank signs: a new plan lights a blank sign at
+  which its limit is back to normal. Before that, traffic could meet 40 straight after 70.
 - **Read first:** `crates/core/src/site/blank.rs`, then `change` and `on_connect` in `crates/fp-agent/src/agent.rs`.
 
 ## The timers, spec 020: pull request 38

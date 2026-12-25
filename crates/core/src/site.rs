@@ -811,6 +811,7 @@ impl<S: LogStore> SiteCore<S> {
             .retain(|_, old| old.incident.id != incident.id);
         self.plan_event(PlanEvent::Active(self.active_plans(now.uptime)));
         self.plan_event(PlanEvent::Unavailable(self.unavailable(now.uptime)));
+        self.plan_event(PlanEvent::Blank(self.blank(now.uptime)));
         let mut proposals = self.plan_event(PlanEvent::Incident(incident));
         // An incident always gives one proposal, if only an empty one.
         let proposal = proposals.pop().ok_or(ProposeError::Closed)?;
@@ -862,6 +863,7 @@ impl<S: LogStore> SiteCore<S> {
         }
         let usable = |device| self.live.available(now.uptime, device);
         if proposal.active != self.active_plans(now.uptime)
+            || proposal.blank != self.blank(now.uptime)
             || id.0 <= self.outdated
             || !proposal.devices.keys().all(usable)
             || proposal.skipped.iter().any(usable)
@@ -1030,6 +1032,18 @@ impl<S: LogStore> SiteCore<S> {
             .filter(|device| !self.live.available(now, device))
             .cloned()
             .collect()
+    }
+
+    /// The signs that a plan in force skipped, or that have lost their part of one, and that none
+    /// sets.
+    fn blank(&self, now: Uptime) -> BTreeSet<DeviceId> {
+        let plans = self.replica.projection().plans();
+        let skipped = plans.values().flat_map(|plan| &plan.skipped);
+        let mut blank: BTreeSet<_> = skipped.map(DeviceId::new).collect();
+        blank.extend(self.live.blank());
+        let set = self.active_plans(now);
+        blank.retain(|sign| !set.values().any(|values| values.contains_key(sign)));
+        blank
     }
 
     fn plan_event(&mut self, event: PlanEvent) -> Vec<Proposal> {

@@ -94,6 +94,8 @@ pub struct PlanState {
     pub active: BTreeMap<PlanId, PlanValues>,
     /// Devices that cannot be relied on, for whatever reason.
     pub unavailable: BTreeSet<DeviceId>,
+    /// Signs that are blank because a plan in force skipped them and none sets them (ADR 0013).
+    pub blank: BTreeSet<DeviceId>,
 }
 
 /// Something the planner takes into account.
@@ -105,6 +107,8 @@ pub enum PlanEvent {
     Active(BTreeMap<PlanId, PlanValues>),
     /// The devices now out of use, replacing what was known.
     Unavailable(BTreeSet<DeviceId>),
+    /// The signs that are blank for a plan in force, replacing what was known.
+    Blank(BTreeSet<DeviceId>),
     /// An incident to respond to.
     Incident(Incident),
 }
@@ -158,6 +162,8 @@ pub struct Proposal {
     pub conflicts: Vec<Conflict>,
     /// The plans that were in force, as far as was known.
     pub active: BTreeMap<PlanId, PlanValues>,
+    /// The signs that were blank for one of them.
+    pub blank: BTreeSet<DeviceId>,
 }
 
 /// Takes one event. An incident gives exactly one proposal; nothing else gives any.
@@ -172,6 +178,7 @@ pub fn step(state: PlanState, event: PlanEvent) -> (PlanState, Vec<Proposal>) {
             },
             Vec::new(),
         ),
+        PlanEvent::Blank(blank) => (PlanState { blank, ..state }, Vec::new()),
         PlanEvent::Incident(incident) => {
             let proposal = propose(&state, incident);
             (state, vec![proposal])
@@ -187,6 +194,7 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
         skipped: BTreeSet::new(),
         conflicts: Vec::new(),
         active: state.active.clone(),
+        blank: state.blank.clone(),
         incident,
     };
     let incident = &proposal.incident;
@@ -216,6 +224,7 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
     let respond = Respond {
         road: &state.road,
         active: &state.active,
+        blank: &state.blank,
         text: &response.text,
         max_distance_m: corridor.max_distance_m,
     };
@@ -247,6 +256,7 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
 struct Respond<'a> {
     road: &'a RoadModel,
     active: &'a BTreeMap<PlanId, PlanValues>,
+    blank: &'a BTreeSet<DeviceId>,
     text: &'a str,
     max_distance_m: Option<u32>,
 }
@@ -326,19 +336,23 @@ impl Respond<'_> {
     fn pass(&self, gantry: &Gantry, way: &mut Way, draft: &mut Draft) {
         let distance_m = way.beyond_m.saturating_add(way.end_m - gantry.position_m);
         if let (Some(sign), Some(kmh)) = (&gantry.speed, way.kmh) {
-            let normal = kmh >= way.corridor.normal_at(gantry.position_m);
+            let limit = way.corridor.normal_at(gantry.position_m);
+            let normal = kmh >= limit;
+            let works = !draft.unavailable.contains(sign);
+            // One that is blank does not show its normal limit, so the plan has to give it that.
+            let dark = works && self.blank.contains(sign);
             let too_far = !way.begun && self.max_distance_m.is_some_and(|most| distance_m > most);
             // The limit rises by one step per working sign until it is back to normal. A sign
             // that does not work is passed over, so the taper shifts around it. It starts lower
             // where a plan in force has a limit further on, but none for this sign: that plan
             // skipped it (INV-13).
-            if too_far || normal && !draft.unavailable.contains(sign) {
+            if too_far || normal && works && !dark {
                 way.kmh = None;
-            } else if !normal {
+            } else if !normal || dark {
                 let ahead = self.active.values().filter(|v| !v.contains_key(sign));
                 let ahead = ahead.filter_map(|v| self.next_limit(v, way.corridor, gantry));
                 let most = ahead.map(|limit| limit.saturating_add(way.corridor.max_step_kmh));
-                let limit = most.fold(kmh, u32::min);
+                let limit = most.fold(kmh.min(limit), u32::min);
                 if draft.set(distance_m, sign, Value::SpeedKmh(limit)) {
                     way.begun = true;
                     way.kmh = Some(limit.saturating_add(way.corridor.max_step_kmh));

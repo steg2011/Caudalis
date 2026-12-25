@@ -48,6 +48,11 @@ runs out with both sites out of reach; a field processor starts with nothing sav
   goes on showing the earlier plan's value when it comes back, and the operator gets the alarm. It
   can be more than one step above the later plan's next limit. Blank would win only if it also
   took away a closed lane or a text of the earlier plan, which is worse. For people to decide.
+- A13. A sign that is blank for a plan in force does not show its normal limit. If the limit of a new proposal would be back
+  to normal at such a sign, the proposal gives it that limit, so that it is lit. Elsewhere a plan does not hold a sign at
+  its normal limit, because a plan hides what an algorithm wants (INV-10).
+- A14. Like A11: if a sign goes dark that no plan uses, but at whose lower normal limit a plan ended its taper, nothing takes
+  its place. The next proposal allows for it.
 - A12. A sign that has left the road can only be released (spec 011, A8), so it gets no blank claim
   and no `SHOW_DEFAULT` while a plan still names it. It keeps what it shows until that plan ends.
 
