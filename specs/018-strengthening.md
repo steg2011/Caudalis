@@ -85,6 +85,11 @@ An outage of 5 s. "Before" is with the sessions, links and TLS settings from bef
 
 No node lost control or stopped being ready, and none took longer than 20 ms to answer.
 
+Repeated after pull request 29, 5,000 at one site, 11 times: ten times all were connected after 3.2 to 4.0 s. After the
+outage all were back after 4.5 to 5.4 s in nine of those, and after 12.0 s in one, where 99 of 100 were back after 5.5 s.
+The other run took 13.5 s and 14.6 s. It was the first after a build, and its cause has not been found. The program as of
+pull request 23, run twice in between, took 3.2 and 3.5 s, and 4.6 and 4.9 s.
+
 What was wrong: a field processor gave a connection 2 s, and the link under it 1 s. A server that was
 asked for more finished each connection after its client had gone, and the client came again. Now it waits
 2 s, then 4 s, then 8 s, the bus server allows 10 s for TLS, and the key exchange is X25519 and not P-384, which
@@ -135,12 +140,17 @@ The seeds are in `seeds_that_found_something_stay_clean`. After that all 52,800 
 The next 20,000 seeds found three more. Two were faults of the simulator: its checker went on counting how long a
 field processor was alone when that had given up everything, and it never let a replica of the database that lags
 behind catch up, not even at the end, when everything has to agree. The third is a gap that 011 A8 describes now.
+With the simulator corrected, and that gap no longer reported, all 105,600 runs of 40,000 seeds were clean.
+
+The property tests ran longer as well, once, by hand, and found nothing: 400,000 cases of each in `lease`, `fp-agent`,
+`core` and `control`, 50,000 in `cli`, `noded`, `db`, `host`, `probe` and `sim`, and 5,000 in `api`, where a case is slow.
+`PROPTEST_CASES` sets the number, also for tests that have a number of their own in the code.
 
 ## Handoff
 
 - **Done:** step 1, the epoch after a loss, as pull requests 21 and 22; step 2, the matrix, together with the
   audit in `docs/audit.md`, as pull request 27; step 3, the storm, as pull request 23; step 4, the profile, as pull
-  request 24; step 5, many seeds, as pull request 28. What the audit found on the way is in pull requests 25 and 26.
+  request 24; step 5, many seeds, as pull requests 28 and 29. What the audit found on the way is in pull requests 25 and 26.
 - **Next:** nothing. The milestone is complete.
 - **Failing:** nothing.
 - **Blocked:** nothing.

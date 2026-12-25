@@ -380,7 +380,7 @@ value it takes one from the configuration.
 - **Read first:** `relay_report` and `filter_report` in `crates/gateway/src/lib.rs`, and `on_ack` in
   `crates/core/src/commands.rs`.
 
-## Longer runs of the simulator: pull request 29
+## Longer runs of the simulator: pull request 29, merged 2026-12-25 as b152c0a
 
 - **Changed:** only the simulator and its checkers. 40,000 seeds, 105,600 runs, found three things more. "The seeds" in
   spec 018 has them.
