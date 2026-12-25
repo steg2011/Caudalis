@@ -158,6 +158,8 @@ prop_compose! {
         stations in prop::collection::vec(0..5_000u32, 0..8),
         normal_kmh in 40..=130u32,
         max_step_kmh in 5..=40u32,
+        limits in prop::collection::btree_map(0..5_000u32, 40..=130u32, 0..4),
+        max_distance_m in prop::option::of(0..3_000u32),
     ) -> Corridor {
         let gantry = |(n, (position_m, sign)): (usize, (u32, bool))| Gantry {
             position_m,
@@ -167,8 +169,12 @@ prop_compose! {
         let station = |(n, at)| (DeviceId::new(format!("d{n}")), at);
         Corridor {
             normal_kmh,
+            limits,
+            max_distance_m,
             max_step_kmh,
             lanes: 3,
+            joins: None,
+            static_signs: Vec::new(),
             gantries: signs.into_iter().enumerate().map(gantry).collect(),
             stations: stations.into_iter().enumerate().map(station).collect(),
         }
@@ -243,17 +249,25 @@ proptest! {
             let limits: BTreeMap<_, _> = limits.iter()
                 .map(|l| (l.device_id.as_str(), l.kmh))
                 .collect();
-            let shown = |sign: &DeviceId| {
-                limits.get(sign.as_str()).copied().unwrap_or(corridor.normal_kmh)
+            let shown = |(at, sign): &(u32, DeviceId)| {
+                limits.get(sign.as_str()).copied().unwrap_or(corridor.normal_at(*at))
             };
+            for sign in &signs {
+                prop_assert!(shown(sign) <= corridor.normal_at(sign.0));
+            }
             for pair in signs.windows(2) {
-                let (before, after) = (shown(&pair[0].1), shown(&pair[1].1));
-                prop_assert!(after + corridor.max_step_kmh >= before);
+                let (before, after) = (shown(&pair[0]), shown(&pair[1]));
+                // Too steep already, without any queue: that is not made worse (spec 031, A2).
+                let normal = |sign: &(u32, DeviceId)| corridor.normal_at(sign.0);
+                let idle = after == normal(&pair[1])
+                    && normal(&pair[0]) > after + corridor.max_step_kmh;
+                prop_assert!(idle || after + corridor.max_step_kmh >= before);
             }
             // And every queue is protected.
             for queue in state.stations.iter().filter(|s| s.queue) {
                 let at = corridor.stations[queue.station_id.as_str()];
-                if let Some((_, sign)) = signs.iter().rfind(|(p, _)| *p <= at) {
+                let near = |sign: &&(u32, DeviceId)| corridor.max_distance_m.is_none_or(|m| at - sign.0 <= m);
+                if let Some(sign) = signs.iter().rfind(|(p, _)| *p <= at).filter(near) {
                     prop_assert!(shown(sign) <= SpeedRules::default().limit_kmh);
                 }
             }

@@ -74,10 +74,11 @@ pub struct WorldConfig {
 
 /// The devices on a road, with what each shows by default.
 pub(crate) fn devices_of(road: &RoadModel) -> impl Iterator<Item = (u32, DeviceId, DeviceConfig)> {
-    let gantries = road
-        .corridors
-        .values()
-        .flat_map(|c| c.gantries.iter().map(move |g| (c.normal_kmh, g)));
+    let gantries = road.corridors.values().flat_map(|c| {
+        c.gantries
+            .iter()
+            .map(move |g| (c.normal_at(g.position_m), g))
+    });
     gantries.flat_map(|(normal, gantry)| {
         let device = |kind, default: Value, fallback: Option<Value>| DeviceConfig {
             kind,

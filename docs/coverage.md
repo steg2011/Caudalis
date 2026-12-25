@@ -224,8 +224,10 @@ Missing: a sign that a plan skipped and that comes back stands too steeply until
 
 In one crate:
 
+- `control` inv_13_a_road_that_is_not_too_steep_has_no_steep_step
 - `control` inv_13_limits_never_drop_by_more_than_the_step
 - `control` inv_13_no_drop_beyond_the_maximum_step
+- `control` inv_13_no_drop_on_a_road_with_zones_and_ramps
 - `core` inv_13_14_an_alarm_when_a_sign_stops_following_its_plan
 - `core` inv_13_a_proposal_goes_out_of_date_when_a_skipped_sign_returns
 - `noded` inv_13_no_plan_shows_more_than_the_published_limit
@@ -322,10 +324,12 @@ Plan computation is a pure function of the event, the road model version, the ac
 In one crate:
 
 - `control` inv_17_30_two_replays_are_identical
+- `control` inv_17_30_two_replays_on_a_road_with_ramps
 - `control` inv_17_golden_all_lanes_blocked_near_the_start
 - `control` inv_17_golden_dark_signs
 - `control` inv_17_golden_middle_lane_blocked
 - `control` inv_17_golden_right_lane_blocked
+- `noded` inv_17_golden_sef_accident_after_the_crafers_ramp
 - `noded` inv_17_golden_sef_accident_on_the_descent
 - `noded` inv_17_golden_sef_all_lanes_blocked_before_the_toll_gate
 - `noded` inv_17_golden_sef_breakdown_in_the_heysen_tunnel
@@ -584,6 +588,7 @@ In one crate:
 - `cli` inv_30_nothing_newer_goes_through_a_gate_that_is_shut
 - `cli` inv_30_the_reasons_follow_the_rule
 - `control` inv_17_30_two_replays_are_identical
+- `control` inv_17_30_two_replays_on_a_road_with_ramps
 - `control` inv_30_golden_queue
 - `control` inv_30_same_rounds_same_bytes
 - `control` inv_30_the_behaviour_is_that_of_the_last_release

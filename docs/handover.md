@@ -48,12 +48,22 @@ milestone.
 
 Kept by the session that works on ADR 0017.
 
-- **`plugins/rta-sign` has not been started.** `refs/` was empty on 2026-12-25, so TSI-SP-003 and TCS 060 could not be
-  read. Put both documents there, and a session can begin.
-- **`plugins/ntcip-dms` has not been started**, for the same reason: NTCIP 1203 is not in `refs/`.
+- **`plugins/ntcip-dms` has not been started, and can be.** NTCIP 1203 version 03, which ADR 0017 names, is published at
+  <https://www.ntcip.org/file/2018/11/NTCIP1203v03f.pdf>.
+- **`plugins/rta-sign` has not been started.** Transport for NSW publishes TSI-SP-003, but in version 5.0 of 28 June 2017,
+  and ADR 0017 names 3.1: <https://standards.transport.nsw.gov.au/_entity/annotation/80962df5-b735-ed11-9db1-000d3ae011f9>.
+  Its record of amendments lists what changed since 3.1. The owner decides which version the driver is written for.
+- TCS 060 could not be downloaded: the site of VicRoads answers 403 to a program. A person can open it in a browser:
+  <https://www.vicroads.vic.gov.au/-/media/files/technical-documents-new/its-specifications-tcs/specification-tcs-060--vr-extensions-to-rta-protocol.ashx>.
+  It extends version 2.1 of TSI-SP-003.
+- The documents are in `refs/` on the laptop only. Git ignores that folder there, and none of them may be committed.
 - So no driver for a real sign protocol exists, and none has ever driven a real controller.
 - **The South Eastern Freeway** is in `data/sef/`, made from public data: `specs/030-sef-corridor.md`. The simulator and
   the lab run on it (pull requests 34 to 36). `data/sef/NOTICE.md` has the sources and licences.
+- **The road model** has limits by place, a largest distance for speed signs, ramps and static signs:
+  `specs/031-road-model.md`. Whoever merges the branches for ADRs 0013 to 0015 after it finds a conflict in `propose` of
+  `crates/control/src/plan.rs`: the loop over the speed signs is now `Respond::pass`. Their rule for signs that another plan
+  skipped belongs there, before the sign is set, with `normal_at` in place of `normal_kmh`.
 - On a machine that has never run the lab, `docker pull timescale/timescaledb:2.32.3-pg17` first. The tests of `just
   lab-test` are stopped after 3 minutes, and downloading it took most of that.
 - `fetch.py` downloads the data again. That can change `sources/`, and then `build.py` and the golden files have to be

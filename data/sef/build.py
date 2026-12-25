@@ -17,8 +17,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 LAB = HERE.parent.parent / "deploy" / "lab"
 END_M = 73_740  # Where the freeway ends (A2).
 LANES, STEP = 3, 20  # A7
-OUT, IN, APPROACH = "sef-outbound", "sef-inbound", "sef-outbound-approach"
-NORMAL = {OUT: 100, IN: 90, APPROACH: 60}  # A6
+OUT, IN = "sef-outbound", "sef-inbound"
+MAX_DISTANCE_M = 5_000  # Provisional (spec 031, A5).
 
 # Variable speed signs that stand side by side, the left one first (A4).
 PAIRS = [
@@ -26,7 +26,18 @@ PAIRS = [
     ("075", "076"), ("195", "196"), ("193", "194"), ("177", "178"), ("175", "176"), ("173", "174"),
     ("159", "160"), ("157", "158"), ("155", "156"), ("153", "154"), ("151", "152"),
 ]
-RAMPS = {("VSS", "170"), ("LUMS", "070"), ("LUMS", "177")}  # A11
+# The ramps that have signs: road number, name, and the corridor they join (spec 031).
+RAMPS = {
+    "sef-crafers-ramp-outbound": ("04522", OUT),
+    "sef-crafers-ramp-inbound": ("04524", IN),
+    "sef-stirling-ramp-inbound": ("04534", IN),
+}
+ON_RAMPS = {
+    ("LUMS", "070"): "sef-crafers-ramp-outbound",
+    ("VSS", "170"): "sef-crafers-ramp-inbound",
+    ("LUMS", "177"): "sef-stirling-ramp-inbound",
+}
+TRUCKS = "60 All Trucks and Buses"
 MESSAGE_SIGNS_KM = range(1, 14, 2)  # A8
 CRAFERS_M = 8_000  # Inbound signs further out are on fp3 (A10).
 
@@ -43,15 +54,18 @@ def rows(name):
 
 
 def carriageways():
-    """The sections of each carriageway: start and end in km, limit, points in metres."""
-    sides = {"L": [], "R": []}
-    for feature in features("centreline.geojson"):
+    """The sections of each carriageway and ramp: start and end in km, limit, points in metres."""
+    sides = {"L": [], "R": [], **{ramp: [] for ramp in RAMPS}}
+    ramps = {number: ramp for ramp, (number, _) in RAMPS.items()}
+    for feature in features("centreline.geojson") + features("ramps.geojson"):
         p = feature["properties"]
+        ramp = ramps.get(p["crrs_road_no"])
         points = [(x * EAST, y * NORTH) for line in feature["geometry"]["coordinates"] for x, y in line]
         section = (p["start_rrd"], p["end_rrd"], p["speed_limit"], points)
-        for side in sides:
-            # U is a stretch without a median, which belongs to both.
-            if p["side"] in (side, "U"):
+        # U is a stretch without a median, which belongs to both sides. The distance along a ramp
+        # begins at the cross road, so L is the side towards the freeway.
+        for side in [ramp] if ramp else ["L", "R"]:
+            if p["side"] in ("L" if ramp else side, "U"):
                 sides[side].append(section)
     return {side: sorted(sections) for side, sections in sides.items()}
 
@@ -79,7 +93,7 @@ def place(longitude, latitude, side):
 
 def nearest(point):
     """The side it stands at, its running distance and the published limit."""
-    found = {side: place(*point, side) for side in ROAD}
+    found = {side: place(*point, side) for side in "LR"}
     side = min(found, key=lambda s: found[s][0])
     return side, found[side][1], found[side][2]
 
@@ -88,28 +102,61 @@ def position(corridor, running_m):
     return END_M - running_m if corridor == IN else running_m
 
 
+def limits(corridor):
+    """The published limits in the direction of travel, each with the position from which it holds."""
+    sections = ROAD[{OUT: "L", IN: "R"}.get(corridor, corridor)]
+    ends = sorted({round(km * 1_000) for start, end, *_ in sections for km in (start, end)})
+    found = []
+    for start, end in zip(ends, ends[1:]):
+        middle = (start + end) / 2_000
+        # Where two sections overlap, the lower one.
+        kmh = min(limit for a, b, limit, _ in sections if a <= middle <= b)
+        found.append((position(corridor, end if corridor == IN else start), kmh))
+    found.sort()
+    return [one for before, one in zip([(0, 0), *found], found) if before[1] != one[1]]
+
+
+def limit_at(corridor, at):
+    return [kmh for start, kmh in limits(corridor) if start <= at][-1]
+
+
+def joins(ramp):
+    """How long a ramp is, and where on the freeway its traffic is once it has joined."""
+    onto = RAMPS[ramp][1]
+    _, end, _, points = ROAD[ramp][-1]
+    x, y = points[-1]
+    off, running_m, _ = place(x / EAST, y / NORTH, "R" if onto == IN else "L")
+    if off > 1:
+        sys.exit(f"{ramp} ends {off:.0f} m from the freeway")
+    return round(end * 1_000), onto, position(onto, running_m)
+
+
 class Road:
     def __init__(self):
-        self.gantries = {OUT: [], IN: [], APPROACH: []}
+        self.gantries = {OUT: [], IN: [], **{ramp: [] for ramp in RAMPS}}
         self.stations = {OUT: [], IN: []}
         self.wired = {"fp1": [], "fp2": [], "fp3": []}
         self.shows = {}  # What each sign shows when nothing is wrong, as fp-agent.conf says it.
         self.places = []
 
     def wire(self, corridor, running_m, devices):
-        field = "fp1" if corridor != IN else "fp2" if running_m < CRAFERS_M else "fp3"
+        if corridor in RAMPS:
+            _, corridor, at = joins(corridor)
+            running_m = END_M - at
+        field = "fp1" if corridor == OUT else "fp2" if running_m < CRAFERS_M else "fp3"
         self.wired[field] += devices
 
-    def gantry(self, corridor, running_m, signs, limit=0):
-        self.gantries[corridor].append((position(corridor, running_m), signs))
+    def gantry(self, corridor, running_m, signs):
+        at = position(corridor, running_m)
+        self.gantries[corridor].append((at, signs))
         self.wire(corridor, running_m, [device for _, device in signs])
         for kind, device in signs:
-            kmh = min(limit, NORMAL[corridor])
+            kmh = limit_at(corridor, at)
             idle = {"speed": f"speed {kmh} {kmh - STEP}", "message": 'message ""'}
             self.shows[device] = idle.get(kind, "lane open")
 
-    def note(self, site, corridor="", at="", limit="", aadt="", devices=(), left_out=""):
-        self.places.append([site, corridor, at, limit, aadt, " ".join(devices), left_out])
+    def note(self, site, corridor, at="", limit="", aadt="", devices=()):
+        self.places.append([site, corridor, at, limit, aadt, " ".join(devices)])
 
 
 def signs(road):
@@ -124,21 +171,23 @@ def signs(road):
     pairs = dict(PAIRS)
     for (kind, number), (point, comment) in sorted(sites.items()):
         site = f"{kind} {number}"
-        if (kind, number) in RAMPS:
-            road.note(site, left_out="on a ramp")
-            continue
         left = second.get(number, number) if kind == "VSS" else number
-        side, running_m, limit = nearest(sites[kind, left][0])
-        corridor = IN if side == "R" else OUT if running_m >= 770 else APPROACH
+        corridor = ON_RAMPS.get((kind, number))
+        if corridor:
+            _, running_m, limit = place(*point, corridor)
+        else:
+            side, running_m, limit = nearest(sites[kind, left][0])
+            corridor = IN if side == "R" else OUT
+        lanes_here = LANES if corridor in (OUT, IN) else 1
         if kind == "VSS":
             both = [left, pairs[left]] if left in pairs else [left]
             devices = ["-".join(["VSS", *both])]
             if number == left:
-                road.gantry(corridor, running_m, [("speed", devices[0])], limit)
+                road.gantry(corridor, running_m, [("speed", devices[0])])
         elif kind == "LUMS":
             count = re.search(r"(\d) Signs?\b", comment)
-            count = int(count[1]) if count else LANES
-            lanes = range(LANES - count + 1, LANES + 1)
+            count = int(count[1]) if count else lanes_here
+            lanes = range(lanes_here - count + 1, lanes_here + 1)
             devices = [f"LUMS-{number}-{lane}" for lane in lanes]
             road.gantry(corridor, running_m, [(f"lane {n}", d) for n, d in zip(lanes, devices)])
         else:
@@ -175,10 +224,17 @@ def static_signs():
         p = feature["properties"]
         text = " ".join((p["message"] or "not given").split())
         found.append((*nearest(feature["geometry"]["coordinates"]), p["signcode"], text))
+    trucks = [(side, at) for side, at, _, _, text in found if text.startswith(TRUCKS)]
     lines = []
     for side, running_m, _, kind, text in found:
         corridor = IN if side == "R" else OUT
-        lines.append([corridor, position(corridor, running_m), running_m, kind, text])
+        shows = ["text", text]
+        if kind != "steep descent":
+            # The plate with the number and the one with "All Trucks and Buses" are one sign.
+            of_trucks = any(side == s and abs(running_m - at) <= 5 for s, at in trucks)
+            known = text.isdigit() and not of_trucks
+            shows = ["limit", text] if known else ["", ""]
+        lines.append([corridor, position(corridor, running_m), running_m, kind, text, *shows])
     return sorted(lines)
 
 
@@ -192,7 +248,14 @@ def road_conf(road, fields, version, title):
         f"version {version}",
     ]
     for corridor, gantries in road.gantries.items():
-        lines += ["", f"corridor {corridor} {NORMAL[corridor]} {STEP} {LANES}"]
+        (_, first), *others = limits(corridor)
+        lanes = LANES if corridor in (OUT, IN) else 1
+        lines += ["", f"corridor {corridor} {first} {STEP} {lanes}"]
+        lines += [f"limit {corridor} {at} {kmh}" for at, kmh in others]
+        lines.append(f"max-distance {corridor} {MAX_DISTANCE_M}")
+        if corridor in RAMPS:
+            length, onto, at = joins(corridor)
+            lines.append(f"joins {corridor} {length} {onto} {at}")
         for at, signs in sorted(gantries):
             signs = [f"{kind} {device}" for kind, device in signs if device in known]
             if signs:
@@ -200,6 +263,10 @@ def road_conf(road, fields, version, title):
         for at, device in sorted(road.stations.get(corridor, [])):
             if device in known:
                 lines.append(f"station {corridor} {at} {device}")
+        for where, at, _, _, _, kind, shows in static_signs():
+            if where == corridor and kind:
+                shows = f'"{shows}"' if kind == "text" else shows
+                lines.append(f"static {corridor} {at} {kind} {shows}")
     lines += ["", "canary SYNTH-CANARY", ""]
     for field in fields:
         devices = [*road.wired[field], *(["SYNTH-CANARY"] if field == "fp1" else [])]
@@ -245,8 +312,8 @@ def build():
     for corridor, name in ((OUT, "OUT"), (IN, "IN")):
         for number, km in enumerate(MESSAGE_SIGNS_KM, 1):
             road.gantry(corridor, km * 1_000, [("message", f"SYNTH-VMS-{name}-{number:02}")])
-    header = ["site", "corridor", "position_m", "limit_kmh", "aadt", "devices", "left_out"]
-    static_header = ["corridor", "position_m", "running_m", "kind", "text"]
+    header = ["site", "corridor", "position_m", "limit_kmh", "aadt", "devices"]
+    static_header = ["corridor", "position_m", "running_m", "kind", "published_text", "on_road", "shows"]
     everything = ["fp1", "fp2", "fp3"]
     without = "The road of the lab: the South Eastern Freeway without the inbound signs east of Crafers."
     grown = "The road of the lab with the signs that fp3 drives. deploy/README.md says how to add them."
