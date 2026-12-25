@@ -42,7 +42,7 @@ every time that control goes to something newer, and there is no way around it i
 - A6. The way back asks only for one node that is ready there. The monthly swap also wants an answer
   from every node there: a silent one could take control with a release that nobody knows. After each
   handover the program checks that the node in control runs what it did when the gate was asked.
-- A7. The gate is in this program and not in the node. The operator API still hands over for a
+- A7. **Superseded by spec 021 (ADR 0015): the node asks the gate itself.** The gate is in this program and not in the node. The operator API still hands over for a
   supervisor who calls it directly. A node that refused could refuse the way back because of a
   mistake in the new release, which is when it is needed most.
 - A8. A step of the upgrade that is waiting is no failure. A gate that is shut is one for

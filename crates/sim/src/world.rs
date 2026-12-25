@@ -15,7 +15,7 @@ use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreOutcome, StoreReply,
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{Command, CommandAck, LaneState, OutputValue, StateReport, Telemetry};
 use caudalis_proto::log::peer_message::Body;
-use caudalis_proto::log::{LogRecord, PeerMessage, Records};
+use caudalis_proto::log::{LogRecord, Overridden, PeerMessage, Records};
 use caudalis_proto::{
     Bytes, DeviceId, EventId, FieldProcessorId, IncidentId, Message, Now, PlanId, SiteId,
     Timestamp, Uptime,
@@ -72,6 +72,9 @@ pub struct WorldConfig {
     pub claim_hold: Duration,
     /// How long the signs of a plan have to acknowledge.
     pub plan_timeout: Duration,
+    /// How many steps the gate asks for before control goes to something newer. With 0 it only keeps
+    /// out what differs.
+    pub shadow_steps: u64,
 }
 
 /// The devices on a road, with what each shows by default.
@@ -167,6 +170,7 @@ impl WorldConfig {
             algorithm_timeout: ALGORITHM_HOLD,
             claim_hold: CLAIM_HOLD,
             plan_timeout: PLAN_TIMEOUT,
+            shadow_steps: 0,
         }
     }
 }
@@ -290,6 +294,7 @@ pub struct World {
     versions: BTreeMap<Endpoint, Versions>,
     mix: Option<Mix>,
     plan_timeout: Duration,
+    shadow_steps: u64,
     /// Nodes whose queue protection has other settings.
     speed_rules: BTreeMap<Endpoint, SpeedRules>,
     etcd: EtcdCluster,
@@ -394,6 +399,7 @@ impl World {
             versions: BTreeMap::new(),
             mix: config.mix,
             plan_timeout: config.plan_timeout,
+            shadow_steps: config.shadow_steps,
             speed_rules: BTreeMap::new(),
             etcd: EtcdCluster::new(
                 machines().map(|(name, _)| name.into()).collect(),
@@ -622,12 +628,21 @@ impl World {
 
     /// An operator tells the node in control to hand over to a site.
     pub fn hand_over(&mut self, to: &str) -> Result<(), HandoverError> {
+        self.hand_over_because(to, None).map(|_| ())
+    }
+
+    /// The same, with a reason to override the gate.
+    pub fn hand_over_because(
+        &mut self,
+        to: &str,
+        reason: Option<&str>,
+    ) -> Result<Option<Overridden>, HandoverError> {
         let node = self.controller().ok_or(NotInControl)?;
         let to = SiteId::new(to);
-        let answer = self.ask(&node, |core, now| core.hand_over(now.uptime, &to));
-        answer.unwrap_or(Err(NotInControl.into()))?;
+        let answer = self.ask(&node, |core, now| core.hand_over(now.uptime, &to, reason));
+        let overridden = answer.unwrap_or(Err(NotInControl.into()))?;
         self.record(Event::HandingOver { node, to });
-        Ok(())
+        Ok(overridden)
     }
 
     /// Makes a node's projection lose an entity, as a damaged database might.
@@ -1122,6 +1137,7 @@ impl World {
         Some(SiteCore::new(
             SiteConfig {
                 plan_timeout: self.plan_timeout,
+                shadow_steps: self.shadow_steps,
                 speed_rules: self.speed_rules.get(node).cloned().unwrap_or_default(),
                 ..SiteConfig::default()
             },

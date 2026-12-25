@@ -18,7 +18,7 @@ use caudalis_host::{
 };
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest};
 use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, Welcome};
-use caudalis_proto::log::PeerMessage;
+use caudalis_proto::log::{Overridden, PeerMessage};
 use caudalis_proto::plugin::{LeaseAnswer, LeaseRequest};
 use caudalis_proto::{FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
@@ -195,6 +195,8 @@ pub enum NodeEvent {
         to: SiteId,
         /// Why not, if it was refused.
         refused: Option<String>,
+        /// A mismatch that they overrode, or tried to (ADR 0015).
+        overridden: Option<Overridden>,
     },
     /// The node runs another version of the road.
     RoadTaken {

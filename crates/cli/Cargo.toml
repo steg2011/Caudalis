@@ -25,4 +25,3 @@ caudalis-proto.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 
 [dev-dependencies]
-proptest.workspace = true

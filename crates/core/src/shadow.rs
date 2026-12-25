@@ -40,12 +40,16 @@ pub struct ShadowCounts {
     pub apart: bool,
     /// The road has no detectors, so there is nothing to agree on.
     pub no_detectors: bool,
+    /// In some corridor this node has no measurements, and the other one has.
+    pub blind: bool,
+    /// The corridors in which a step ever gave another result.
+    pub differed: BTreeSet<CorridorId>,
 }
 
 impl ShadowCounts {
     /// Whether this node may take control from that release, if its own is newer: both have
-    /// given the same results that many times, and never another. There is no way around
-    /// it. Going back to the older release does not ask (spec 006, A11).
+    /// given the same results that many times, and never another. The only way around it is an
+    /// override with a reason (ADR 0015). Going back to the older release does not ask (spec 006, A11).
     pub fn may_take_over(&self, steps: u64) -> bool {
         let agreed = self.no_detectors || self.agreed.saturating_add(self.quiet) >= steps;
         self.mismatched == 0 && self.compared >= steps && agreed && !self.apart
@@ -61,6 +65,8 @@ struct Evidence {
     agreed: u64,
     quiet: u64,
     apart: bool,
+    /// This node has measured nothing, and the other one has.
+    blind: bool,
     /// The last comparison failed.
     differs: bool,
     /// The corridor is another one at the other node.
@@ -81,6 +87,8 @@ impl Evidence {
 struct Evidences {
     corridors: BTreeMap<CorridorId, Evidence>,
     mismatched: u64,
+    /// Where that was.
+    differed: BTreeSet<CorridorId>,
     skipped: u64,
     with_limits: u64,
     /// The last round of which that release said something.
@@ -168,6 +176,8 @@ impl Shadow {
             skipped: known.map_or(0, |k| k.skipped),
             untimely: self.untimely,
             apart: corridors.iter().any(|c| c.apart),
+            blind: corridors.iter().any(|c| c.blind),
+            differed: known.map(|k| k.differed.clone()).unwrap_or_default(),
             // Nobody measures a corridor that the other node does not have together with it.
             no_detectors: both().all(|(id, _)| road.corridors[id].stations.is_empty()),
         }
@@ -342,6 +352,7 @@ impl Shadow {
         here.differs = differs;
         if differs {
             evidence.mismatched += 1;
+            evidence.differed.insert(id.clone());
             error!(
                 corridor = step.corridor,
                 round = step.round,
@@ -381,9 +392,11 @@ impl Shadow {
         if here.changed {
             // Different limits are to be expected, and it may have no detectors any more.
             here.apart = blind && detectors;
+            here.blind = here.apart;
             here.agreed += u64::from(!ours.measurements.is_empty());
             return;
         }
+        here.blind = blind;
         here.apart = blind || ours.limits != theirs.limits;
         if measured && !here.apart && ours.measurements == theirs.measurements {
             here.agreed += 1;

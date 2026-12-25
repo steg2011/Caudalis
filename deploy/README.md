@@ -127,8 +127,9 @@ itself. The order is always the same (ADR 0011):
    install the package and restart `caudalis-node`. `caudalis config migrate` and `caudalis history
    migrate` come before, with the new `caudalis`.
 2. Those nodes now work out everything beside the one in control. After 360 steps, an hour, the
-   gate opens if there was never another result. If there was one, nothing opens it: put the old
-   release back and report it.
+   gate opens if there was never another result. If there was one, put the old release back and
+   report it. Only if the new release is meant to act differently, an administrator may [override the
+   gate](../docs/runbooks/handover.md#a-change-that-is-meant), once and with a reason.
 3. `caudalis handover b`. It says how long that took.
 4. Leave the other site as it is for seven days. `caudalis handover a` goes back at once, without
    asking the gate, as long as one node there is ready. So `caudalis config stage` refuses a new road

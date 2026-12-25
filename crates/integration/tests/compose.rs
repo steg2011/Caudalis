@@ -379,7 +379,8 @@ impl Versions<'_> {
     }
 
     fn hand_over(&self, to: &str) {
-        self.lab.wait_until("the handover", 30, || {
+        // To a newer road it goes only after some steps in shadow, one every 10 s.
+        self.lab.wait_until("the handover", 60, || {
             let node = self.lab.in_control(&self.clients);
             let Some(node) = node else { return false };
             if node.starts_with(to) {
@@ -388,6 +389,7 @@ impl Versions<'_> {
             let (_, client) = self.clients.iter().find(|(name, _)| *name == node).unwrap();
             let to = HandOver {
                 to_site: to.to_owned(),
+                ..HandOver::default()
             };
             let asked = client.post::<Done>("/v1/handover", &to);
             let _ = self.lab.runtime.block_on(asked);
@@ -641,6 +643,7 @@ fn inv_18_26_the_history_tells_what_happened() {
         .unwrap();
     let nowhere = HandOver {
         to_site: "nowhere".to_owned(),
+        ..HandOver::default()
     };
     let asked = client.post::<Done>("/v1/handover", &nowhere);
     lab.runtime.block_on(asked).unwrap_err();
@@ -806,6 +809,20 @@ fn inv_28_30_an_upgrade_goes_from_one_site_to_the_other() {
     assert!(refused.contains("control stays at site"), "{refused}");
     assert!(refused.contains("of 2 steps"), "{refused}");
     assert_eq!(site.site_in_control(), old);
+    // Nor does the node do it for somebody who does not use this program, whatever the reason.
+    let around = HandOver {
+        to_site: new.to_owned(),
+        override_reason: "in a hurry".to_owned(),
+    };
+    let node = lab.in_control(&site.clients).unwrap();
+    let asked = lab.client(node);
+    let asked = asked.post::<Done>("/v1/handover", &around);
+    let refused = lab.runtime.block_on(asked).unwrap_err().to_string();
+    assert!(refused.contains("of 2 steps"), "{refused}");
+    lab.wait_until("the history tells of it", 20, || {
+        admin(&["history", "events", "yesterday", "tomorrow"])
+            .is_ok_and(|said| said.contains("overriding the gate, because: in a hurry, refused: "))
+    });
     next(&format!("The gate is open.\nNext: caudalis handover {new}"));
     hand_over(new);
 

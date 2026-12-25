@@ -257,7 +257,6 @@ dependencies = [
  "caudalis-host",
  "caudalis-noded",
  "caudalis-proto",
- "proptest",
  "tokio",
 ]
 

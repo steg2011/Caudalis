@@ -76,9 +76,10 @@ it is always the same node, take it out and test its memory.
 **What it means.** From the same measurements, this node worked out other speed limits than the node in
 control. That is expected only while two releases or two versions of the road run.
 
-**By itself.** The gate stays shut: `caudalis handover` to that release or road is refused.
+**By itself.** The gate stays shut: a handover to that release or road is refused.
 
-**Do.** Go no further with the upgrade. [Handover](handover.md#it-is-refused) has the rest. If both run
+**Do.** Go no further with the upgrade. [Handover](handover.md#it-is-refused) has the rest, also for a
+release that [is meant to act differently](handover.md#a-change-that-is-meant). If both run
 the same release and road, report it like [drift](#drift).
 
 ## bus_lost

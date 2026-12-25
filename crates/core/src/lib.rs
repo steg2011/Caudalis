@@ -10,6 +10,7 @@
 mod commander;
 mod commands;
 mod course;
+mod gate;
 mod journal;
 mod live;
 mod log;
@@ -21,6 +22,10 @@ mod site;
 pub use commander::{Commander, Dispatch, NotInControl};
 pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order, Probe, Tally};
 pub use course::{Course, Setting, Source};
+pub use gate::{
+    Gate, Question, Said, Way, compare_releases, gate, mismatch, missing_road, road_name,
+    road_number, silent,
+};
 pub use journal::incident_event;
 pub use live::{FORGET_AFTER, LiveState, STALE_AFTER};
 pub use log::{Extent, LogStore, LogStoreError, StoredLog};
@@ -28,6 +33,7 @@ pub use projection::Projection;
 pub use replica::{Replica, ReplicaConfig};
 pub use shadow::ShadowCounts;
 pub use site::{
-    Alarm, ClearError, CommandError, ConfirmError, HandoverError, PLAN_TIMEOUT, PlanStatus,
-    ProbeError, ProposalId, ProposeError, RoadSource, SiteConfig, SiteCore, Staged,
+    Alarm, ClearError, CommandError, ConfirmError, HandoverError, PLAN_TIMEOUT,
+    PROVISIONAL_SHADOW_STEPS, PlanStatus, ProbeError, ProposalId, ProposeError, RoadSource,
+    SiteConfig, SiteCore, Staged,
 };

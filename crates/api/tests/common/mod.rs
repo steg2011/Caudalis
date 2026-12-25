@@ -107,7 +107,9 @@ impl Site for Fake {
     }
 
     fn tell(&self, event: NodeEvent) {
-        let _ = self.events.upgrade().map(|events| events.send(event));
+        if let Some(events) = self.events.upgrade() {
+            let _ = events.send(event);
+        }
     }
 }
 

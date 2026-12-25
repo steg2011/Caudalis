@@ -17,6 +17,19 @@ spec that you work on.
   systemd, or with a real sign.**
 - No person has reviewed any of it yet.
 
+## Where the work stopped on 25 December 2026
+
+The owner moved the work to another machine. The three branches stand on each other in this order, and each holds
+the one before: `fp-agent/blank-when-unknown` (pull request 33), `fp-agent/timers`, `core/gate-in-the-node`.
+
+1. Merge 33 when its six checks are green. The Handoff of spec 019 says what failed last in CI.
+2. Merge `main` into `fp-agent/timers`, run what the Handoff of spec 020 lists, open its pull request.
+3. The same for `core/gate-in-the-node`, with the Handoff of spec 021.
+4. Go on with step 4 of the table below.
+
+The documents name pull requests 34 and 35 for steps 2 and 3. Correct them if GitHub gives other numbers.
+Pull request 32 is not part of this work.
+
 ## State of each milestone
 
 | Milestone | Spec | Pull request | State |
@@ -48,8 +61,8 @@ each with a spec, a branch and a pull request of its own:
 | --- | --- | --- | --- |
 | 1. Blank when unknown (ADR 0013) | 019 | 33 | Merged |
 | 2. Timers (ADR 0016) | 020 | 38 | Merged |
-| 3. The gate in the node, with the audited override (ADR 0015) | 021 | | Next |
-| 4. Break-glass (ADR 0014) | 022 | | |
+| 3. The gate in the node, with the audited override (ADR 0015) | 021 | 39 | Merged |
+| 4. Break-glass (ADR 0014) | 022 | | Not begun |
 | 5. Detector measurements | 023 | | |
 | 6. Availability accounting in the probe | 024 | | |
 | 7. Plugin signing | 025 | | |
@@ -114,8 +127,6 @@ messages cut down to an earlier schema, because there is no previous release (00
   so the agent uses `NoDetectors`, and the algorithm sees nothing in a real installation.
 - The unit and Quadlet files are checked by `systemd-analyze` and Podman's generator only.
 - No real sign protocol, no operator UI, no signed plugins, no break-glass procedure: out of scope or undecided.
-- A deliberate change of the algorithm can never pass the gate of ADR 0011, which asks for the same results from
-  both releases. Somebody has to decide how such a change goes live.
 - A blank sign can stand inside a speed taper (ADR 0013). What that means to a driver has to be confirmed with the
   first road authority.
 - A speed sign that an earlier plan holds and a later plan skipped can be more than one step above the next limit
@@ -159,7 +170,7 @@ is still provisional, and that is not to be decided.
 | Operator UI | None | | out of scope |
 | Thresholds of the queue protection | Guesses | code only | `PROVISIONAL_SPEED_RULES`, `crates/control` |
 | Priorities, speeds and texts of plans | Placeholders | code only | `PlanRules`, 003 A18 |
-| Steps in shadow before something newer may drive | 360, an hour | `shadow-steps` in `cli.conf` | 014 A4 |
+| Steps in shadow before something newer may drive | 360, an hour | `shadow-steps` in `node.conf` | 014 A4, 021 A6 |
 | Telemetry that waits for a site | 60 min, 8 MiB | `buffer` in `fp-agent.conf` | 015 A5 |
 | History of measurements | 90 days | `caudalis history keep DAYS` | 012 A8 |
 | Warning before a certificate expires | 14 days | code only | 016 A7 |
@@ -470,7 +481,7 @@ drivers see: look at them first.
 - **A4** The gate asks every node of the site, since any of them may take control.
 - **A5** A round in which neither node has measured anything counts as one that agreed.
 - **A6** The way back asks only for one node that is ready there.
-- **A7** The gate is in this program and not in the node.
+- A7 The gate is in this program and not in the node. Superseded by spec 021.
 - A8 A step of the upgrade that is waiting is no failure.
 - **A9** The soak period starts when a node of the new release has taken control and none of the old one has since.
 - A10 `status` says what a person should look at: a node that does not answer or is not ready, nobody or two in control, a road that waits, a history that is not written, a mismatch in shadow, more than two releases at once.
@@ -534,3 +545,15 @@ drivers see: look at them first.
 - **A1** With both holds at 60 s, an algorithm's value and the claims go at the same moment, so the local fallback is never seen.
 - A2 An installation that never set the timers gets the new ones with the upgrade of each cabinet and node.
 - A3 The setting keeps the name `algorithm-timeout`.
+
+### Spec 021: The gate in the node, and the audited override (`specs/021-gate-in-the-node.md`)
+
+- A1 The gate is one function in `crates/core/src/gate.rs`. The node decides by it, and `caudalis` tells beforehand what it will say.
+- A2 Each node tells the others five times a second what it runs and has found (`Status.standing`).
+- **A3** A node that does not say it is of the release before, so going there is the way back, which is never shut.
+- **A4** An override covers different results and what follows from them. Not a silent node, too few steps or missing measurements.
+- A5 An override is part of one request and is kept nowhere. A reason that was not needed is not recorded as one.
+- A6 `shadow-steps` is a setting of the node now. `cli.conf` counts only beside a node of the release before.
+- A7 `caudalis` sends no reason to a node of the release before, which would take no notice of it.
+- **A8** For the monthly swap the node asks for one node there that is ready. `caudalis` still wants an answer from all.
+- A9 A request with a reason that is refused is in the audit log too.

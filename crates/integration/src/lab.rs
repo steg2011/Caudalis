@@ -465,6 +465,7 @@ impl Lab {
             log: self.dir.join(format!("{node}.log")),
             site: SiteConfig {
                 plan_timeout: self.world.plan_timeout,
+                shadow_steps: self.world.shadow_steps,
                 ..SiteConfig::default()
             },
             plugins: [PLUGIN.to_owned()].into(),
@@ -478,9 +479,14 @@ impl Lab {
 
     /// The same, as a node of a lab or of a production network.
     pub fn start_node_as(&self, node: &'static str, lab: bool) {
+        self.start_node_with(node, |site| site.lab = lab);
+    }
+
+    /// The same, with other settings, or as another release.
+    pub fn start_node_with(&self, node: &'static str, change: impl FnOnce(&mut SiteConfig)) {
         let (mut config, record) = (self.node_config(node), self.record.clone());
         let tls = self.pki.of(&format!("api-{node}"));
-        config.site.lab = lab;
+        change(&mut config.site);
         let (ready, handle) = std::sync::mpsc::channel();
         let main = async move {
             let started = caudalis_node::start(config, record.clock.clone()).await;
