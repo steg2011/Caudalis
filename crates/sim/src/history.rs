@@ -197,6 +197,14 @@ pub enum Event {
     },
     /// The road that every node knows from now on.
     Road(RoadModel),
+    /// At the end: a sign that has left the road, so the node in control can release it, but not
+    /// set it any more (spec 011, A8).
+    OffRoad {
+        /// The node.
+        node: Endpoint,
+        /// The sign.
+        device: DeviceId,
+    },
     /// A sign went dark, or works again.
     Dark {
         /// The sign.
@@ -416,6 +424,7 @@ impl fmt::Display for Event {
                     Err(error) => write!(f, "{error}"),
                 }
             }
+            Self::OffRoad { node, device } => write!(f, "{node} may not set {device} any more"),
             Self::Injected { record } => write!(f, "bad event {} written", record.event_id()),
             Self::Ready { node, ready: true } => write!(f, "{node} is ready"),
             Self::Ready { node, .. } => write!(f, "{node} is catching up"),

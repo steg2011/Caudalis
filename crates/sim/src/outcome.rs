@@ -42,6 +42,7 @@ pub fn outcome(
     let mut last_change = history.start;
     let mut previous = BTreeSet::new();
     let mut unreported = BTreeSet::new();
+    let mut off_road = BTreeSet::new();
     for Entry { at, event } in &history.entries {
         match event {
             Event::Decided { .. }
@@ -79,6 +80,7 @@ pub fn outcome(
         }
         match event {
             Event::Road(model) => road = Some(model),
+            Event::OffRoad { device, .. } => drop(off_road.insert(device)),
             // It cannot report a refusal that comes after its answer.
             Event::Runs {
                 machine,
@@ -122,14 +124,17 @@ pub fn outcome(
     for (plan, state) in &logged {
         plans.entry(plan).or_insert_with(|| state.clone());
     }
-    silence(&plans, &told, &unreported, signs, end, found);
+    // One of the release before takes a blank claim for the plan's own (spec 019, A9).
+    let misled = holder.is_some_and(|node| previous.contains(node.as_str()));
+    let seems = |plan: &PlanId, sign: &Sign| misled && sign.blank_for.contains(plan.as_str());
+    silence(&plans, &told, &unreported, signs, seems, end, found);
     if let Some(log) = from_log {
-        agrees_with_road(log, &logged, signs, end, found);
+        agrees_with_road(log, &logged, signs, seems, end, found);
         // The operator knew that this node could lose what they did.
         ever.retain(|plan, d| logged.contains_key(*plan) || !forgetful.contains(d.node));
         forgotten(&ever, &ever_told, log, signs, end, found);
         if previous.is_empty() && holder.is_some() {
-            blanks(log, &logged, signs, end, found);
+            blanks(log, &logged, signs, &off_road, end, found);
         }
     }
 
@@ -175,8 +180,9 @@ pub fn outcome(
             continue;
         }
         for pair in limits.windows(2) {
-            if let [(first, _, from), (second, _, to)] = pair
+            if let [(first, sign, from), (second, _, to)] = pair
                 && *from > to + corridor.max_step_kmh
+                && !(ever_told.iter().any(|(_, device)| device == first) && skipped_later(sign))
             {
                 found.push(Violation {
                     rule: "INV-13",
@@ -188,6 +194,17 @@ pub fn outcome(
     }
 }
 
+/// Whether the latest plan with a say on a sign is one that skipped it, so that it shows what an
+/// earlier one made of the road. A known gap, of which the operator is told (spec 019, A11).
+fn skipped_later(sign: &Sign) -> bool {
+    let number = |plan: &String| {
+        let (epoch, count) = plan.split_once('-')?;
+        Some((epoch.parse::<u64>().ok()?, count.parse::<u64>().ok()?))
+    };
+    let latest = |plans: &BTreeSet<String>| plans.iter().filter_map(number).max();
+    latest(&sign.blank_for) > latest(&sign.plans)
+}
+
 /// Whether a command gives a sign its part of a plan. Blank says that it has none, and a release of
 /// blank says nothing either.
 fn asks_for_plan(command: &Command) -> bool {
@@ -196,11 +213,13 @@ fn asks_for_plan(command: &Command) -> bool {
 }
 
 /// INV-33: signs that a plan does not know are blank for as long as it is in force and no longer,
-/// and in the end somebody knows what every sign should show.
+/// and in the end somebody knows what every sign should show. One that has left the road can only be
+/// released (spec 011, A8), so nobody can blank it any more.
 fn blanks(
     log: &Log,
     logged: &BTreeMap<PlanId, (bool, BTreeSet<DeviceId>)>,
     signs: &BTreeMap<&DeviceId, Sign>,
+    off_road: &BTreeSet<&DeviceId>,
     end: Timestamp,
     found: &mut Vec<Violation>,
 ) {
@@ -216,7 +235,7 @@ fn blanks(
         for plan in sign.blank_for.iter().filter(|plan| !in_force(plan)) {
             report(format!("{device} is still blank for plan {plan}"));
         }
-        if sign.unknown {
+        if sign.unknown && !off_road.contains(device) {
             report(format!("nobody has told {device} what to show"));
         }
     }
@@ -226,7 +245,8 @@ fn blanks(
         };
         for device in &plan.skipped {
             let blank = |sign: &Sign| sign.blank_for.contains(&plan.plan_id);
-            let sign = signs.get(&DeviceId::new(device));
+            let device = DeviceId::new(device);
+            let sign = signs.get(&device).filter(|_| !off_road.contains(&device));
             if sign.is_some_and(|sign| !blank(sign)) {
                 report(format!("{device} is not blank for plan {}", plan.plan_id));
             }
@@ -319,6 +339,7 @@ fn agrees_with_road(
     log: &Log,
     logged: &BTreeMap<PlanId, (bool, BTreeSet<DeviceId>)>,
     signs: &BTreeMap<&DeviceId, Sign>,
+    seems: impl Fn(&PlanId, &Sign) -> bool,
     end: Timestamp,
     found: &mut Vec<Violation>,
 ) {
@@ -353,7 +374,8 @@ fn agrees_with_road(
         }
     }
     for (plan, _) in logged.iter().filter(|(_, (in_force, _))| *in_force) {
-        if !signs.values().any(|s| s.plans.contains(plan.as_str())) {
+        let follows = |s: &Sign| s.plans.contains(plan.as_str()) || seems(plan, s);
+        if !signs.values().any(follows) {
             report(format!("the log has plan {plan}, which no sign follows"));
         }
     }
@@ -365,6 +387,7 @@ fn silence(
     told: &BTreeSet<(&PlanId, &DeviceId)>,
     unreported: &BTreeSet<&DeviceId>,
     signs: &BTreeMap<&DeviceId, Sign>,
+    seems: impl Fn(&PlanId, &Sign) -> bool,
     end: Timestamp,
     found: &mut Vec<Violation>,
 ) {
@@ -374,7 +397,7 @@ fn silence(
             let wrong = if *in_force {
                 let refused = sign.by_plan_or_default && !sign.as_wanted;
                 let refused = refused && !unreported.contains(device);
-                devices.contains(*device) && (!holds || refused || sign.dark)
+                devices.contains(*device) && (!(holds || seems(plan, sign)) || refused || sign.dark)
             } else {
                 holds
             };

@@ -218,6 +218,7 @@ Once every active plan is fully acknowledged, speeds on consecutive lit signs in
 
 In one crate:
 
+- `control` inv_13_33_no_drop_when_signs_come_back
 - `control` inv_13_limits_never_drop_by_more_than_the_step
 - `control` inv_13_no_drop_beyond_the_maximum_step
 - `core` inv_13_14_an_alarm_when_a_sign_stops_following_its_plan
@@ -626,6 +627,7 @@ A sign shows blank, and never its default, when the platform does not know what 
 
 In one crate:
 
+- `control` inv_13_33_no_drop_when_signs_come_back
 - `core` inv_29_33_a_refusal_of_blank_is_not_asked_for_again_all_the_time
 - `core` inv_33_a_sign_that_a_plan_skipped_is_blank_until_the_plan_ends
 - `core` inv_33_a_sign_that_lost_its_part_of_a_plan_is_blank
