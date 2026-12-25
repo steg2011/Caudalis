@@ -216,6 +216,7 @@ nothing yet:
 | `caudalis_loop_gap_seconds` | node | its count grows faster than that of `le="0.5"`: the machine is too slow |
 | `caudalis_signs` with `silent` or `faulty` | node | over 0 |
 | `caudalis_bus_connected`, `caudalis_node_silent_seconds` | node | 0, or over 5 |
+| `caudalis_lease_store_answers` | node | 0. The others go on, but one or two more losses leave nobody in control |
 | `caudalis_log_behind_seconds` | node | over 5 |
 | `caudalis_shadow_steps` with `mismatched` | node | over 0, and always before an upgrade |
 | `caudalis_road_refused` | node | 1. An ordinary staged change is `caudalis_road_waits` |

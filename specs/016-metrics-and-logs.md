@@ -73,6 +73,8 @@ way.
   device, epoch and sequence, with the operator who gave it.
 - [x] AC7: Metrics do not depend on how many signs or field processors there are, apart from their
   values.
+- [x] AC8 (INV-01): A node says which members of the lease store answer it. The lease manager asks only
+  until one does, so nobody noticed that a spare was used up.
 
 ## Plan
 
@@ -86,6 +88,7 @@ way.
 - **Merged** as pull request 17, 2026-12-24, 4838ad7.
 - **Done:** all steps, and what the review by a fresh agent found, mostly metrics that counted wrongly.
 - **Next:** Watch a real installation, and set the limits for alerts by what it shows.
+- AC8 came later, as part of milestone 18.
 - **Failing:** nothing.
 - **Blocked:** nothing.
 - Not done: the pages were not checked with `promtool`, only by our own test of the format.

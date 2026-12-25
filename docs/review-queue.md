@@ -342,7 +342,7 @@ value it takes one from the configuration.
   answers "not sent" for them. Those of operators and plans are kept until the tenure ends.
 - **Read first:** `forget` and `expire` in `crates/core/src/commands.rs`, then "The profile" in spec 018.
 
-## Late answers of a sign driver: pull request 25
+## Late answers of a sign driver: pull request 25, merged 2026-12-25 as 7b8fdbb
 
 - **Fixed:** while a driver hung, the answer to an old correction could count for a newer command. The agent then took
   the sign to be right, for up to about a second, and would have acknowledged a command for it without asking.
@@ -351,3 +351,11 @@ value it takes one from the configuration.
 - **Why no test saw it:** the test of the link did not tell it what the agent wants after a failure, as the agent
   does, and looked only at how things end. Now it does both, after every step.
 - **Read first:** `on_answer` in `crates/fp-agent/src/driver_link.rs`.
+
+## Members of the lease store that do not answer: pull request 26
+
+- **Added:** the metric `caudalis_lease_store_answers`, for each member at each node. The lease manager asks only
+  until one member answers, so nobody noticed that the others were gone until the last spare was. Each node reads
+  the lease from each member every 5 s for it. Nothing decides by it.
+- **Confirm:** that a metric is enough. It could be an alarm for operators too, but they can do nothing about it.
+- **Read first:** `crates/node/src/members.rs`.

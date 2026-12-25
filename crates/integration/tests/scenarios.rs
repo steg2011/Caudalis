@@ -515,6 +515,19 @@ fn inv_19_the_metrics_tell_what_happens() {
         }
     }
     assert!((1.0..15.0).contains(&number(holder, "caudalis_control_left_seconds")));
+    // The machine of a node has a member of the lease store too.
+    let member = |from: &str, of: &str| {
+        let url = &lab.etcd_seen_from(from)[usize::from(from != of)];
+        number(
+            from,
+            &format!(r#"caudalis_lease_store_answers{{member="{url}"}}"#),
+        )
+    };
+    let site = site_of(holder);
+    let neighbour = site.into_iter().find(|node| *node != holder).unwrap();
+    lab.wait_until("all members are known to answer", seconds(10), || {
+        member(neighbour, neighbour) + member(neighbour, holder) == 2.0
+    });
 
     let operators = lab.operate("speed1", Duration::from_millis(50));
     let commands = |node: &str, result: &str| {
@@ -556,4 +569,8 @@ fn inv_19_the_metrics_tell_what_happens() {
         of("caudalis_node_silent_seconds") > 2.0 && of("caudalis_bus_connected") == 0.0
     });
     assert_eq!(number(next, "caudalis_in_control"), 1.0);
+    lab.wait_until("a member of the store is missed", seconds(10), || {
+        member(neighbour, holder) == 0.0
+    });
+    assert_eq!(member(neighbour, neighbour), 1.0);
 }

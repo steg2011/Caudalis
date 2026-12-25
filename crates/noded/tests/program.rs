@@ -42,6 +42,7 @@ fn a_node_that_is_alone_lives_and_is_not_ready() {
         r#"caudalis_bus_connected{node="a1"} 0"#,
         r#"caudalis_bus_connected{node="b1"} 0"#,
         r#"caudalis_field_processors{state="connected"} 0"#,
+        r#"caudalis_lease_store_answers{member="http://127.0.0.1:3"} 0"#,
         "caudalis_log_behind_seconds 0",
         "caudalis_road_refused 0",
         "caudalis_road_waits 0",

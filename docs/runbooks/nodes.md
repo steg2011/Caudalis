@@ -47,13 +47,16 @@ Tried by: `inv_26_active_site_loss`, `inv_26_active_site_isolated`, `inv_22_the_
 
 The witness, or `caudalis-etcd` on a machine whose node goes on.
 
-**By itself.** Nothing is seen. Four members are enough, and **neither an alarm nor a metric of ours tells
-that the spare is used up**. So check all five each day, with `endpoint status` as in
-[Nobody is in control](nobody-in-control.md#find-the-reason) or by watching the metrics of etcd.
+**By itself.** Four members are enough, so control goes on, and **operators see nothing: no alarm tells that a
+spare is used up**. `caudalis_lease_store_answers` is 0 for this member at every node that cannot reach it. If it is 0
+at one node only, that node is cut off from it. If nobody collects the metrics, check all five each day with
+`endpoint status` as in [Nobody is in control](nobody-in-control.md#find-the-reason).
 
 **Do.** Bring it back with its disk, or [replace it](#replace-a-node). Until then, stop no other machine.
 
-Tried by: `inv_27_losses_that_change_nothing`
+**It worked if** `caudalis_lease_store_answers` is 1 for it at every node.
+
+Tried by: `inv_27_losses_that_change_nothing`, `inv_19_the_metrics_tell_what_happens`
 
 ## The bus of a node has failed
 

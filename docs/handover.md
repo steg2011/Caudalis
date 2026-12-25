@@ -39,7 +39,7 @@ spec that you work on.
 | M15 Field hardening | 015 | 16 | Merged as 28a87f2 |
 | M16 Metrics, logs | 016 | 17 | Merged as 4838ad7 |
 | M17 Runbooks | 017 | 18 | Merged as 1ea15d8 |
-| M18 Strengthening | 018 | 21 to 25 | Steps 1, 3 and 4 of 5 |
+| M18 Strengthening | 018 | 21 to 26 | Steps 1, 3 and 4 of 5 |
 
 `docs/review-queue.md` says what each brought, what to confirm, and lists the pull requests that belong to no
 milestone.
@@ -77,12 +77,14 @@ messages cut down to an earlier schema, because there is no previous release (00
   both releases. Somebody has to decide how such a change goes live.
 - INV-13 can be broken for a while by a sign that was skipped by a plan and then comes back (003 A16). An alarm
   tells of it.
-- Nothing of ours tells that a member of the lease store is missing while there is still a quorum.
+- A missing member of the lease store shows in the metric `caudalis_lease_store_answers` only. Operators and `caudalis
+  status` say nothing of it.
 - In the runbooks, "Three members are lost for good", "Both sites are gone", "Change an authority", "Replace a
   node" and "Replace a field processor" have been checked by reading only.
 - Users and plan rules are not versioned, though ADR 0008 lists them (011 A2).
 - The event log is never trimmed. What that costs is in "The profile" in spec 018.
-- `Cargo.lock` was not audited for advisories.
+- `Cargo.lock` was compared with the advisories of OSV for crates.io on 2026-12-25: 273 packages, none with a known
+  one. Nothing repeats that by itself.
 
 ## What to do next, in this order
 
