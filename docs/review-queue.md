@@ -43,9 +43,6 @@ value it takes one from the configuration.
 | Question | What the code does now |
 | --- | --- |
 | Break-glass procedure to force one site active | Nothing. A site without the other site and the witness stays passive. |
-| Claim hold time when both sites are unreachable | `claim_hold` in `AgentConfig`. Provisional default 60 s, `PROVISIONAL_CLAIM_HOLD`. |
-| Plan acknowledgement timeout | `plan_timeout` in `SiteConfig`. Provisional default 3 s, `PROVISIONAL_PLAN_TIMEOUT`. |
-| How long the algorithm slot is kept then (not listed in `docs/architecture.md`, but no document gives it) | `algorithm_timeout` in `AgentConfig`. Provisional default 20 s, `PROVISIONAL_ALGORITHM_TIMEOUT`. |
 | Who may sign plugins | Nothing. Plugins exist since M7 and are not signed. |
 | Operator identity and sessions | A list of names, roles and token hashes in each node's configuration (spec 008, A5). No sessions, no local break-glass accounts. |
 | Replication and failover of the database (ADR 0008 asks for both and names no product) | Nothing. A node reads from the first server that answers (spec 011, A3). |
@@ -415,6 +412,14 @@ value it takes one from the configuration.
 - **Confirm:** 019 A13 and A14, found when limits by place (spec 031) met blank signs: a new plan lights a blank sign at
   which its limit is back to normal. Before that, traffic could meet 40 straight after 70.
 - **Read first:** `crates/core/src/site/blank.rs`, then `change` and `on_connect` in `crates/fp-agent/src/agent.rs`.
+
+## The timers, spec 020: pull request 38
+
+- **Changed:** the defaults that ADR 0016 decides. Algorithm hold 60 s (it was 20), plan timeout 5 s (it was 3),
+  claim hold 60 s as before. They are no longer called provisional.
+- **Confirm:** 020 A1. An algorithm's value and the claims now go at the same moment, so nobody ever sees the
+  fallback of a sign, unless `algorithm-timeout` is set shorter than `claim-hold`.
+- **Read first:** `inv_16_33_everything_is_held_for_a_minute` in `crates/sim/tests/plans.rs`.
 
 ## The South Eastern Freeway, step 1 of spec 030, the data and the road: pull request 34, merged 2026-12-25 as b33bd19
 

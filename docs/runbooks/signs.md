@@ -36,9 +36,9 @@ Tried by: `inv_19_the_metrics_tell_what_happens`
 
 ## A cabinet is silent
 
-**By itself.** Its signs keep what they show. When it hears neither site, the last speed of an algorithm
-goes after 20 seconds (`algorithm-timeout`) and gives way to the fallback, and plans and overrides go
-after 60 seconds (`claim-hold`). Then **every sign is blank**, which is on purpose: nobody knows what it should
+**By itself.** Its signs keep what they show. When it hears neither site, everything that the centre
+has set goes after 60 seconds: the speeds of algorithms (`algorithm-timeout`) and plans and overrides
+(`claim-hold`). Then **every sign is blank**, which is on purpose: nobody knows what it should
 show (ADR 0013). Local maintenance stays.
 Measurements wait for an hour (`buffer`) and come later.
 

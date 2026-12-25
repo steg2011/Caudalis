@@ -24,8 +24,8 @@ mod telemetry;
 
 pub use acceptance::{Applied, Refusal, accept};
 pub use agent::{
-    Agent, AgentConfig, AgentEvent, DeviceConfig, DeviceKind, MaintenanceError,
-    PROVISIONAL_ALGORITHM_TIMEOUT, PROVISIONAL_CLAIM_HOLD, StartError,
+    ALGORITHM_HOLD, Agent, AgentConfig, AgentEvent, CLAIM_HOLD, DeviceConfig, DeviceKind,
+    MaintenanceError, StartError,
 };
 pub use config::{Program, read_config};
 pub use displays::Displays;

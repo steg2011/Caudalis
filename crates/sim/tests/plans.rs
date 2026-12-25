@@ -29,7 +29,13 @@ fn blank() -> OutputValue {
 
 /// The fixture road, with a node in control that has heard from every sign.
 fn corridor() -> World {
-    let mut world = World::new(WorldConfig::corridor(LinkProfile::steady(20)), 1);
+    corridor_with(|_| {})
+}
+
+fn corridor_with(change: impl FnOnce(&mut WorldConfig)) -> World {
+    let mut config = WorldConfig::corridor(LinkProfile::steady(20));
+    change(&mut config);
+    let mut world = World::new(config, 1);
     world.run_for(seconds(2));
     world
 }
@@ -147,7 +153,7 @@ fn inv_19_the_alarm_names_every_sign_that_has_not_confirmed() {
     // fp4 has gantries 7 and 8, fp3 has 5 and 6.
     world.set_cut(&all_nodes(), &["fp4".into()], true);
     for node in all_nodes() {
-        let slow = LinkProfile::steady(2_000);
+        let slow = LinkProfile::steady(2_800);
         world.net.set_link(&node, &"fp3".into(), slow);
     }
     let confirmed_at = world.history().entries.last().unwrap().at;
@@ -171,7 +177,7 @@ fn inv_19_the_alarm_names_every_sign_that_has_not_confirmed() {
         .iter()
         .find(|e| matches!(e.event, Event::Alarm { .. }));
     let waited = raised.unwrap().at.since(confirmed_at);
-    assert!((seconds(3)..seconds(4)).contains(&waited), "{waited:?}");
+    assert!((seconds(5)..seconds(6)).contains(&waited), "{waited:?}");
     // The slow ones got there. The others never will.
     let partial = PlanStatus::PartiallyApplied(silent);
     assert_eq!(status(&world, &plan), Some(partial));
@@ -183,7 +189,7 @@ fn inv_14_a_blocked_frame_is_reported_against_the_plan() {
     let mut world = corridor();
     world.block_sign(&"s7".into(), true);
     let (proposal, plan) = respond(&mut world);
-    world.run_for(seconds(4));
+    world.run_for(seconds(6));
     let raised = alarms(&world);
     let [
         Alarm::Rejected {
@@ -249,7 +255,8 @@ fn inv_15_a_restart_in_the_middle_of_a_plan() {
 /// AC8: both sites gone. The simulator's timeouts are 20 s and 60 s.
 #[test]
 fn inv_16_both_sites_unreachable() {
-    let mut world = corridor();
+    // Shorter than the other hold, so that the fallback is seen.
+    let mut world = corridor_with(|config| config.algorithm_timeout = seconds(20));
     world.algorithm_command(&"s1".into(), Some(kmh(70)));
     world.operator_command(&"s2".into(), kmh(50));
     let (proposal, _) = respond(&mut world);
@@ -276,6 +283,27 @@ fn inv_16_both_sites_unreachable() {
     let node = world.controller().unwrap();
     assert_eq!(world.active_plans(&node), []);
     world.record_knowledge();
+    assert_eq!(check(&world.finish()), []);
+}
+
+/// Spec 020, AC3: with the defaults (ADR 0016).
+#[test]
+fn inv_16_33_everything_is_held_for_a_minute() {
+    let mut world = corridor();
+    world.algorithm_command(&"s1".into(), Some(kmh(70)));
+    world.operator_command(&"s2".into(), kmh(50));
+    let (proposal, _) = respond(&mut world);
+    world.run_for(seconds(1));
+    world.set_cut(&all_nodes(), &world.field_names(), true);
+    world.run_for(seconds(60));
+    assert_eq!(world.showing("s1"), Some(kmh(70)));
+    assert_eq!(world.showing("s2"), Some(kmh(50)));
+    assert!(shows_plan(&world, &proposal));
+    // The sessions take 2 s to be given up.
+    world.run_for(seconds(3));
+    for sign in ["s1", "s2", "s6", "s7", "s8"] {
+        assert_eq!(world.showing(sign), Some(blank()), "{sign}");
+    }
     assert_eq!(check(&world.finish()), []);
 }
 

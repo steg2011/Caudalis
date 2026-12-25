@@ -28,6 +28,6 @@ pub use projection::Projection;
 pub use replica::{Replica, ReplicaConfig};
 pub use shadow::ShadowCounts;
 pub use site::{
-    Alarm, ClearError, CommandError, ConfirmError, HandoverError, PROVISIONAL_PLAN_TIMEOUT,
-    PlanStatus, ProbeError, ProposalId, ProposeError, RoadSource, SiteConfig, SiteCore, Staged,
+    Alarm, ClearError, CommandError, ConfirmError, HandoverError, PLAN_TIMEOUT, PlanStatus,
+    ProbeError, ProposalId, ProposeError, RoadSource, SiteConfig, SiteCore, Staged,
 };

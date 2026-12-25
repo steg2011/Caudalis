@@ -304,6 +304,7 @@ With both sites unreachable, the field processor moves the algorithm slot to loc
 In one crate:
 
 - `fp-agent` inv_16_33_signs_are_blank_after_the_hold_until_a_site_knows_better
+- `fp-agent` inv_16_33_two_holds_that_end_together_blank_the_sign_at_once
 - `fp-agent` inv_16_a_site_that_returns_in_time_changes_nothing
 - `fp-agent` inv_16_an_agent_that_stops_again_and_again_gives_up_all_the_same
 - `fp-agent` inv_16_an_unsettled_command_is_given_up_with_the_rest
@@ -316,6 +317,7 @@ In simulation:
 
 - `sim` inv_15_16_restarts_do_not_stop_the_clock
 - `sim` inv_16_33_a_cabinet_that_was_alone_for_too_long_is_blank_until_the_plan_ends
+- `sim` inv_16_33_everything_is_held_for_a_minute
 - `sim` inv_16_both_sites_unreachable
 
 Against real servers:
@@ -655,6 +657,7 @@ In one crate:
 - `core` inv_33_a_sign_that_lost_its_part_of_a_plan_is_blank
 - `core` inv_33_unknown_signs_show_defaults_once_the_log_has_been_compared
 - `fp-agent` inv_16_33_signs_are_blank_after_the_hold_until_a_site_knows_better
+- `fp-agent` inv_16_33_two_holds_that_end_together_blank_the_sign_at_once
 - `fp-agent` inv_29_33_a_site_of_the_previous_release_leaves_no_sign_blank
 - `fp-agent` inv_33_a_dark_sign_takes_blank_and_never_shows_its_default
 - `fp-agent` inv_33_a_field_processor_with_nothing_saved_starts_blank
@@ -664,4 +667,5 @@ In simulation:
 
 - `sim` inv_13_33_a_skipped_sign_that_returns_is_blank_until_the_plan_ends
 - `sim` inv_16_33_a_cabinet_that_was_alone_for_too_long_is_blank_until_the_plan_ends
+- `sim` inv_16_33_everything_is_held_for_a_minute
 - `sim` inv_33_new_cabinets_are_blank_until_a_site_is_in_control

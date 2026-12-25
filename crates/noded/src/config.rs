@@ -235,18 +235,26 @@ fn identifier<'a>(line: &Line, word: &'a str) -> Result<&'a str, BadSettings> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use caudalis_core::PROVISIONAL_PLAN_TIMEOUT;
     use proptest::prelude::*;
 
     use super::*;
 
+    const EXAMPLE: &str = include_str!("../../../deploy/config/node.conf");
+
+    /// Spec 020, AC1.
+    #[test]
+    fn the_timers_are_those_of_adr_0016() {
+        let site = read_config(EXAMPLE).unwrap().node.site;
+        assert_eq!(site.plan_timeout, Duration::from_secs(5));
+        assert!(EXAMPLE.contains("\n#plan-timeout 5s\n"));
+    }
+
     /// AC1.
     #[test]
     fn the_example_is_read() {
-        let program = read_config(include_str!("../../../deploy/config/node.conf")).unwrap();
+        let program = read_config(EXAMPLE).unwrap();
         assert_eq!(program.node.id, "a1".into());
         assert_eq!((program.node.nodes.len(), program.node.etcd.len()), (4, 5));
-        assert_eq!(program.node.site.plan_timeout, PROVISIONAL_PLAN_TIMEOUT);
         assert!(!program.node.site.lab);
     }
 

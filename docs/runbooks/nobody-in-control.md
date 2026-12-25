@@ -39,9 +39,8 @@ simulator by `without_a_quorum_nobody_is_in_control`.
 
 ## Both sites are gone
 
-**By itself.** Cabinets hear nobody. After 20 seconds their signs drop what algorithms have set, and after
-60 seconds (`claim-hold`) **everything else from the centre: plans, closed lanes and what operators have
-set**. Then they are blank, which is on purpose: nobody knows what they should show (ADR 0013). Only what
+**By itself.** Cabinets hear nobody. After 60 seconds (`claim-hold` and `algorithm-timeout`) their signs drop
+**everything from the centre: plans, closed lanes, and what operators and algorithms have set**. Then they are blank, which is on purpose: nobody knows what they should show (ADR 0013). Only what
 somebody sets at the cabinet stays. When a node is in control again, signs that are part of no plan show their
 defaults within 15 seconds.
 
@@ -63,8 +62,8 @@ One that is left has everything, but may not decide alone. This makes it do so. 
 some of the others still run elsewhere makes two lease stores, and **two nodes in control**. So two
 people do it, and first make sure that the lost machines are off.
 
-Leave `caudalis-node` running everywhere. Without any node the signs drop what algorithms have set after
-20 seconds, and plans and overrides after 60.
+Leave `caudalis-node` running everywhere. Without any node the signs drop everything that the centre has set
+after 60 seconds, and go blank.
 
 1. Compare the members that are left with `endpoint status` as above: take the one with the higher RAFT
    TERM, and if that is the same, with the higher RAFT INDEX. The other may lack the last change. Then stop

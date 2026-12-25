@@ -9,10 +9,7 @@ use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{DeviceId, SiteId};
 
 use crate::host::FieldConfig;
-use crate::{
-    AgentConfig, DeviceConfig, DeviceKind, DriversConfig, PROVISIONAL_ALGORITHM_TIMEOUT,
-    PROVISIONAL_CLAIM_HOLD,
-};
+use crate::{ALGORITHM_HOLD, AgentConfig, CLAIM_HOLD, DeviceConfig, DeviceKind, DriversConfig};
 
 const NONE: Duration = Duration::ZERO;
 const SECOND: Duration = Duration::from_secs(1);
@@ -54,8 +51,8 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
         id: "".into(),
         devices: BTreeMap::new(),
         expiry_tolerance: Duration::ZERO,
-        algorithm_timeout: PROVISIONAL_ALGORITHM_TIMEOUT,
-        claim_hold: PROVISIONAL_CLAIM_HOLD,
+        algorithm_timeout: ALGORITHM_HOLD,
+        claim_hold: CLAIM_HOLD,
         snapshot_every: Duration::from_secs(5),
     };
     for line in read_settings(text)? {
@@ -224,13 +221,24 @@ mod tests {
 
     const EXAMPLE: &str = include_str!("../../../deploy/config/fp-agent.conf");
 
+    /// Spec 020, AC1.
+    #[test]
+    fn the_timers_are_those_of_adr_0016() {
+        let agent = read_config(EXAMPLE).unwrap().field.agent;
+        let minute = Duration::from_secs(60);
+        assert_eq!(
+            (agent.claim_hold, agent.algorithm_timeout),
+            (minute, minute)
+        );
+        assert!(EXAMPLE.contains("\n#algorithm-timeout 60s\n#claim-hold 60s\n"));
+    }
+
     /// AC1.
     #[test]
     fn the_example_is_read() {
         let program = read_config(EXAMPLE).unwrap();
         assert_eq!(program.field.agent.id, "fp1".into());
         assert_eq!(program.field.sites.len(), 2);
-        assert_eq!(program.field.agent.claim_hold, PROVISIONAL_CLAIM_HOLD);
         let sign = &program.field.agent.devices["speed1"];
         assert_eq!(sign.default, Value::SpeedKmh(100).into());
         assert_eq!(sign.fallback, Some(Value::SpeedKmh(80).into()));

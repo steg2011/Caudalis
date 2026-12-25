@@ -126,6 +126,10 @@ impl Bench {
     }
 
     fn start(&self, now: u64) -> Agent<Bench, Bench> {
+        self.start_with(now, ALGORITHM_TIMEOUT)
+    }
+
+    fn start_with(&self, now: u64, algorithm_timeout: u64) -> Agent<Bench, Bench> {
         let device = |kind, default, fallback| DeviceConfig {
             kind,
             default,
@@ -145,7 +149,7 @@ impl Bench {
                 ("m1".into(), device(DeviceKind::Message, text(""), None)),
             ]),
             expiry_tolerance: Duration::ZERO,
-            algorithm_timeout: Duration::from_millis(ALGORITHM_TIMEOUT),
+            algorithm_timeout: Duration::from_millis(algorithm_timeout),
             claim_hold: Duration::from_millis(HOLD),
             snapshot_every: Duration::from_secs(5),
         };
@@ -443,6 +447,28 @@ fn inv_16_loss_of_both_sites() {
     assert_eq!(bench.showing("m1"), blank());
     // Once each.
     assert_eq!(agent.on_tick(at(gone + 2 * HOLD)), []);
+}
+
+/// Spec 020, AC2: the holds of ADR 0016 end together, and the fallback of s1 is not seen.
+#[test]
+fn inv_16_33_two_holds_that_end_together_blank_the_sign_at_once() {
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
+    let mut agent = bench.start_with(0, HOLD);
+    agent.on_connect(at(0), "a".into(), true);
+    apply(&mut agent, &centre.algorithm("s1", Some(kmh(80))));
+    agent.on_disconnect(at(0), &"a".into());
+    assert_eq!(agent.on_tick(at(HOLD - 1)), []);
+    assert_eq!(bench.showing("s1"), kmh(80));
+    let changes = bench.changes();
+    let events = [AgentEvent::AlgorithmTimedOut, AgentEvent::HoldExpired];
+    assert_eq!(agent.on_tick(at(HOLD)), events);
+    let of_s1 = |change: &&(DeviceId, OutputValue)| change.0 == "s1".into();
+    let shown: Vec<_> = bench.0.borrow().changes[changes..]
+        .iter()
+        .filter(of_s1)
+        .map(|(_, value)| value.clone())
+        .collect();
+    assert_eq!(shown, [blank()]);
 }
 
 /// ADR 0013, case 2: a sign that shows its default says that all is well, and nobody knows that.
