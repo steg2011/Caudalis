@@ -1,6 +1,6 @@
 # Spec 018: Strengthening
 
-- Branch: `m18/strengthen`
+- Branches: `m18/strengthen` for step 1, then one for each step
 - Status: In progress
 - ADRs relied on: 0002, 0003, 0004, 0007
 
@@ -28,7 +28,8 @@ put right.
   `just storm`, because it takes the whole machine.
 - A4. A lease store that has lost its data starts again at epoch 1, and every cabinet would refuse
   every command from then on (INV-05). So a node that asks for the lease says which epoch it has seen
-  last, by its own log and tenures, and the store never gives out one that is not higher. Nobody has
+  last, by its own log and tenures and by what it has read in the store about other holders, and the
+  store never gives out one that is not higher. Nobody has
   to do anything then.
 - A5. If a cabinet has seen a higher epoch all the same, it says so when it refuses a command. The node
   in control tells operators that, and does nothing else: a cabinet is less trusted than a node (ADR
@@ -69,11 +70,11 @@ put right.
 
 ## Handoff
 
-- **Done:** step 1, the epoch after a loss. `just check` (491 passed) and `just integration` (40 passed).
-- **Next:** a review of step 1 by a fresh agent, because it changes `crates/lease`, and then step 2. The run
-  was ended here on purpose, so steps 2 to 5 have not been started.
+- **Done:** step 1, the epoch after a loss, as pull request 21. A review by a session that had not
+  written it found that an epoch without events was still forgotten (A4), which pull request 22 repairs.
+- **Next:** step 2, together with the audit in `docs/audit.md`.
 - **Failing:** nothing.
-- **Blocked:** the merge, until GitHub Actions runs.
+- **Blocked:** nothing.
 - For step 4, seen while reading and not measured: each tick of the node in control looks at every command that
   it has sent in its tenure (`CommandDesk::on_tick`), and at every plan and override, deleted ones too; the event log
   is never trimmed; `Corridor` messages grow with it; an agent saves twice for each command.

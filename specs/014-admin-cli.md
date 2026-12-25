@@ -102,8 +102,8 @@ every time that control goes to something newer, and there is no way around it i
 
 ## Handoff
 
-- **Open** as pull request 15, on 14.
+- **Merged** as pull request 15, 2026-12-24, ebd22d9.
 - **Done:** all steps, and what the review by a fresh agent found.
-- **Next:** merge. Decide `shadow-steps` (A4).
+- **Next:** Decide `shadow-steps` (A4).
 - **Failing:** nothing.
-- **Blocked:** the merge. GitHub Actions does not start because of the billing of the account.
+- **Blocked:** nothing.

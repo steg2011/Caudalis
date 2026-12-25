@@ -344,6 +344,7 @@ fn every_tenure_and_every_lost_race_uses_up_a_lease_id() {
     let taken = StoreOutcome::Held {
         lease: caudalis_lease::LeaseId(7),
         site: "a".into(),
+        epoch: 4,
     };
     answer(&mut node, taken);
     let granted = StoreOutcome::Granted {
@@ -464,4 +465,29 @@ fn inv_04_a_node_remembers_the_epoch_for_the_store() {
         }
     }
     assert_eq!(epoch, Some(8));
+}
+
+/// A node on standby reads who holds the lease. That is how it learns of an epoch in which nothing
+/// happened that it would hear of otherwise.
+#[test]
+fn inv_04_a_node_on_standby_remembers_the_epochs_of_others() {
+    let mut store = MemoryStore::default();
+    let (mut holder, mut other) = (manager(0, &steady()), manager(2, &steady()));
+    for tenure in 1..=3 {
+        let from = tenure * 10_000;
+        let taken = first(&mut [&mut holder], &mut store, from);
+        let (_, taken) = taken.unwrap();
+        for now in (taken..taken + 1_000).step_by(10) {
+            assert_eq!(drive(&mut other, &mut store, at(now)), None);
+        }
+        // It dies, and starts again.
+        holder = manager(0, &steady());
+    }
+    let mut store = MemoryStore::default();
+    let mut nodes = [&mut other];
+    assert!(first(&mut nodes, &mut store, 40_000).is_some());
+    assert_eq!(
+        other.authority(other.fence_at().unwrap() - Duration::from_millis(1)),
+        Some(4)
+    );
 }

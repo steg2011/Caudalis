@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use caudalis_lease::{LeaseId, Scope, StoreOp, StoreOutcome, StoreRequest};
@@ -60,8 +61,27 @@ impl WriteLimit {
     }
 }
 
+/// The highest epoch of a plugin's lease that this node has heard of. A system outside may compare
+/// epochs, and would refuse every instance if they began again after a loss of the lease store
+/// (INV-04).
+#[derive(Debug, Default)]
+pub(crate) struct SeenEpoch(AtomicU64);
+
+impl SeenEpoch {
+    /// Takes in what the store said.
+    pub(crate) fn hear(&self, outcome: &StoreOutcome) {
+        if let StoreOutcome::Held { epoch, .. } | StoreOutcome::Granted { epoch, .. } = outcome {
+            self.0.fetch_max(*epoch, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn get(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// What to ask of the lease store for a plugin (spec 007, A7). `None` if the request makes no
-/// sense.
+/// sense. A new epoch will be above `seen`.
 ///
 /// Whatever the plugin says, this is about its own lease, and the node speaks for itself.
 pub(crate) fn to_store(
@@ -69,6 +89,7 @@ pub(crate) fn to_store(
     node: &NodeId,
     site: &SiteId,
     sites: &BTreeSet<SiteId>,
+    seen: &SeenEpoch,
     request: &LeaseRequest,
 ) -> Option<StoreRequest> {
     if request.lease == 0 {
@@ -82,8 +103,7 @@ pub(crate) fn to_store(
             node: node.clone(),
             site: site.clone(),
             ttl: Duration::from_millis(acquire.ttl_ms.into()),
-            // Nothing outside the programs of the plugin depends on this epoch.
-            above: 0,
+            above: seen.get(),
         },
         Operation::Acquire(_) => return None,
         Operation::Renew(renew) => StoreOp::Renew {
@@ -119,7 +139,7 @@ pub(crate) fn to_answer(
                 .map(|site| site.as_str().to_owned())
                 .unwrap_or_default(),
         }),
-        StoreOutcome::Held { lease, site } => Outcome::Held(LeaseHeld {
+        StoreOutcome::Held { lease, site, .. } => Outcome::Held(LeaseHeld {
             by_you: lease == lease_id(plugin, request.lease),
             site_id: site.as_str().to_owned(),
         }),
@@ -147,6 +167,15 @@ mod tests {
     use super::*;
 
     fn asked(plugin: &str, lease: u64, operation: Option<Operation>) -> Option<StoreRequest> {
+        asked_after(&SeenEpoch::default(), plugin, lease, operation)
+    }
+
+    fn asked_after(
+        seen: &SeenEpoch,
+        plugin: &str,
+        lease: u64,
+        operation: Option<Operation>,
+    ) -> Option<StoreRequest> {
         let request = LeaseRequest {
             request: 7,
             instance: 8,
@@ -154,7 +183,7 @@ mod tests {
             operation,
         };
         let sites = ["a".into(), "b".into()].into();
-        to_store(plugin, &"a1".into(), &"a".into(), &sites, &request)
+        to_store(plugin, &"a1".into(), &"a".into(), &sites, seen, &request)
     }
 
     fn acquire(ttl_ms: u32) -> Option<Operation> {
@@ -251,6 +280,32 @@ mod tests {
         assert_eq!(asked("p", 5, renew).unwrap().op, expected);
     }
 
+    /// As for the nodes (spec 018, A4): the store may have forgotten what this node remembers.
+    #[test]
+    fn inv_04_the_epoch_of_a_plugin_is_above_all_that_the_node_knows_of() {
+        let seen = SeenEpoch::default();
+        let above = || match asked_after(&seen, "p", 1, acquire(2_000)).unwrap().op {
+            StoreOp::Acquire { above, .. } => above,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(above(), 0);
+        let remaining = Duration::from_secs(2);
+        seen.hear(&StoreOutcome::Granted {
+            epoch: 4,
+            remaining,
+        });
+        assert_eq!(above(), 4);
+        let held = |epoch| StoreOutcome::Held {
+            lease: LeaseId(1),
+            site: "b".into(),
+            epoch,
+        };
+        seen.hear(&held(6));
+        seen.hear(&held(1));
+        seen.hear(&StoreOutcome::NotHeld);
+        assert_eq!(above(), 6);
+    }
+
     #[test]
     fn a_plugin_knows_its_own_lease() {
         let request = LeaseRequest {
@@ -261,6 +316,7 @@ mod tests {
             let outcome = StoreOutcome::Held {
                 lease: lease_id("p", by),
                 site: "b".into(),
+                epoch: 3,
             };
             to_answer("p", &request, outcome).outcome.unwrap()
         };

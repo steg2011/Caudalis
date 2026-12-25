@@ -117,9 +117,9 @@ and of operator events and the audit log not even that.
 
 ## Handoff
 
-- **Open** as pull request 13.
+- **Merged** as pull request 13, 2026-12-24, bcd7044.
 - **Done:** all of the plan. A node that has just started no longer says that its history is well before its
   database has answered. The lab test found that when the machine was busy.
-- **Next:** merge. Decide A8, how long to keep history.
+- **Next:** Decide A8, how long to keep history.
 - **Failing:** nothing.
-- **Blocked:** the merge. GitHub Actions does not start because of the billing of the account.
+- **Blocked:** nothing.

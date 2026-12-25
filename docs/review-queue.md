@@ -7,14 +7,21 @@ cost most to change later, or that affect what drivers see.
 
 Delete an entry once you have reviewed it.
 
-## Waiting for you: GitHub Actions does not start
+## Changes to `crates/lease` and to the acceptance of commands
 
-Since 2026-12-24 19:25 UTC GitHub refuses to start any job here: "recent account payments have
-failed or your spending limit needs to be increased". See Billing & plans in the settings of the
-account. Nothing is merged without CI, so from pull request 13 on the milestones are stacked, each
-on the one before. `just check`, `just integration` and `just lab-test` ran on the development
-machine instead, and each pull request says with what result. Once CI runs again, merge them oldest
-first.
+These need your sign-off (CLAUDE.md). Each repairs a defect that a failing test proved. Read them
+before anything else here.
+
+- **The epoch after the lease store has lost its data** (M18 step 1, pull request 21, by the first
+  session). It began again at 1, and every cabinet would have refused every command. In
+  `crates/lease`: `StoreOp::Acquire` has a field `above`, and the manager remembers the highest
+  epoch it knows of. Proved by `inv_04_05_the_epoch_goes_on_after_the_loss_of_the_store`.
+- **Epochs whose holder wrote no event** (pull request 22, by the second session). The change above
+  learned epochs from the event log only. A node that held the lease and did nothing but probe, or
+  run the algorithm, left no event. If it was then lost together with the store's data, its epoch
+  was given out again, for other commands. In `crates/lease`: `StoreOutcome::Held` tells the epoch of
+  the holder, and the manager remembers it. Proved by
+  `inv_04_05_an_epoch_without_events_is_not_given_out_again` (it gave the epochs 1, 2, 3, 4, 1).
 
 ## Open questions, with provisional defaults
 
@@ -202,7 +209,7 @@ value it takes one from the configuration.
 - **Read first:** `deploy/README.md` under Versions of the road, then `crates/core/src/course.rs`,
   `crates/noded/src/versions.rs` and `crates/db/src/assignment.rs`.
 
-## M12 History and audit log: pull request 13, open, waits for CI
+## M12 History and audit log: pull request 13, merged 2026-12-24 as bcd7044
 
 - **Added:** a TimescaleDB at each site with the operator events, an audit log, what every sign
   showed with its reason, and the measurements; a recorder in each node on a thread of its own;
@@ -215,7 +222,7 @@ value it takes one from the configuration.
   in the operator API).
 - **Read first:** `crates/db/src/history/`, then `crates/noded/src/recorder.rs`.
 
-## M13 Availability probe: pull request 14, open, waits for CI
+## M13 Availability probe: pull request 14, merged 2026-12-24 as 3a4613d
 
 - **Added:** a canary, which is a sign on no road; `POST /v1/probe` and the role `probe` in the
   operator API; the program `caudalis-probe`, one at each site, with a report of every day and every
@@ -228,7 +235,7 @@ value it takes one from the configuration.
   `CommandAck.via_site` and `Telemetry.sent_at_ms`.
 - **Read first:** `crates/probe/src/report.rs`, then `probe` in `crates/core/src/site.rs`.
 
-## M14 Admin CLI: pull request 15, open, waits for CI
+## M14 Admin CLI: pull request 15, merged 2026-12-24 as ebd22d9
 
 - **Added:** `caudalis status`, `caudalis handover SITE` and `caudalis upgrade`, with the gate of
   ADR 0011; the lab command `play upgrade`, and a lab test that plays an upgrade and the way back.
@@ -242,7 +249,7 @@ value it takes one from the configuration.
   assigned, ignored a node that did not answer, and let a node through that was deaf to its detectors.
 - **Read first:** `crates/cli/src/gate.rs`, then "Upgrades" in `deploy/README.md`.
 
-## M15 Field processor hardening: pull request 16, open, waits for CI
+## M15 Field processor hardening: pull request 16, merged 2026-12-24 as 28a87f2
 
 - **Added:** the time without a site is counted over restarts, so that an agent that restarts again
   and again still clears the algorithm slot; an hour of telemetry in memory for a site that cannot
@@ -256,7 +263,7 @@ value it takes one from the configuration.
 - **Read first:** "At a cabinet" in `deploy/README.md`, then `crates/fp-agent/src/cabinet.rs` and
   `outbox.rs`.
 
-## M16 Metrics and logs: pull request 17, open, waits for CI
+## M16 Metrics and logs: pull request 17, merged 2026-12-24 as 4838ad7
 
 - **Added:** a page of metrics at each node, agent and probe; the name of the program in every line
   of a log; three lines that tell the way of a command, with who asked for it; a warning before a
@@ -267,7 +274,7 @@ value it takes one from the configuration.
   The limits in the table are my guesses. Nobody has watched a real installation yet.
 - **Read first:** `crates/node/src/metrics.rs`, then "Metrics" in `deploy/README.md`.
 
-## M17 Runbooks: pull request 18, open, waits for CI
+## M17 Runbooks: pull request 18, merged 2026-12-24 as 1ea15d8
 
 - **Added:** `docs/runbooks/`, one page for each thing that goes wrong or is done on purpose, and a
   test that every alarm is explained there, that every name of a metric, command, file and test exists,
@@ -280,10 +287,29 @@ value it takes one from the configuration.
   store, a diagnosis that needed the quorum whose loss it was for, a change of authority that would have
   stopped the lease store, and nothing at all about the loss of both sites.
 
-## M18 Strengthening: branch `m18/strengthen`, not finished, no pull request
+## The first handover: pull request 19, merged 2026-12-24 as d1ad721
 
-- **Added:** only step 1 of 5. A node that asks for the lease names the highest epoch that it knows, and the store
+- **Added:** `docs/handover.md`, for whoever takes the repository over.
+
+## The lab waits for its database: pull request 20, merged 2026-12-24 as d651503
+
+- **Fixed:** the health check of the lab's database asked the socket, where a server answers that only
+  prepares the database. A lab test failed once in CI because of it. Only the lab changes.
+
+## M18 Strengthening, step 1: pull request 21, merged 2026-12-24 as 77cefcc
+
+- **Added:** a node that asks for the lease names the highest epoch that it knows, and the store
   never gives out one that is not higher. So a lease store that has lost its data no longer locks every cabinet
   out. A new alarm, `epoch_refused`, for when a cabinet knows a higher one all the same.
-- **Confirm:** 018 A4 and A5. It changes `crates/lease`, and **no fresh agent has reviewed it**.
+- **Confirm:** 018 A4 and A5. It changes `crates/lease`: see the top of this file.
 - **Read first:** `StoreOp::Acquire` in `crates/lease/src/store.rs`, then `on_ack` in `crates/core/src/site.rs`.
+
+## Epochs that nobody wrote down: pull request 22
+
+- **Fixed:** the second change at the top of this file. The same for the leases of plugins, in
+  `crates/node`: the SDK has systems outside compare a plugin's epoch, which began again at 1 after a loss.
+- **Left:** if every node restarts and the store has lost its data as well, an epoch without events
+  is still not known to anybody but the cabinets. The alarm `epoch_refused` tells of it.
+  The same goes for an epoch that was given out less than 150 ms before the loss, if its holder is lost too:
+  the others read the store that often.
+- **Read first:** `StoreOutcome::Held` in `crates/lease/src/store.rs`, then `crates/node/src/plugin_lease.rs`.

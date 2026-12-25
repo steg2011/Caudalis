@@ -58,6 +58,7 @@ impl MemoryStore {
             (StoreOp::Read, Some(tenure)) => StoreOutcome::Held {
                 lease: tenure.lease,
                 site: tenure.site.clone(),
+                epoch: record.epoch,
             },
             (StoreOp::Read, None) => StoreOutcome::Free {
                 reserved_for: record.reserved_for.clone(),
@@ -71,6 +72,7 @@ impl MemoryStore {
             (StoreOp::Acquire { .. }, Some(tenure)) => StoreOutcome::Held {
                 lease: tenure.lease,
                 site: tenure.site.clone(),
+                epoch: record.epoch,
             },
             (
                 StoreOp::Acquire {

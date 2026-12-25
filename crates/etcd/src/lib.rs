@@ -266,6 +266,7 @@ impl State {
             Some((lease, holder)) => StoreOutcome::Held {
                 lease: *lease,
                 site: SiteId::new(&holder.site_id),
+                epoch: holder.epoch,
             },
             None => StoreOutcome::Free {
                 reserved_for: self.reserved_for.clone(),

@@ -83,9 +83,9 @@ way.
 
 ## Handoff
 
-- **Open** as pull request 17, on 16.
+- **Merged** as pull request 17, 2026-12-24, 4838ad7.
 - **Done:** all steps, and what the review by a fresh agent found, mostly metrics that counted wrongly.
-- **Next:** merge. Watch a real installation, and set the limits for alerts by what it shows.
+- **Next:** Watch a real installation, and set the limits for alerts by what it shows.
 - **Failing:** nothing.
-- **Blocked:** the merge. GitHub Actions does not start because of the billing of the account.
+- **Blocked:** nothing.
 - Not done: the pages were not checked with `promtool`, only by our own test of the format.

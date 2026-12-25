@@ -75,7 +75,9 @@ fn answer(
         StoreOutcome::Free { reserved_for } => Outcome::Free(LeaseFree {
             reserved_for_site: reserved_for.map_or(String::new(), |s| s.as_str().into()),
         }),
-        StoreOutcome::Held { lease: held, site } => Outcome::Held(LeaseHeld {
+        StoreOutcome::Held {
+            lease: held, site, ..
+        } => Outcome::Held(LeaseHeld {
             by_you: held == lease,
             site_id: site.as_str().into(),
         }),
