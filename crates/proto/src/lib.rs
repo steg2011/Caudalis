@@ -64,6 +64,12 @@ pub mod api {
     include!(concat!(env!("OUT_DIR"), "/caudalis.api.v1.rs"));
 }
 
+/// What the demonstration can break, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod demo {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.demo.v1.rs"));
+}
+
 /// Encoded descriptors of the present schema.
 pub const SCHEMA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/current.bin"));
 

@@ -11,6 +11,7 @@ const LOG: &str = "caudalis/log/v1/log.proto";
 const LEASE: &str = "caudalis/lease/v1/lease.proto";
 const API: &str = "caudalis/api/v1/api.proto";
 const CABINET: &str = "caudalis/cabinet/v1/cabinet.proto";
+const DEMO: &str = "caudalis/demo/v1/demo.proto";
 const PLUGIN: &str = "caudalis/plugin/v1/plugin.proto";
 
 fn main() -> std::io::Result<()> {
@@ -36,7 +37,7 @@ fn main() -> std::io::Result<()> {
         .extern_path(".caudalis.log.v1", "crate::log")
         .enable_type_names()
         .file_descriptor_set_path(out.join("current.bin"))
-        .compile_protos(&[API, LEASE, PLUGIN, CABINET], &["proto"])?;
+        .compile_protos(&[API, LEASE, PLUGIN, CABINET, DEMO], &["proto"])?;
     let frozen = prost_build::Config::new().load_fds(&[FIELD, LOG], &["frozen"])?;
     std::fs::write(out.join("frozen.bin"), frozen.encode_to_vec())
 }
