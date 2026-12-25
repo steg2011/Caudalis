@@ -338,3 +338,11 @@ value it takes one from the configuration.
 - **Confirm:** a node forgets commands of the algorithm that are settled, but for the last 1,000. The API then
   answers "not sent" for them. Those of operators and plans are kept until the tenure ends.
 - **Read first:** `forget` and `expire` in `crates/core/src/commands.rs`, then "The profile" in spec 018.
+
+## Members of the lease store that do not answer: pull request 26
+
+- **Added:** the metric `caudalis_lease_store_answers`, for each member at each node. The lease manager asks only
+  until one member answers, so nobody noticed that the others were gone until the last spare was. Each node reads
+  the lease from each member every 5 s for it. Nothing decides by it.
+- **Confirm:** that a metric is enough. It could be an alarm for operators too, but they can do nothing about it.
+- **Read first:** `crates/node/src/members.rs`.
