@@ -59,7 +59,7 @@ put right.
 - [x] AC6 (INV-26): 5,000 field processors lose both sites at once and come back. The time until all are
   connected is measured, no node loses control or stops being ready because of it, and the canary
   is not interrupted for longer than 5 seconds after its own connection is back.
-- [ ] AC7: The node in control, a field processor and the simulator have been profiled under load. What
+- [x] AC7: The node in control, a field processor and the simulator have been profiled under load. What
   grows without end or takes an unreasonable share is fixed, or listed with its numbers.
 
 ## Plan
@@ -93,13 +93,33 @@ nearly halves the work of the server.
 A site needs servers that hold all sessions and have something to spare. Two hellos a second from each
 of 5,000 field processors took about one core of the bus and half a core of the nodes.
 
+## The profile
+
+2026-12-25, with `perf` for the programs and `callgrind` for the simulator.
+
+| What | Load | Found |
+| --- | --- | --- |
+| Node | 5,000 sessions at one site | Four nodes with their API and three field processors take 0.28 of a core. Most of it is the kernel's part of receiving and sending. No function of ours stands out. |
+| Field processor | the same, one command every 50 ms | About 1 % of that. |
+| A tick of the node in control, every 20 ms | 100,000 commands of the algorithm in a tenure | 0.5 ms, and rising with every command, for ever. **Fixed:** it looks only at what waits for an answer, and forgets settled commands of the algorithm but for the last 1,000. |
+| The same | 100,000 overrides that were released | 1.6 ms, and rising. **Fixed:** what was deleted is not looked at. After 10,000 it was 189 µs, and after 100 it was 1.1 µs. |
+| Simulator | random runs | Half of its time went into a number of the algorithm that is always the same, and a fifth into a list that nobody read. **Fixed:** 3.3 times as fast, with the same output to the byte. |
+
+What still grows, and may:
+
+- The event log is never trimmed. An event takes about 62 bytes. 100,000 of them, which is many months of busy operators, are
+  6 MB, and a node reads them in 0.1 s when it starts.
+- The hash over all entities takes 13 ms for 100,000, once every 5 s at the node in control. That holds up one
+  tick. At a million it would hold up six.
+- `Corridor` messages have every entity of a corridor. They are sent only when two nodes differ.
+- Commands of operators and of plans are kept for the whole tenure. People send too few to matter.
+- An agent saves twice for each command: before it acts and after. INV-15 and INV-05 need both.
+
 ## Handoff
 
-- **Done:** step 1, the epoch after a loss, as pull requests 21 and 22, and step 3, the storm.
-- **Next:** step 2, together with the audit in `docs/audit.md`. Then the profile, and then many seeds.
+- **Done:** step 1, the epoch after a loss, as pull requests 21 and 22; step 3, the storm, as pull request 23;
+  step 4, the profile, as pull request 24.
+- **Next:** step 2, together with the audit in `docs/audit.md`. Then many seeds.
 - **Failing:** nothing.
 - **Blocked:** nothing.
-- For step 4, seen while reading and not measured: each tick of the node in control looks at every command that
-  it has sent in its tenure (`CommandDesk::on_tick`), and at every plan and override, deleted ones too; the event log
-  is never trimmed; `Corridor` messages grow with it; an agent saves twice for each command.
 - For step 5: 1,500 seeds (3,960 runs) were clean on `m15/field-hardening`. No long run was made after that.

@@ -39,7 +39,7 @@ spec that you work on.
 | M15 Field hardening | 015 | 16 | Merged as 28a87f2 |
 | M16 Metrics, logs | 016 | 17 | Merged as 4838ad7 |
 | M17 Runbooks | 017 | 18 | Merged as 1ea15d8 |
-| M18 Strengthening | 018 | 21, 22, 23 | Steps 1 and 3 of 5 |
+| M18 Strengthening | 018 | 21, 22, 23, 24 | Steps 1, 3 and 4 of 5 |
 
 `docs/review-queue.md` says what each brought, what to confirm, and lists the pull requests that belong to no
 milestone.
