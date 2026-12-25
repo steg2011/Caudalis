@@ -379,7 +379,8 @@ impl<D: SignDriver + Send + 'static> FieldRunner<D> {
 enum Work<D> {
     /// A command, and the connection on which it came.
     Command(u64, Command),
-    Connected(Uptime, SiteId),
+    /// The site, and whether it settles what is unknown.
+    Connected(Uptime, SiteId, bool),
     Disconnected(Uptime, SiteId),
     Ask(Request<D>),
 }
@@ -461,8 +462,8 @@ impl<D: SignDriver> Worker<D> {
                 );
             }
             Work::Command(link, command) => self.commands.push_back((link, command)),
-            Work::Connected(at, site) => {
-                self.agent.on_connect(at, site);
+            Work::Connected(at, site, settles_unknown) => {
+                self.agent.on_connect(at, site, settles_unknown);
                 if let Some(shown) = self
                     .displays
                     .again(self.clock.now().wall, self.agent.boot())
@@ -620,8 +621,9 @@ impl<D> Sessions<D> {
             for site in &mut self.sites {
                 if site.session.on_welcome(now.uptime, welcome.session) {
                     info!(field_processor = %self.id, site = %site.id, node = welcome.node_id, "connected");
+                    let settles = welcome.settles_unknown;
                     self.worker
-                        .send(Work::Connected(now.uptime, site.id.clone()));
+                        .send(Work::Connected(now.uptime, site.id.clone(), settles));
                     let _ = self.events.send(FieldEvent::Session(site.id.clone(), true));
                 }
             }

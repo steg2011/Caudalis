@@ -120,7 +120,8 @@ impl RoadModel {
                 let shown = |c: char| c == '\n' || !c.is_control();
                 message && text.chars().count() <= MAX_TEXT && text.chars().all(shown)
             }
-            None => false,
+            // For the platform to ask for, and not for people (spec 019, A5).
+            Some(Value::Blank(_)) | None => false,
         }
     }
 }
@@ -162,6 +163,7 @@ mod tests {
             (text(""), [false, false, true, true]),
             (text("\u{7}"), [false; 4]),
             (text(&"X".repeat(501)), [false; 4]),
+            (OutputValue::blank(), [false; 4]),
             (OutputValue::default(), [false; 4]),
         ] {
             let shows = signs.each_ref().map(|sign| {

@@ -41,7 +41,9 @@ simulator by `without_a_quorum_nobody_is_in_control`.
 
 **By itself.** Cabinets hear nobody. After 20 seconds their signs drop what algorithms have set, and after
 60 seconds (`claim-hold`) **everything else from the centre: plans, closed lanes and what operators have
-set**. Then they show their defaults. Only what somebody sets at the cabinet stays.
+set**. Then they are blank, which is on purpose: nobody knows what they should show (ADR 0013). Only what
+somebody sets at the cabinet stays. When a node is in control again, signs that are part of no plan show their
+defaults within 15 seconds.
 
 **Do.**
 

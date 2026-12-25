@@ -64,6 +64,9 @@ pub struct WorldConfig {
     pub road: RoadModel,
     /// The machines that run another release, if any do.
     pub mix: Option<Mix>,
+    /// Whether the field processors start with nothing saved. If not, they have run before, and no
+    /// sign is blank.
+    pub new_cabinets: bool,
     /// How long a field processor alone keeps its algorithm slots.
     pub algorithm_timeout: Duration,
     /// How long a field processor alone keeps operator and plan claims.
@@ -160,6 +163,7 @@ impl WorldConfig {
             stations,
             road,
             mix: None,
+            new_cabinets: false,
             algorithm_timeout: PROVISIONAL_ALGORITHM_TIMEOUT,
             claim_hold: PROVISIONAL_CLAIM_HOLD,
             plan_timeout: PROVISIONAL_PLAN_TIMEOUT,
@@ -329,11 +333,25 @@ impl World {
                 net.set_link(&a.into(), &b.into(), link);
             }
         }
+        // The release before showed defaults from the start.
+        let mix = config.mix;
+        let new_cabinets = config.new_cabinets;
+        let is_new = |field: &FieldProcessorId| {
+            let release = mix.map(|mix| mix.release_of(&Endpoint::new(field.as_str())));
+            new_cabinets && release != Some(Release::Previous)
+        };
+        let settled = config.fields.keys().filter(|field| !is_new(field));
+        let settled: Vec<_> = settled.map(|f| Endpoint::new(f.as_str())).collect();
         for (field, devices) in config.fields {
             let stations = config.stations.get(&field).cloned().unwrap_or_default();
             for device in devices.keys().chain(&stations) {
                 routes.insert(device.clone(), field.clone());
             }
+            let disk = if is_new(&field) {
+                SimDisk::default()
+            } else {
+                SimDisk::settled(devices.keys())
+            };
             let node = FieldNode {
                 clock: NodeClock::default(),
                 config: AgentConfig {
@@ -347,7 +365,7 @@ impl World {
                 signs: SimSigns::default(),
                 detectors: SimDetectors::default(),
                 stations,
-                disk: SimDisk::default(),
+                disk,
                 crash_downtime: Duration::ZERO,
                 agent: None,
                 counter: None,
@@ -408,6 +426,10 @@ impl World {
             if let Some(node) = world.fields.get(&field) {
                 let config = node.config.clone();
                 world.record(Event::Configured(config));
+                if settled.contains(&field) {
+                    let field = field.clone();
+                    world.record(Event::RanBefore { field });
+                }
             }
             world.start_agent(&field);
         }
@@ -976,6 +998,11 @@ impl World {
                         .and_then(|r| r.slots.as_ref())
                         .into_iter()
                         .flat_map(|slots| &slots.plans)
+                        // One of the release before does not see what the claim is.
+                        .filter(|plan| {
+                            let value = plan.value.as_ref();
+                            value.is_some_and(|v| v.value.is_some() && !v.is_blank())
+                        })
                         .filter_map(|plan| plan.claim.as_ref())
                         .map(|claim| PlanId::new(&claim.plan_id))
                         .collect(),
@@ -1511,6 +1538,9 @@ impl World {
             let name = Endpoint::new(name);
             self.take_road(&name, site);
             let request = self.ask(&name, SiteCore::on_tick).flatten();
+            let decided = self.nodes.get_mut(&name);
+            let decided = decided.map(|node| node.core.take_dispatches());
+            self.dispatch(&name, decided.unwrap_or_default());
             self.look_at_entities(&name);
             if let Some(request) = request
                 && let Some(node) = self.nodes.get(&name)
@@ -1572,17 +1602,21 @@ impl World {
         };
         let site = NODES.iter().find(|(node, _)| *node == server.as_str());
         let site = SiteId::new(site.map_or("", |(_, site)| *site));
+        // The release before knew neither blank nor what ends it.
+        let old = |machine| self.release_of(machine) == Release::Previous;
+        let settles_unknown = !old(server) && !old(field);
         self.record(Event::Session {
             field: field.clone(),
             site: site.clone(),
             up,
+            settles_unknown,
         });
         if let Some(node) = self.fields.get_mut(field)
             && let Some(agent) = &mut node.agent
         {
             let clock = node.clock.uptime(self.start, self.now);
             if up {
-                agent.on_connect(clock, site);
+                agent.on_connect(clock, site, settles_unknown);
             } else {
                 agent.on_disconnect(clock, &site);
             }

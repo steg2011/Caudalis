@@ -1,6 +1,8 @@
 //! Spec 015, AC2 and AC3: somebody at the cabinet takes a sign over.
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -12,7 +14,7 @@ use std::time::Duration;
 use caudalis_fp_agent::cabinet::{Asked, Cabinet, ask, command};
 use caudalis_fp_agent::host::{FieldConfig, start};
 use caudalis_fp_agent::{
-    ControllerRejection, Detectors, Program, Reading, SignDriver, read_config,
+    ControllerRejection, Detectors, Program, Reading, SignDriver, StateStore, read_config,
 };
 use caudalis_host::{Clock, SystemClock};
 use caudalis_proto::cabinet::{Answer, Question};
@@ -76,10 +78,13 @@ fn with_agent(program: &Program, signs: &Signs, act: impl AsyncFnOnce()) {
     });
 }
 
+/// A directory with the state of a field processor that has run before.
 fn directory() -> PathBuf {
     let name = format!("caudalis-cabinet-{}", caudalis_host::random());
     let path = std::env::temp_dir().join(name);
     std::fs::create_dir(&path).unwrap();
+    let mut state = caudalis_fp_agent::StateFile(path.join("state"));
+    state.save(common::settled(&["s", "m", "l"])).unwrap();
     path
 }
 

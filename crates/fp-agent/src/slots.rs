@@ -29,13 +29,17 @@ pub struct Slots {
     pub algorithm: Option<OutputValue>,
     /// Set by the agent when both sites have been gone too long.
     pub local_fallback: Option<OutputValue>,
+    /// Nobody knows what the device should show if every slot is empty: blank then, and not its
+    /// default (ADR 0013). Only a site can say that nothing is missing.
+    pub unknown: bool,
 }
 
 impl Slots {
-    /// The value that drives the device: the highest occupied slot (INV-10). `None` if every
-    /// slot is empty.
+    /// The value that drives the device: the highest occupied slot (INV-10). If every slot is
+    /// empty, blank if nobody knows better (INV-33), or `None` for the default.
     pub fn resolve(&self) -> Option<OutputValue> {
-        self.highest().map(|(_, value)| value.clone())
+        let highest = self.highest().map(|(_, value)| value.clone());
+        highest.or_else(|| self.unknown.then(OutputValue::blank))
     }
 
     /// The highest occupied slot, and what it wants.
@@ -76,6 +80,7 @@ impl Slots {
             plans: plans.collect(),
             algorithm: self.algorithm.clone(),
             local_fallback: self.local_fallback.clone(),
+            unknown: self.unknown,
         }
     }
 
@@ -99,12 +104,14 @@ impl Slots {
             plans: plans.collect(),
             algorithm: slots.algorithm,
             local_fallback: slots.local_fallback,
+            unknown: slots.unknown,
         }
     }
 }
 
 /// The claim that counts in the response plan slot. The result does not depend on the order
-/// in which they arrived (INV-11, INV-31).
+/// in which they arrived (INV-11, INV-31). Blank says that a plan knows nothing of this sign, so
+/// it gives way to every plan that does (spec 019, A3).
 fn strongest(claims: &BTreeMap<PlanId, Claim>) -> Option<(&PlanId, &Claim)> {
     claims.iter().max_by_key(|(id, claim)| {
         let restriction = match &claim.value.value {
@@ -118,10 +125,11 @@ fn strongest(claims: &BTreeMap<PlanId, Claim>) -> Option<(&PlanId, &Claim)> {
                 Ok(LaneState::Open) => 1,
                 Ok(LaneState::Unspecified) | Err(_) => 0,
             },
-            Some(Value::Text(_)) | None => 0,
+            Some(Value::Text(_) | Value::Blank(_)) | None => 0,
         };
         // Ends with the ID so that there is never a tie.
         (
+            !claim.value.is_blank(),
             restriction,
             claim.priority,
             Reverse(claim.distance_m),

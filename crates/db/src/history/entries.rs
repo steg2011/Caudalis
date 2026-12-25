@@ -201,6 +201,7 @@ pub fn in_words(output: &OutputValue) -> Option<String> {
             }
         },
         Value::Text(text) => format!("text {text:?}"),
+        Value::Blank(_) => "blank".to_owned(),
     })
 }
 
@@ -321,6 +322,7 @@ mod tests {
             (Value::SpeedKmh(60), Some("speed 60")),
             (Value::Lane(LaneState::Closed.into()), Some("lane closed")),
             (Value::Lane(99), None),
+            (Value::Blank(caudalis_proto::field::Blank {}), Some("blank")),
             (Value::Text("A\nB".into()), Some("text \"A\\nB\"")),
         ] {
             assert_eq!(in_words(&value.into()).as_deref(), words);

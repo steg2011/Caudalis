@@ -64,6 +64,14 @@ fn showed(kmh: u32) -> Event {
     }
 }
 
+fn blank() -> Event {
+    Event::Showed {
+        field: "fp1".into(),
+        device: "s1".into(),
+        value: OutputValue::blank(),
+    }
+}
+
 fn stopped(crashed: bool) -> Event {
     Event::Stopped {
         field: "fp1".into(),
@@ -92,6 +100,12 @@ fn configured() -> Event {
         claim_hold: Duration::from_secs(60),
         snapshot_every: Duration::from_secs(5),
     })
+}
+
+fn ran_before(field: &str) -> Event {
+    Event::RanBefore {
+        field: field.into(),
+    }
 }
 
 fn ready(node: &str, ready: bool) -> Event {
@@ -275,7 +289,7 @@ fn issued(node: &str, epoch: u64) -> Event {
 /// Runs the checkers over events at given times.
 fn rules_at(events: impl IntoIterator<Item = (u64, Event)>) -> Vec<&'static str> {
     let mut history = History::default();
-    let start = [(0, configured()), (0, showed(100))];
+    let start = [(0, configured()), (0, ran_before("fp1")), (0, showed(100))];
     let ready = ["a1", "a2", "b1"].map(|node| (0, ready(node, true)));
     for (at, event) in ready.into_iter().chain(start).chain(events) {
         history.record(Timestamp::from_millis(at), event);
@@ -407,6 +421,7 @@ fn session(up: bool) -> Event {
         field: "fp1".into(),
         site: "a".into(),
         up,
+        settles_unknown: true,
     }
 }
 
@@ -434,7 +449,7 @@ fn catches_a_field_processor_that_gives_up_too_early_or_too_late() {
         vec![
             (21_000, gave_up(AlgorithmTimedOut)),
             (61_000, gave_up(HoldExpired)),
-            (61_000, showed(100)),
+            (61_000, blank()),
         ]
     };
     assert_eq!(run(good()), Vec::<&str>::new());
@@ -488,8 +503,21 @@ fn catches_plan_commands_that_nobody_confirmed() {
         rules_at(start().into_iter().chain(good)),
         Vec::<&str>::new()
     );
+    // Signs that it does not know may be told later that they are blank, and no longer.
+    let mut blank = plan_command(2, "p1", 0, 0);
+    blank.value = Some(OutputValue::blank());
+    let later = [
+        (5, confirmed.clone()),
+        (6, send(blank.clone())),
+        (7, send(release(blank.clone()))),
+    ];
+    assert_eq!(
+        rules_at(start().into_iter().chain(later)),
+        Vec::<&str>::new()
+    );
     for bad in [
         vec![(5, sent.clone())],
+        vec![(5, send(blank))],
         // Later than the confirmation: not one dispatch.
         vec![(5, confirmed.clone()), (6, sent)],
         vec![
@@ -703,7 +731,7 @@ fn catches_a_step_that_is_too_steep() {
             message: None,
         };
         let corridor = Corridor {
-            gantries: vec![gantry(100, "s0"), gantry(200, "s1")],
+            gantries: vec![gantry(100, "s0"), gantry(150, "gap"), gantry(200, "s1")],
             stations: std::collections::BTreeMap::new(),
             normal_kmh: 100,
             max_step_kmh,
@@ -723,17 +751,95 @@ fn catches_a_step_that_is_too_steep() {
         config.algorithm_timeout = Duration::from_secs(90);
         config.claim_hold = Duration::from_secs(90);
         let device = config.devices.remove(&DeviceId::new("s1"));
-        config.devices.extend(device.map(|d| ("s0".into(), d)));
-        let showed = Event::Showed {
+        for sign in ["s0", "gap"] {
+            config
+                .devices
+                .extend(device.clone().map(|d| (sign.into(), d)));
+        }
+        let showed = |device: &str, value| Event::Showed {
             field: "fp2".into(),
-            device: "s0".into(),
-            value: speed(100),
+            device: device.into(),
+            value,
         };
-        vec![Event::Configured(config), showed]
+        let (first, gap) = (showed("s0", speed(100)), showed("gap", speed(100)));
+        let settled = ran_before("fp2");
+        vec![Event::Configured(config), settled, gap, first]
     };
     let run = |step| planned(true, other().into_iter().chain([road(step)]));
     assert_eq!(run(40), Vec::<&str>::new());
     assert_eq!(run(30), ["INV-13"]);
+    // That a sign came back is no excuse, for it should be blank then.
+    let returned = |device: &str| {
+        alarm(Alarm::SkippedSignReturned {
+            plan: "p1".into(),
+            device: device.into(),
+        })
+    };
+    let events = other().into_iter().chain([road(30), returned("s0")]);
+    assert_eq!(planned(true, events), ["INV-13"]);
+    // Blank is not a speed: the step is the one between the lit signs on both sides of it. Only a
+    // sign that lost its part of a plan excuses it, because that plan is not in force as confirmed.
+    let blank = |device: &str| Event::Showed {
+        field: "fp2".into(),
+        device: device.into(),
+        value: OutputValue::blank(),
+    };
+    let with_gap = |more: Vec<Event>| {
+        let mut events = other();
+        events.retain(|e| !matches!(e, Event::RanBefore { .. }));
+        let gap = |e: &Event| matches!(e, Event::Showed { device, .. } if *device == "gap".into());
+        for event in events.iter_mut().filter(|e| gap(e)) {
+            *event = blank("gap");
+        }
+        let mut found = planned(true, events.into_iter().chain([road(30)]).chain(more));
+        // The other sign should be blank as well, but that is another rule.
+        found.retain(|rule| *rule == "INV-13");
+        found
+    };
+    assert_eq!(with_gap(vec![]), ["INV-13"]);
+    assert_eq!(with_gap(vec![returned("gap")]), ["INV-13"]);
+    let lost = alarm(Alarm::SignLost {
+        plan: "p1".into(),
+        device: "gap".into(),
+    });
+    assert_eq!(with_gap(vec![lost]), Vec::<&str>::new());
+    assert_eq!(with_gap(vec![blank("s0")]), Vec::<&str>::new());
+}
+
+/// INV-33: the three cases of ADR 0013.
+#[test]
+fn catches_a_sign_that_shows_its_default_when_nobody_knows() {
+    let none = Vec::<&str>::new;
+    // The hold has run out.
+    let after = |shown: Event| {
+        rules_at([
+            (0, session(true)),
+            (0, session(false)),
+            (20_000, gave_up(AgentEvent::AlgorithmTimedOut)),
+            (60_000, gave_up(AgentEvent::HoldExpired)),
+            (60_000, shown),
+            (60_001, Event::Note("the end".into())),
+        ])
+    };
+    assert_eq!(after(blank()), none());
+    assert!(after(showed(100)).contains(&"display"));
+    // Nothing was saved.
+    let new = |shown: Event| {
+        let mut history = History::default();
+        for event in [configured(), shown, Event::Note("the end".into())] {
+            history.record(Timestamp::from_millis(0), event);
+        }
+        let found = check(&history);
+        found.into_iter().map(|v| v.rule).collect::<Vec<_>>()
+    };
+    assert_eq!(new(blank()), none());
+    assert!(!new(showed(100)).is_empty());
+    // A plan does not know the sign.
+    let mut command = plan_command(1, "p1", 0, 0);
+    command.value = Some(OutputValue::blank());
+    let skipped = |shown: Event| rules([obeyed(command.clone()), shown]);
+    assert_eq!(skipped(blank()), none());
+    assert!(skipped(showed(100)).contains(&"display"));
 }
 
 fn node_up(node: &str) -> Event {
@@ -977,6 +1083,7 @@ fn a_late_refusal_at_the_previous_release_is_excused() {
             record(0, runs);
         }
         record(0, configured());
+        record(0, ran_before("fp1"));
         record(0, showed(100));
         record(0, ready("a1", true));
         record(0, session(true));

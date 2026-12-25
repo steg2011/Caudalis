@@ -87,6 +87,8 @@ pub struct Road {
     pub claims: BTreeMap<DeviceId, BTreeMap<String, PlanValue>>,
     pub faulty: BTreeSet<DeviceId>,
     pub refusals: BTreeMap<DeviceId, Refusal>,
+    /// Devices that are blank until a site says that nothing is missing.
+    pub unknown: BTreeSet<DeviceId>,
 }
 
 impl Road {
@@ -98,6 +100,7 @@ impl Road {
             claims: devices.into_iter().map(|d| (d, BTreeMap::new())).collect(),
             faulty: BTreeSet::new(),
             refusals: BTreeMap::new(),
+            unknown: BTreeSet::new(),
         }
     }
 
@@ -110,6 +113,10 @@ impl Road {
                 Some(value) => self.overrides.insert(device, value.clone()),
                 None => self.overrides.remove(&device),
             };
+            return;
+        }
+        if command.action() == CommandAction::ShowDefault {
+            self.unknown.remove(command.device_id.as_str());
             return;
         }
         let claims = self.claims.get_mut(command.device_id.as_str()).unwrap();
@@ -132,6 +139,7 @@ impl Road {
             slots: Some(Slots {
                 operator: self.overrides.get(device).cloned(),
                 plans: claims.values().cloned().collect(),
+                unknown: self.unknown.contains(device),
                 ..Slots::default()
             }),
             faulty: self.faulty.contains(device),

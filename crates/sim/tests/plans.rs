@@ -23,6 +23,10 @@ fn kmh(value: u32) -> OutputValue {
     Value::SpeedKmh(value).into()
 }
 
+fn blank() -> OutputValue {
+    OutputValue::blank()
+}
+
 /// The fixture road, with a node in control that has heard from every sign.
 fn corridor() -> World {
     let mut world = World::new(WorldConfig::corridor(LinkProfile::steady(20)), 1);
@@ -261,11 +265,14 @@ fn inv_16_both_sites_unreachable() {
     assert!(shows_plan(&world, &proposal));
     world.run_for(seconds(4));
     for sign in ["s1", "s2", "s6", "s7", "s8"] {
-        assert_eq!(world.showing(sign), Some(kmh(100)), "{sign}");
+        assert_eq!(world.showing(sign), Some(blank()), "{sign}");
     }
     // The centre is told when it is back.
     world.set_cut(&all_nodes(), &world.field_names(), false);
-    world.run_for(seconds(2));
+    world.run_for(seconds(8));
+    for sign in ["s1", "s2", "s6", "s7", "s8"] {
+        assert_eq!(world.showing(sign), Some(kmh(100)), "{sign}");
+    }
     let node = world.controller().unwrap();
     assert_eq!(world.active_plans(&node), []);
     world.record_knowledge();
@@ -438,7 +445,8 @@ fn inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan() {
     world.run_for(seconds(65));
     world.set_cut(&all_nodes(), &["fp4".into()], false);
     world.run_for(seconds(20));
-    assert_eq!(world.showing("s8"), Some(kmh(100)));
+    // Blank until an operator has decided (INV-33).
+    assert_eq!(world.showing("s8"), Some(OutputValue::blank()));
     let lost = |alarm: &Alarm| matches!(alarm, Alarm::SignLost { plan: p, device } if *p == plan && *device == "s8".into());
     assert!(alarms(&world).iter().any(lost), "{:?}", alarms(&world));
     assert!(matches!(
@@ -467,4 +475,107 @@ fn inv_14_a_plan_hidden_by_an_operator_and_then_refused() {
         "{alarms:?}"
     );
     assert_eq!(check(world.history()), []);
+}
+
+/// What a sign has shown since a moment, from the value it showed then.
+fn shown_since(world: &World, sign: &str, from: usize) -> Vec<OutputValue> {
+    let entries = world.history().entries[from..].iter();
+    let shown = entries.filter_map(|entry| match &entry.event {
+        Event::Showed { device, value, .. } if device.as_str() == sign => Some(value.clone()),
+        _ => None,
+    });
+    shown.collect()
+}
+
+/// ADR 0013, case 1: a sign that is dark, or that nobody can reach, when a plan is made for the
+/// signs around it.
+#[test]
+fn inv_13_33_a_skipped_sign_that_returns_is_blank_until_the_plan_ends() {
+    for unreachable in [false, true] {
+        let mut world = corridor();
+        let field = "fp4".into();
+        if unreachable {
+            world.set_cut(&all_nodes(), &[field], true);
+            world.run_for(seconds(15));
+        } else {
+            world.set_dark(&"s7".into(), true);
+            world.run_for(seconds(2));
+        }
+        let (proposal, plan) = respond(&mut world);
+        assert!(proposal.skipped.contains("s7"));
+        world.run_for(seconds(2));
+        let from = world.history().entries.len();
+        world.set_dark(&"s7".into(), false);
+        world.mend_links();
+        world.set_cut(&all_nodes(), &world.field_names(), false);
+        world.run_for(seconds(30));
+        assert_eq!(world.showing("s7"), Some(blank()));
+        assert!(!shown_since(&world, "s7", from).contains(&kmh(100)));
+        // The operator is told, and can have a plan made that uses it.
+        let returned = |alarm: &Alarm| matches!(alarm, Alarm::SkippedSignReturned { device, .. } if device.as_str() == "s7");
+        assert_eq!(alarms(&world).iter().filter(|a| returned(a)).count(), 1);
+        let node = world.controller().unwrap();
+        let again = accident("i1", 4_200, 3);
+        let (id, second) = world.propose(&node, again).unwrap();
+        assert!(second.devices.contains_key("s7"));
+        let second_plan = world.confirm(&node, id, true).unwrap();
+        world.run_for(seconds(1));
+        assert_eq!(
+            world.showing("s7"),
+            Some(second.devices["s7"].value.clone())
+        );
+        world.clear_plan(&plan).unwrap();
+        world.clear_plan(&second_plan).unwrap();
+        world.run_for(seconds(1));
+        assert_eq!(world.showing("s7"), Some(kmh(100)));
+        world.run_for(seconds(25));
+        world.record_knowledge();
+        assert_eq!(check(&world.finish()), []);
+    }
+}
+
+/// ADR 0013, case 2, for one cabinet of several. The others still follow the plan, so the signs of
+/// this one stay blank.
+#[test]
+fn inv_16_33_a_cabinet_that_was_alone_for_too_long_is_blank_until_the_plan_ends() {
+    let mut world = corridor();
+    let (_, plan) = respond(&mut world);
+    world.run_for(seconds(15));
+    let from = world.history().entries.len();
+    world.set_cut(&all_nodes(), &["fp4".into()], true);
+    world.run_for(seconds(70));
+    assert_eq!(shown_since(&world, "s7", from), [blank()]);
+    world.set_cut(&all_nodes(), &["fp4".into()], false);
+    world.run_for(seconds(30));
+    assert_eq!(shown_since(&world, "s7", from), [blank()]);
+    world.clear_plan(&plan).unwrap();
+    world.run_for(seconds(1));
+    assert_eq!(world.showing("s7"), Some(kmh(100)));
+    world.run_for(seconds(25));
+    assert_eq!(check(&world.finish()), []);
+}
+
+/// ADR 0013, case 3.
+#[test]
+fn inv_33_new_cabinets_are_blank_until_a_site_is_in_control() {
+    let mut config = WorldConfig::corridor(LinkProfile::steady(20));
+    config.new_cabinets = true;
+    let mut world = World::new(config, 1);
+    world.set_cut(&all_nodes(), &world.field_names(), true);
+    world.run_for(seconds(30));
+    let signs: Vec<_> = world
+        .devices()
+        .into_iter()
+        .map(|(device, _)| device)
+        .collect();
+    let blanks = |world: &World| {
+        let shown = signs.iter().map(|sign| world.showing(sign.as_str()));
+        shown.filter(|shown| *shown == Some(blank())).count()
+    };
+    assert_eq!(blanks(&world), signs.len());
+    world.set_cut(&all_nodes(), &world.field_names(), false);
+    world.run_for(seconds(20));
+    assert_eq!(blanks(&world), 0);
+    world.run_for(seconds(20));
+    assert_eq!(check(&world.finish()), []);
 }

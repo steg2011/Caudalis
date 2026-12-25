@@ -65,6 +65,7 @@ pub fn run_seed_with(seed: u64, mix: Option<Mix>) -> Report {
     // Short enough for a long outage to reach both within the run.
     config.algorithm_timeout = Duration::from_secs(5);
     config.claim_hold = Duration::from_secs(12);
+    config.new_cabinets = rng.chance(500);
     let probes = rng.chance(250);
     if probes {
         config = config.with_canary();

@@ -2,6 +2,8 @@
 //! and INV-31, and what the agent reports about them.
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -100,6 +102,10 @@ fn lane(state: LaneState) -> OutputValue {
     Value::Lane(state.into()).into()
 }
 
+fn blank() -> OutputValue {
+    OutputValue::blank()
+}
+
 fn text(text: &str) -> OutputValue {
     Value::Text(text.into()).into()
 }
@@ -112,6 +118,13 @@ fn at(millis: u64) -> Uptime {
 const WALL: Timestamp = Timestamp::from_millis(0);
 
 impl Bench {
+    /// One whose field processor has run before, and whose signs may show their defaults.
+    fn settled() -> Self {
+        let bench = Self::default();
+        bench.0.borrow_mut().disk = Some(common::settled(&DEVICES));
+        bench
+    }
+
     fn start(&self, now: u64) -> Agent<Bench, Bench> {
         let device = |kind, default, fallback| DeviceConfig {
             kind,
@@ -191,6 +204,13 @@ impl Centre {
         }
     }
 
+    /// Nothing is missing (ADR 0013).
+    fn show_default(&mut self, device: &str) -> Command {
+        let mut command = self.command(device, SourceClass::Algorithm, None, None);
+        command.set_action(CommandAction::ShowDefault);
+        command
+    }
+
     fn operator(&mut self, device: &str, value: Option<OutputValue>) -> Command {
         self.command(device, SourceClass::Operator, None, value)
     }
@@ -228,7 +248,7 @@ fn apply(agent: &mut Agent<Bench, Bench>, command: &Command) {
 
 #[test]
 fn inv_10_the_highest_occupied_slot_drives_the_sign() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     assert_eq!(bench.showing("s1"), kmh(100));
     apply(&mut agent, &centre.algorithm("s1", Some(kmh(80))));
@@ -262,6 +282,7 @@ fn inv_10_each_slot_gives_way_to_the_one_above() {
         distance_m: 0,
     };
     let mut slots = Slots {
+        unknown: true,
         local_maintenance: Some(kmh(40)),
         operator: Some(kmh(50)),
         plans: BTreeMap::from([("p".into(), claim)]),
@@ -278,12 +299,14 @@ fn inv_10_each_slot_gives_way_to_the_one_above() {
     slots.algorithm = None;
     assert_eq!(slots.resolve(), Some(kmh(80)));
     slots.local_fallback = None;
+    assert_eq!(slots.resolve(), Some(blank()));
+    slots.unknown = false;
     assert_eq!(slots.resolve(), None);
 }
 
 #[test]
 fn the_centre_cannot_write_the_cabinets_slots() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     for source in [SourceClass::LocalMaintenance, SourceClass::LocalFallback] {
         let ack = agent.on_command(WALL, &centre.command("s1", source, None, Some(kmh(50))));
@@ -300,7 +323,7 @@ fn the_centre_cannot_write_the_cabinets_slots() {
 
 #[test]
 fn inv_14_a_refused_frame_is_reported_against_its_plan_and_leaves_no_claim() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     apply(&mut agent, &centre.plan("m1", "p1", Some(text("SLOW"))));
     bench.refuse(&text("QUEUE"));
@@ -320,7 +343,7 @@ fn inv_14_a_refused_frame_is_reported_against_its_plan_and_leaves_no_claim() {
 
 #[test]
 fn a_release_stands_even_if_the_controller_refuses_what_is_left() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     apply(&mut agent, &centre.operator("s1", Some(kmh(50))));
     bench.refuse(&kmh(100));
@@ -339,7 +362,7 @@ fn a_release_stands_even_if_the_controller_refuses_what_is_left() {
 /// The refusal of a release must also survive a restart without undoing the release.
 #[test]
 fn a_release_that_was_refused_survives_a_restart() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     apply(&mut agent, &centre.operator("s1", Some(kmh(50))));
     bench.refuse(&kmh(100));
@@ -356,7 +379,7 @@ fn a_release_that_was_refused_survives_a_restart() {
 
 #[test]
 fn maintenance_is_kept_over_a_restart_and_not_taken_if_it_cannot_be_saved() {
-    let bench = Bench::default();
+    let bench = Bench::settled();
     let mut agent = bench.start(0);
     let s1 = DeviceId::new("s1");
     bench.0.borrow_mut().disk_full = true;
@@ -380,10 +403,10 @@ fn maintenance_is_kept_over_a_restart_and_not_taken_if_it_cannot_be_saved() {
 
 #[test]
 fn inv_16_loss_of_both_sites() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
-    agent.on_connect(at(0), "a".into());
-    agent.on_connect(at(0), "b".into());
+    agent.on_connect(at(0), "a".into(), true);
+    agent.on_connect(at(0), "b".into(), true);
     apply(&mut agent, &centre.algorithm("s1", Some(kmh(80))));
     apply(
         &mut agent,
@@ -412,27 +435,143 @@ fn inv_16_loss_of_both_sites() {
     assert_eq!(agent.on_tick(at(gone + HOLD - 1)), []);
     assert_eq!(bench.showing("l1"), lane(LaneState::Closed));
     assert_eq!(agent.on_tick(at(gone + HOLD)), [AgentEvent::HoldExpired]);
-    assert_eq!(bench.showing("s1"), kmh(100));
-    assert_eq!(bench.showing("l1"), lane(LaneState::Open));
+    assert_eq!(bench.showing("s1"), blank());
+    assert_eq!(bench.showing("l1"), blank());
     // What somebody set at the cabinet is not the centre's to lose.
     assert_eq!(bench.showing("m1"), text("TEST"));
     agent.set_maintenance(&"m1".into(), None).unwrap();
-    assert_eq!(bench.showing("m1"), text(""));
+    assert_eq!(bench.showing("m1"), blank());
     // Once each.
     assert_eq!(agent.on_tick(at(gone + 2 * HOLD)), []);
 }
 
+/// ADR 0013, case 2: a sign that shows its default says that all is well, and nobody knows that.
 #[test]
-fn inv_16_a_site_that_returns_in_time_changes_nothing() {
+fn inv_16_33_signs_are_blank_after_the_hold_until_a_site_knows_better() {
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
+    let mut agent = bench.start(0);
+    agent.on_connect(at(0), "a".into(), true);
+    apply(&mut agent, &centre.plan("s1", "p", Some(kmh(60))));
+    assert_eq!(bench.showing("l1"), lane(LaneState::Open));
+    agent.on_disconnect(at(0), &"a".into());
+    let changes = bench.changes();
+    assert!(agent.on_tick(at(HOLD)).contains(&AgentEvent::HoldExpired));
+    // Those that nothing was asked of as well, and none by way of its default.
+    for (device, value) in &bench.0.borrow().changes[changes..] {
+        assert!(value.is_blank(), "{device} {value:?}");
+    }
+    let blank_now = |bench: &Bench| DEVICES.map(|device| bench.showing(device).is_blank());
+    assert_eq!(blank_now(&bench), [true; 3]);
+    // A restart remembers it, and a site that comes back does not change it by itself.
+    drop(agent);
+    let mut agent = bench.start(HOLD + 1_000);
+    agent.on_connect(at(HOLD + 1_000), "b".into(), true);
+    agent.on_tick(at(HOLD + 2_000));
+    assert_eq!(blank_now(&bench), [true; 3]);
+    let report = agent.take_report(at(HOLD + 2_000)).unwrap();
+    assert!(
+        report
+            .devices
+            .iter()
+            .all(|d| d.slots.as_ref().unwrap().unknown)
+    );
+    // Whatever is wanted shows, and does not settle what is under it.
+    apply(&mut agent, &centre.operator("s1", Some(kmh(70))));
+    assert_eq!(bench.showing("s1"), kmh(70));
+    apply(&mut agent, &centre.operator("s1", None));
+    assert_eq!(bench.showing("s1"), blank());
+    apply(&mut agent, &centre.show_default("s1"));
+    assert_eq!(bench.showing("s1"), kmh(100));
+    assert_eq!(blank_now(&bench), [false, true, true]);
+    drop(agent);
+    bench.start(HOLD + 3_000);
+    assert_eq!(blank_now(&bench), [false, true, true]);
+}
+
+/// ADR 0013, case 3.
+#[test]
+fn inv_33_a_field_processor_with_nothing_saved_starts_blank() {
     let (bench, mut centre) = (Bench::default(), Centre::default());
     let mut agent = bench.start(0);
-    agent.on_connect(at(0), "a".into());
+    let blanks = DEVICES.map(|device| (device.into(), blank()));
+    let mut shown = bench.0.borrow().changes.clone();
+    shown.sort_by_key(|(device, _)| DEVICES.iter().position(|d| *device == DeviceId::new(*d)));
+    assert_eq!(shown, blanks);
+    agent.on_connect(at(0), "a".into(), true);
+    apply(&mut agent, &centre.show_default("s1"));
+    apply(
+        &mut agent,
+        &centre.plan("l1", "p", Some(lane(LaneState::Closed))),
+    );
+    assert_eq!(bench.showing("s1"), kmh(100));
+    assert_eq!(bench.showing("l1"), lane(LaneState::Closed));
+    assert_eq!(bench.showing("m1"), blank());
+}
+
+/// ADR 0013, case 1: a sign that was dark when the plan was made lights up again.
+#[test]
+fn inv_33_a_dark_sign_takes_blank_and_never_shows_its_default() {
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
+    let mut agent = bench.start(0);
+    for value in [blank(), kmh(100)] {
+        bench.refuse(&value);
+    }
+    let ack = agent.on_command(WALL, &centre.plan("s1", "p", Some(blank())));
+    assert_eq!(ack.result(), AckResult::ControllerRejected);
+    let changes = bench.changes();
+    // Also if it lights up after a restart.
+    drop(agent);
+    let mut agent = bench.start(1_000);
+    bench.accept_everything();
+    agent.on_tick(at(2_000));
+    agent.on_tick(at(3_000));
+    assert_eq!(
+        bench.0.borrow().changes[changes..],
+        [("s1".into(), blank())]
+    );
+    // Any plan that knows the sign wins, whatever its rank and whichever came first.
+    apply(
+        &mut agent,
+        &centre.ranked_plan("s1", "q", 0, 9_000, Some(kmh(80))),
+    );
+    assert_eq!(bench.showing("s1"), kmh(80));
+    apply(
+        &mut agent,
+        &centre.ranked_plan("s1", "a", 9, 0, Some(blank())),
+    );
+    assert_eq!(bench.showing("s1"), kmh(80));
+    for plan in ["q", "a"] {
+        apply(&mut agent, &centre.plan("s1", plan, None));
+        assert_eq!(bench.showing("s1"), blank());
+    }
+    apply(&mut agent, &centre.plan("s1", "p", None));
+    assert_eq!(bench.showing("s1"), kmh(100));
+}
+
+/// A site of the release before would never say that the defaults may show.
+#[test]
+fn inv_29_33_a_site_of_the_previous_release_leaves_no_sign_blank() {
+    let bench = Bench::default();
+    let mut agent = bench.start(0);
+    assert_eq!(bench.showing("s1"), blank());
+    agent.on_connect(at(0), "a".into(), false);
+    assert_eq!(bench.showing("s1"), kmh(100));
+    drop(agent);
+    bench.start(1_000);
+    assert_eq!(bench.showing("s1"), kmh(100));
+}
+
+#[test]
+fn inv_16_a_site_that_returns_in_time_changes_nothing() {
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
+    let mut agent = bench.start(0);
+    agent.on_connect(at(0), "a".into(), true);
     apply(&mut agent, &centre.plan("s1", "p", Some(kmh(60))));
     apply(&mut agent, &centre.algorithm("s1", Some(kmh(80))));
     let changes = bench.changes();
     agent.on_disconnect(at(0), &"a".into());
     agent.on_tick(at(HOLD - 1));
-    agent.on_connect(at(HOLD - 1), "a".into());
+    agent.on_connect(at(HOLD - 1), "a".into(), true);
     assert_eq!(agent.on_tick(at(HOLD * 3)), []);
     assert_eq!(bench.changes(), changes);
     // The algorithm lost its slot. Its next command puts it back and ends the stand-in.
@@ -444,17 +583,17 @@ fn inv_16_a_site_that_returns_in_time_changes_nothing() {
 /// The hold runs out while the disk is full. The claims must still not come back.
 #[test]
 fn inv_16_expiry_is_saved_as_soon_as_the_disk_works() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     apply(&mut agent, &centre.operator("s1", Some(kmh(50))));
     bench.0.borrow_mut().disk_full = true;
     agent.on_tick(at(HOLD));
-    assert_eq!(bench.showing("s1"), kmh(100));
+    assert_eq!(bench.showing("s1"), blank());
     bench.0.borrow_mut().disk_full = false;
     agent.on_tick(at(HOLD + 1_000));
     drop(agent);
     bench.start(HOLD + 2_000);
-    assert_eq!(bench.showing("s1"), kmh(100));
+    assert_eq!(bench.showing("s1"), blank());
 }
 
 fn reported(report: &StateReport) -> Vec<&str> {
@@ -467,11 +606,11 @@ fn reported(report: &StateReport) -> Vec<&str> {
 
 #[test]
 fn inv_21_reports_say_what_is_shown_and_why() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     // Nobody is there to report to.
     assert_eq!(agent.take_report(at(0)), None);
-    agent.on_connect(at(0), "a".into());
+    agent.on_connect(at(0), "a".into(), true);
     let first = agent.take_report(at(0)).unwrap();
     assert!(first.snapshot);
     assert_eq!(reported(&first), ["l1", "m1", "s1"]);
@@ -498,14 +637,14 @@ fn inv_21_reports_say_what_is_shown_and_why() {
     // Everything again every 5 s, and on every connection.
     assert_eq!(agent.take_report(at(4_999)), None);
     assert!(agent.take_report(at(5_000)).unwrap().snapshot);
-    agent.on_connect(at(5_001), "b".into());
+    agent.on_connect(at(5_001), "b".into(), true);
     assert!(agent.take_report(at(5_001)).unwrap().snapshot);
 
     // Report order survives a restart.
     let last = agent.take_report(at(10_001)).unwrap().revision;
     drop(agent);
     let mut agent = bench.start(11_000);
-    agent.on_connect(at(11_000), "a".into());
+    agent.on_connect(at(11_000), "a".into(), true);
     apply(&mut agent, &centre.operator("s1", Some(kmh(70))));
     assert!(agent.take_report(at(11_000)).unwrap().revision > last);
 }
@@ -630,7 +769,7 @@ proptest! {
     /// every sign shows what a reference works out from the claims that remain.
     #[test]
     fn inv_10_11_12_15_31_match_the_reference(steps in prop::collection::vec(step(), 0..60)) {
-        let (bench, mut centre) = (Bench::default(), Centre::default());
+        let (bench, mut centre) = (Bench::settled(), Centre::default());
         let mut agent = bench.start(0);
         let mut wants = Wants::new();
         for step in steps {
@@ -663,7 +802,7 @@ proptest! {
             .prop_flat_map(|claims| (Just(claims.clone()), Just(claims).prop_shuffle()))
     ) {
         let shown = [claims, shuffled].map(|claims| {
-            let (bench, mut centre) = (Bench::default(), Centre::default());
+            let (bench, mut centre) = (Bench::settled(), Centre::default());
             let mut agent = bench.start(0);
             for ((device, writer), n) in claims {
                 write(&mut agent, &mut centre, device, writer, Some(value(device, n)));
@@ -677,9 +816,9 @@ proptest! {
 /// The controller refuses the plan's frame, but nobody can see that yet.
 #[test]
 fn inv_14_a_claim_that_was_hidden_is_reported_when_it_is_refused() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
-    agent.on_connect(at(0), "a".into());
+    agent.on_connect(at(0), "a".into(), true);
     apply(&mut agent, &centre.operator("m1", Some(text("FOG"))));
     apply(&mut agent, &centre.plan("m1", "p2", Some(text("QUEUE"))));
     let refusal = |agent: &mut Agent<Bench, Bench>, now| {
@@ -699,7 +838,7 @@ fn inv_14_a_claim_that_was_hidden_is_reported_when_it_is_refused() {
     // After a restart too.
     drop(agent);
     let mut agent = bench.start(1_000);
-    agent.on_connect(at(1_000), "a".into());
+    agent.on_connect(at(1_000), "a".into(), true);
     assert_eq!(refusal(&mut agent, 1_000), Some(refused));
     // Until the controller takes it. That is reported at once.
     bench.accept_everything();
@@ -713,9 +852,9 @@ fn inv_14_a_claim_that_was_hidden_is_reported_when_it_is_refused() {
 
 #[test]
 fn inv_21_every_report_can_be_told_from_an_older_one() {
-    let bench = Bench::default();
+    let bench = Bench::settled();
     let mut agent = bench.start(0);
-    agent.on_connect(at(0), "a".into());
+    agent.on_connect(at(0), "a".into(), true);
     let version = |report: &StateReport| (report.revision, report.serial);
     let first = agent.take_report(at(0)).unwrap();
     bench.0.borrow_mut().dark = true;
@@ -725,7 +864,7 @@ fn inv_21_every_report_can_be_told_from_an_older_one() {
     // The next process counts from one again, but has saved since.
     drop(agent);
     let mut agent = bench.start(2_000);
-    agent.on_connect(at(2_000), "a".into());
+    agent.on_connect(at(2_000), "a".into(), true);
     let third = agent.take_report(at(2_000)).unwrap();
     assert!(version(&third) > version(&second));
 }
@@ -733,15 +872,15 @@ fn inv_21_every_report_can_be_told_from_an_older_one() {
 #[test]
 fn inv_16_giving_up_is_reported_as_soon_as_a_site_is_back() {
     for (alone, plans) in [(ALGORITHM_TIMEOUT, 1), (HOLD, 0)] {
-        let (bench, mut centre) = (Bench::default(), Centre::default());
+        let (bench, mut centre) = (Bench::settled(), Centre::default());
         let mut agent = bench.start(0);
-        agent.on_connect(at(0), "a".into());
+        agent.on_connect(at(0), "a".into(), true);
         apply(&mut agent, &centre.algorithm("s1", Some(kmh(70))));
         apply(&mut agent, &centre.plan("m1", "p1", Some(text("QUEUE"))));
         agent.take_report(at(0)).unwrap();
         agent.on_disconnect(at(0), &"a".into());
         agent.on_tick(at(alone));
-        agent.on_connect(at(alone), "a".into());
+        agent.on_connect(at(alone), "a".into(), true);
         // The snapshot on connecting has it, whatever else is due.
         let report = agent.take_report(at(alone)).unwrap();
         assert!(report.snapshot);
@@ -769,7 +908,7 @@ fn inv_15_29_an_upgrade_from_a_release_without_slots_changes_no_sign() {
         ..AgentState::default()
     };
     for (pending, expected) in [(None, kmh(60)), (Some(kmh(80)), kmh(80))] {
-        let bench = Bench::default();
+        let bench = Bench::settled();
         bench.0.borrow_mut().disk = Some(old(pending).encode_to_vec().into());
         let agent = bench.start(0);
         assert_eq!(bench.showing("s1"), expected);
@@ -783,7 +922,7 @@ fn inv_15_29_an_upgrade_from_a_release_without_slots_changes_no_sign() {
 /// the first restart.
 #[test]
 fn inv_12_a_command_stays_in_doubt_until_the_disk_knows_how_it_ended() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     apply(&mut agent, &centre.plan("s1", "p1", Some(kmh(80))));
     let command = centre.plan("s1", "p1", Some(kmh(60)));
@@ -795,7 +934,7 @@ fn inv_12_a_command_stays_in_doubt_until_the_disk_knows_how_it_ended() {
     let mut agent = bench.start(1_000);
     assert_eq!(bench.showing("s1"), kmh(80));
     assert!(agent.unsaved() && agent.in_doubt(&command));
-    agent.on_connect(at(1_000), "a".into());
+    agent.on_connect(at(1_000), "a".into(), true);
     assert!(agent.take_report(at(1_000)).unwrap().unsaved);
     let ack = agent.on_command(WALL, &command);
     assert_eq!(ack.result(), AckResult::StorageFailed);
@@ -815,7 +954,7 @@ fn inv_12_a_command_stays_in_doubt_until_the_disk_knows_how_it_ended() {
 
 #[test]
 fn inv_01_an_epoch_that_could_not_be_saved_is_not_remembered() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     let command = centre.operator("s1", Some(kmh(60)));
     bench.0.borrow_mut().disk_full = true;
@@ -831,7 +970,7 @@ fn inv_01_an_epoch_that_could_not_be_saved_is_not_remembered() {
 #[test]
 fn inv_12_15_a_command_waits_for_a_driver_that_starts_late() {
     let restart = |sign_accepts: bool, restarts: u64| {
-        let (bench, mut centre) = (Bench::default(), Centre::default());
+        let (bench, mut centre) = (Bench::settled(), Centre::default());
         let mut agent = bench.start(0);
         apply(&mut agent, &centre.operator("s1", Some(kmh(80))));
         let last = centre.operator("s1", Some(kmh(60)));
@@ -879,7 +1018,7 @@ fn inv_12_15_a_command_waits_for_a_driver_that_starts_late() {
 /// INV-16 goes before a command that is not settled: what is given up does not come back.
 #[test]
 fn inv_16_an_unsettled_command_is_given_up_with_the_rest() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     apply(&mut agent, &centre.operator("s1", Some(kmh(80))));
     apply(&mut agent, &centre.operator("s1", Some(kmh(60))));
@@ -891,13 +1030,13 @@ fn inv_16_an_unsettled_command_is_given_up_with_the_rest() {
     bench.refuse(&kmh(60));
     agent.on_tick(at(HOLD + 1_000));
     assert_eq!(agent.slots("s1").unwrap().operator, None);
-    assert_eq!(bench.showing("s1"), kmh(100));
+    assert_eq!(bench.showing("s1"), blank());
 }
 
 /// Somebody at the cabinet goes before a command that is not settled.
 #[test]
 fn inv_10_maintenance_stands_whatever_becomes_of_an_unsettled_command() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     apply(&mut agent, &centre.operator("s1", Some(kmh(60))));
     drop(agent);
@@ -916,7 +1055,7 @@ fn inv_10_maintenance_stands_whatever_becomes_of_an_unsettled_command() {
 /// Spec 015, AC2: a mistake at the cabinet does not take the sign from the centre.
 #[test]
 fn inv_10_12_what_the_sign_refuses_at_the_cabinet_changes_nothing() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let (mut agent, s1) = (bench.start(0), DeviceId::new("s1"));
     bench.refuse(&kmh(600));
     let mistake = |agent: &mut Agent<Bench, Bench>| {
@@ -941,7 +1080,7 @@ fn inv_10_12_what_the_sign_refuses_at_the_cabinet_changes_nothing() {
 /// is taken, and is there afterwards.
 #[test]
 fn inv_12_14_a_command_is_not_blamed_for_what_the_cabinet_wants() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let (mut agent, s1) = (bench.start(0), DeviceId::new("s1"));
     bench.0.borrow_mut().unreachable = true;
     bench.refuse(&kmh(600));
@@ -963,7 +1102,7 @@ fn inv_12_14_a_command_is_not_blamed_for_what_the_cabinet_wants() {
 /// take its time to say no.
 #[test]
 fn refused_signs_are_asked_again_one_at_a_time() {
-    let (bench, mut centre) = (Bench::default(), Centre::default());
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
     let mut agent = bench.start(0);
     let closed = lane(LaneState::Closed);
     apply(&mut agent, &centre.plan("s1", "p", Some(kmh(60))));
@@ -999,9 +1138,9 @@ mod over_restarts {
     }
 
     fn with_a_plan() -> Bench {
-        let (bench, mut centre) = (Bench::default(), Centre::default());
+        let (bench, mut centre) = (Bench::settled(), Centre::default());
         let mut agent = bench.start(0);
-        agent.on_connect(at(0), "a".into());
+        agent.on_connect(at(0), "a".into(), true);
         agent.on_tick(at(0));
         apply(&mut agent, &centre.plan("s1", "p", Some(kmh(60))));
         agent.on_disconnect(at(0), &"a".into());
@@ -1022,7 +1161,7 @@ mod over_restarts {
                 assert!(ran <= 2 * (HOLD + 10_000) + each, "each {each} ms");
                 assert!(now <= 210_000, "each {each} ms");
             }
-            assert_eq!(bench.showing("s1"), kmh(100));
+            assert_eq!(bench.showing("s1"), blank());
             assert!(now + each >= HOLD, "each {each} ms: gave up after {now} ms");
         }
     }
@@ -1034,7 +1173,7 @@ mod over_restarts {
         // It is due, but a site may be there.
         assert!(!run(&bench, 60_000, 9_900));
         let mut agent = bench.start(71_000);
-        agent.on_connect(at(72_000), "a".into());
+        agent.on_connect(at(72_000), "a".into(), true);
         agent.on_tick(at(72_000));
         drop(agent);
         assert_eq!(bench.showing("s1"), kmh(60));
@@ -1056,7 +1195,7 @@ mod over_restarts {
         // Both runs count.
         let both = agent.cut_off(at(65_000)).as_millis();
         assert!((55_000..=65_000).contains(&both), "{both}");
-        agent.on_connect(at(65_000), "a".into());
+        agent.on_connect(at(65_000), "a".into(), true);
         assert!(agent.cut_off(at(65_000)).is_zero());
         agent.on_tick(at(65_000));
         agent.on_disconnect(at(66_000), &"a".into());
@@ -1066,7 +1205,7 @@ mod over_restarts {
         assert_eq!(saved(&bench), 1_000);
         assert!(quiet(&mut agent, 67_100, HOLD - 1_100));
         assert!(!quiet(&mut agent, 66_000 + HOLD, 100));
-        assert_eq!(bench.showing("s1"), kmh(100));
+        assert_eq!(bench.showing("s1"), blank());
     }
 
     fn saved(bench: &Bench) -> u64 {
@@ -1084,7 +1223,7 @@ mod over_restarts {
             assert!(!events.contains(&AgentEvent::HoldExpired));
         }
         assert!((44_900..50_000).contains(&saved(&bench)));
-        agent.on_connect(at(50_000), "a".into());
+        agent.on_connect(at(50_000), "a".into(), true);
         agent.on_tick(at(50_000));
         assert_eq!(saved(&bench), 0);
         // It does not wear the disk out while a site is there.

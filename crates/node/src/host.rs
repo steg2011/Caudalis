@@ -540,6 +540,8 @@ impl Node {
         if let Some(request) = self.core.on_tick(now) {
             self.ask_store(request);
         }
+        let dispatches = self.core.take_dispatches();
+        self.dispatch(dispatches);
         let gone = self
             .sessions
             .extract_if(.., |_, session| {
@@ -792,6 +794,7 @@ impl Node {
         let welcome = Welcome {
             node_id: self.id.as_str().to_owned(),
             session: hello.session,
+            settles_unknown: true,
         };
         self.send(&self.id, subject::welcome(&field), &welcome);
     }

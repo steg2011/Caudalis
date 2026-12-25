@@ -104,7 +104,8 @@ command still arrives through the other site.
 - Is the source of truth for device state and active claims. It sends a full snapshot on
   every connect.
 - With both sites unreachable, holds operator and plan claims for a configurable time,
-  then clears them and returns each device to its default display.
+  then clears them and blanks each device. Blank is what a sign shows whenever nobody knows better
+  (ADR 0013).
 - Reports controller rejections, such as a blocked permissive frame, against the plan ID.
 - Runs the southbound drivers for each device protocol.
 

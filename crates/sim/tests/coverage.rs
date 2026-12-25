@@ -105,7 +105,7 @@ fn page(notes: &BTreeMap<u32, String>) -> String {
          coverage`, which\nkeeps the lines that begin with `Missing:`. The same test fails when this file \
          is not up to date. `docs/audit.md`\nsays how much each test is worth.\n\n\
          Beside these, every run of the simulator, whatever its test is called, checks INV-01, 02, 04 to 07, \
-         09 to 16,\n18, 19, 21 to 25, 31 and 32 against the history of that run. `crates/sim/tests/checkers.rs` tests \
+         09 to 16,\n18, 19, 21 to 25 and 31 to 33 against the history of that run. `crates/sim/tests/checkers.rs` tests \
          the checkers.\n",
     );
     let covered = covered();

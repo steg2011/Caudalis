@@ -422,6 +422,7 @@ impl fmt::Display for Proposal {
                     Err(_) => writeln!(f, "unknown lane state {lane}")?,
                 },
                 Some(Value::Text(text)) => writeln!(f, "{text:?}")?,
+                Some(Value::Blank(_)) => writeln!(f, "blank")?,
                 None => writeln!(f, "nothing")?,
             }
         }

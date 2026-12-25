@@ -519,3 +519,146 @@ fn inv_05_19_a_cabinet_that_has_seen_a_higher_epoch_is_told_of_once() {
     bench.wait(20);
     assert_eq!(bench.core.in_control(up(bench.now)), Some(1));
 }
+
+/// What the node has decided by itself since the last call, as device and what it is told.
+fn decided(bench: &mut Bench) -> Vec<(String, &'static str)> {
+    let dispatches = bench.core.take_dispatches();
+    bench.obey(&dispatches);
+    let told = dispatches.iter().map(|dispatch| {
+        let command = &dispatch.command;
+        let what = match (command.action(), &command.value) {
+            (CommandAction::ShowDefault, _) => "default",
+            (CommandAction::Release, _) => "release",
+            (_, Some(value)) if value.is_blank() => "blank",
+            _ => "something else",
+        };
+        (command.device_id.clone(), what)
+    });
+    told.collect()
+}
+
+/// The same for so many seconds, in which the field processor reports.
+fn decided_in(bench: &mut Bench, seconds: u64) -> Vec<(String, &'static str)> {
+    let seconds = (0..seconds).flat_map(|_| {
+        bench.wait_and_report(1);
+        decided(bench)
+    });
+    seconds.collect()
+}
+
+/// ADR 0013, case 1.
+#[test]
+fn inv_33_a_sign_that_a_plan_skipped_is_blank_until_the_plan_ends() {
+    let mut bench = Bench::new();
+    bench.road.faulty.insert("s7".into());
+    bench.report();
+    let (id, _) = bench.propose(incident("i1", 4_200, 3));
+    let (plan, sent) = bench.confirm(id).unwrap();
+    bench.obey(&sent);
+    // While it is dark, so that it is there when it lights up.
+    bench.wait(200);
+    assert_eq!(decided(&mut bench), [("s7".into(), "blank")]);
+    assert_eq!(decided_in(&mut bench, 20), []);
+    // That changes nothing about the plan, and nobody is told.
+    assert_eq!(bench.core.take_alarms(), []);
+    assert_eq!(bench.core.plan_status(&plan), Some(PlanStatus::Applied));
+    assert_eq!(
+        bench.core.active_plans(up(bench.now))[&plan].len(),
+        sent.len()
+    );
+
+    // Nor does a new holder of the lease change it.
+    let disk = bench.disk.clone();
+    bench.replace("a2", disk);
+    assert_eq!(decided_in(&mut bench, 20), []);
+    assert_eq!(bench.core.take_alarms(), []);
+    let releases = bench.core.clear(at(bench.now), &plan).unwrap();
+    bench.obey(&releases);
+    bench.wait(200);
+    assert_eq!(decided(&mut bench), [("s7".into(), "release")]);
+    assert_eq!(decided_in(&mut bench, 20), []);
+    assert_eq!(bench.core.take_alarms(), []);
+}
+
+/// ADR 0013, cases 2 and 3: the site in control says when nothing is missing.
+#[test]
+fn inv_33_unknown_signs_show_defaults_once_the_log_has_been_compared() {
+    let mut bench = Bench::new();
+    bench.road.unknown.extend(["s1".into(), "s2".into()]);
+    let speed = Value::SpeedKmh(50).into();
+    let set = bench.core.command(at(bench.now), &"s2".into(), Some(speed));
+    bench.obey(&[set.unwrap()]);
+    bench.road.overrides.clear();
+    bench.wait_and_report(11);
+    assert_eq!(decided(&mut bench), []);
+    // An operator had set s2. They are told before it shows anything else.
+    bench.wait_and_report(1);
+    bench.wait(1_000);
+    let told = decided(&mut bench);
+    assert_eq!(told, [("s1".into(), "default")]);
+    assert_eq!(decided_in(&mut bench, 20), [("s2".into(), "default")]);
+    let alarm = Alarm::OverrideDiffers {
+        device: "s2".into(),
+    };
+    assert_eq!(bench.core.take_alarms(), [alarm]);
+}
+
+/// Spec 019, A6: a sign that let go of a plan no longer knows its part of it.
+#[test]
+fn inv_33_a_sign_that_lost_its_part_of_a_plan_is_blank() {
+    let mut bench = Bench::new();
+    let (plan, sent) = in_force(&mut bench);
+    bench.wait_and_report(20);
+    bench.core.take_alarms();
+    let lost: DeviceId = "s7".into();
+    bench.road.claims.get_mut(&lost).unwrap().clear();
+    bench.road.unknown.insert(lost.clone());
+    bench.report();
+    bench.wait(200);
+    assert_eq!(decided(&mut bench), [("s7".into(), "blank")]);
+    // Nothing else is missing.
+    bench.wait(200);
+    assert_eq!(decided(&mut bench), [("s7".into(), "default")]);
+    // That is not following the plan.
+    let alarm = Alarm::SignLost {
+        plan: plan.clone(),
+        device: lost.clone(),
+    };
+    assert_eq!(bench.core.take_alarms(), [alarm]);
+    assert_eq!(decided_in(&mut bench, 20), []);
+    assert_eq!(
+        bench.core.active_plans(up(bench.now))[&plan].len(),
+        sent.len() - 1
+    );
+    // It had a part, so it is told with the others that the plan is over.
+    let releases = bench.core.clear(at(bench.now), &plan).unwrap();
+    assert_eq!(releases.len(), sent.len());
+    bench.obey(&releases);
+    assert_eq!(decided_in(&mut bench, 20), []);
+}
+
+/// Spec 019, A9: a field processor of the release before does not know blank.
+#[test]
+fn inv_29_33_a_refusal_of_blank_is_not_asked_for_again_all_the_time() {
+    let mut bench = Bench::new();
+    bench.road.faulty.insert("s7".into());
+    bench.report();
+    let (id, _) = bench.propose(incident("i1", 4_200, 3));
+    let (_, sent) = bench.confirm(id).unwrap();
+    bench.obey(&sent);
+    let mut asked = 0;
+    for _ in 0..59 {
+        bench.report();
+        bench.wait(1_000);
+        for dispatch in bench.core.take_dispatches() {
+            asked += 1;
+            let ack = dispatch.command.ack(AckResult::Malformed, "no value");
+            bench.core.on_ack(up(bench.now), &ack);
+        }
+    }
+    assert_eq!(asked, 1);
+    assert_eq!(bench.core.take_alarms(), []);
+    // It may have been upgraded since.
+    bench.wait_and_report(3);
+    assert_eq!(decided(&mut bench), [("s7".into(), "blank")]);
+}

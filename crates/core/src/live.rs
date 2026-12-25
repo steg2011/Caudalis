@@ -156,12 +156,14 @@ impl LiveState {
         })
     }
 
-    /// The plans that have a claim on some device, with what each claims.
+    /// The plans that have a claim on some device, with what each claims. Not where the claim is
+    /// blank: that says that the plan knows nothing of the device (ADR 0013).
     pub fn plans(&self) -> BTreeMap<PlanId, PlanValues> {
         let mut plans: BTreeMap<PlanId, PlanValues> = BTreeMap::new();
         for (device, live) in &self.devices {
             for plan in live.report.slots.iter().flat_map(|slots| &slots.plans) {
-                if let (Some(claim), Some(value)) = (&plan.claim, &plan.value) {
+                let value = plan.value.as_ref().filter(|value| !value.is_blank());
+                if let (Some(claim), Some(value)) = (&plan.claim, value) {
                     let values = plans.entry(PlanId::new(&claim.plan_id)).or_default();
                     values.insert(device.clone(), value.clone());
                 }
@@ -170,7 +172,7 @@ impl LiveState {
         plans
     }
 
-    /// The devices on which a plan has a claim.
+    /// The devices on which a plan has a claim that is not blank.
     pub fn devices_of(&self, plan: &PlanId) -> BTreeSet<DeviceId> {
         let plans = self.plans().remove(plan).unwrap_or_default();
         plans.into_keys().collect()

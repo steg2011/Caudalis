@@ -5,9 +5,9 @@ use std::rc::Rc;
 use caudalis_fp_agent::{
     ControllerRejection, Detectors, Reading, SignDriver, StateStore, StoreError,
 };
-use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::{Bytes, DeviceId};
+use caudalis_proto::field::{AgentState, DeviceState, OutputValue, Slots};
+use caudalis_proto::{Bytes, DeviceId, Message};
 
 /// Simulated sign controllers. They keep their frame when the agent stops, as real ones do.
 ///
@@ -180,6 +180,23 @@ struct Disk {
 }
 
 impl SimDisk {
+    /// The disk of a field processor that has run before. Nobody wants anything of its devices,
+    /// and a site has said that nothing is missing.
+    pub fn settled<'a>(devices: impl IntoIterator<Item = &'a DeviceId>) -> Self {
+        let device = |id: &DeviceId| DeviceState {
+            device_id: id.as_str().to_owned(),
+            slots: Some(Slots::default()),
+            ..DeviceState::default()
+        };
+        let state = AgentState {
+            devices: devices.into_iter().map(device).collect(),
+            ..AgentState::default()
+        };
+        let disk = Self::default();
+        disk.0.borrow_mut().contents = Some(state.encode_to_vec().into());
+        disk
+    }
+
     /// Makes every save fail, or work again.
     pub fn set_full(&self, full: bool) {
         self.0.borrow_mut().full = full;

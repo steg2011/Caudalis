@@ -15,6 +15,8 @@ pub enum Instruction {
     Set(OutputValue),
     /// Empty the slot.
     Release,
+    /// Show the default, and not blank, when every slot is empty (ADR 0013). Changes no slot.
+    ShowDefault,
 }
 
 /// A command, known to be complete.
@@ -61,6 +63,7 @@ impl Command {
         };
         let instruction = match (CommandAction::try_from(self.action), &self.value) {
             (Ok(CommandAction::Release), _) => Instruction::Release,
+            (Ok(CommandAction::ShowDefault), _) => Instruction::ShowDefault,
             (Ok(CommandAction::Unspecified | CommandAction::Set), Some(value))
                 if value.value.is_some() =>
             {
@@ -101,6 +104,21 @@ impl Command {
 impl From<crate::field::output_value::Value> for OutputValue {
     fn from(value: crate::field::output_value::Value) -> Self {
         Self { value: Some(value) }
+    }
+}
+
+impl OutputValue {
+    /// Nothing lit, on purpose (ADR 0013).
+    pub fn blank() -> Self {
+        crate::field::output_value::Value::Blank(crate::field::Blank {}).into()
+    }
+
+    /// Whether this is [`blank`](Self::blank).
+    pub fn is_blank(&self) -> bool {
+        matches!(
+            self.value,
+            Some(crate::field::output_value::Value::Blank(_))
+        )
     }
 }
 
@@ -153,7 +171,7 @@ mod tests {
     #[test]
     fn an_action_from_a_later_release_is_refused_not_guessed() {
         let command = Command {
-            action: 3,
+            action: 99,
             ..complete()
         };
         assert_eq!(command.header(), Err(MissingField("known action")));

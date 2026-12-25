@@ -1,7 +1,7 @@
 # Spec 019: Blank when unknown
 
 - Branch: `fp-agent/blank-when-unknown`
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0013, 0005, 0006, 0007, 0011
 
 ## Goal
@@ -57,21 +57,21 @@ runs out with both sites out of reach; a field processor starts with nothing sav
 
 ## Acceptance criteria
 
-- [ ] AC1 (INV-16, INV-33): at the end of the claim hold each device goes blank, whatever claims it
+- [x] AC1 (INV-16, INV-33): at the end of the claim hold each device goes blank, whatever claims it
   had, and stays blank over a restart. Test: `inv_16_33_*` in `crates/fp-agent/tests/slots.rs`.
-- [ ] AC2 (INV-33): a device with nothing saved starts blank, and shows its default only after
+- [x] AC2 (INV-33): a device with nothing saved starts blank, and shows its default only after
   `SHOW_DEFAULT`. Test: `inv_33_*` in `crates/fp-agent/tests/slots.rs`.
-- [ ] AC3 (INV-33): a dark sign takes a blank claim and lights up blank. Test: `inv_33_*` in
+- [x] AC3 (INV-33): a dark sign takes a blank claim and lights up blank. Test: `inv_33_*` in
   `crates/fp-agent/tests/slots.rs`.
-- [ ] AC4 (INV-33, INV-32): the site in control sends blank claims to skipped signs, releases them
+- [x] AC4 (INV-33, INV-32): the site in control sends blank claims to skipped signs, releases them
   when the plan ends, and settles the marks. Test: `inv_33_*` in `crates/core/tests/plans.rs`.
-- [ ] AC5 (INV-33): in the simulator, for each of the three cases, no device shows its default.
+- [x] AC5 (INV-33): in the simulator, for each of the three cases, no device shows its default.
   Test: `inv_33_*` in `crates/sim/tests/plans.rs`, and the display checker over all seeds.
-- [ ] AC6 (INV-13): the checker compares consecutive lit signs, and no longer excuses signs that
+- [x] AC6 (INV-13): the checker compares consecutive lit signs, and no longer excuses signs that
   came back. Test: `inv_13_*` in `crates/sim/tests/checkers.rs`.
-- [ ] AC7 (INV-29): a site and a field processor of the previous release work with this one.
+- [x] AC7 (INV-29): a site and a field processor of the previous release work with this one.
   Test: the mixed-release seeds, and `inv_29_33_*` in `crates/fp-agent/tests/slots.rs`.
-- [ ] AC8: every driver must show blank. Test: the conformance check of `crates/plugin-sdk`.
+- [x] AC8: every driver must show blank. Test: the conformance check of `crates/plugin-sdk`.
 
 ## Plan
 
@@ -83,7 +83,16 @@ runs out with both sites out of reach; a field processor starts with nothing sav
 
 ## Handoff
 
-- **Done:** the spec.
-- **Next:** step 2.
+- **Done:** all plan steps. `just check`, `just sim`, `just integration` and `just lab-test` pass.
+- **Next:** nothing in this spec.
 - **Failing:** nothing.
 - **Blocked:** nothing.
+- **For people to decide:** what a blank speed sign means to a driver (ADR 0013 asks for the first
+  customer to confirm it).
+- **Known limits:**
+  - A sign that a cabinet could not reach the centre for may show its default for the round trip
+    between its return and the blank claim, if it kept no claim and its hold had not run out: the
+    cabinet cannot know that a plan has skipped it.
+  - The hold runs only while no site is connected. If gateways answer but nobody holds the lease,
+    signs keep what they show.
+  - With a field processor or a node of the release before, INV-33 holds only as far as A9 says.

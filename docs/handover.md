@@ -9,7 +9,7 @@ spec that you work on.
 
 ## In one minute
 
-- `main` has milestones 0 to 18. GitHub Actions runs again, and is the gate: a pull request is merged when its
+- `main` has milestones 0 to 18, and the decisions of ADRs 0013 to 0016 are being carried out. GitHub Actions runs again, and is the gate: a pull request is merged when its
   checks are green.
 - Milestone 18 was strengthening: `specs/018-strengthening.md`. The test of every invariant has been audited:
   `docs/audit.md` has the results.
@@ -40,6 +40,22 @@ spec that you work on.
 | M16 Metrics, logs | 016 | 17 | Merged as 4838ad7 |
 | M17 Runbooks | 017 | 18 | Merged as 1ea15d8 |
 | M18 Strengthening | 018 | 21 to 30 | Merged. 30 only writes down the last measurements |
+
+The owner decided the open questions on 25 December 2026 (ADRs 0013 to 0016). They are carried out in this order,
+each with a spec, a branch and a pull request of its own:
+
+| Step | Spec | Pull request | State |
+| --- | --- | --- | --- |
+| 1. Blank when unknown (ADR 0013) | 019 | 32 | Done |
+| 2. Timers (ADR 0016) | 020 | | Next |
+| 3. The gate in the node, with the audited override (ADR 0015) | 021 | | |
+| 4. Break-glass (ADR 0014) | 022 | | |
+| 5. Detector measurements | 023 | | |
+| 6. Availability accounting in the probe | 024 | | |
+| 7. Plugin signing | 025 | | |
+| 8. Identity: local accounts, sessions, LDAP | 026 | | |
+| 9. Patroni in the lab | 027 | | |
+| 10. Operator UI | 028 | | |
 
 `docs/review-queue.md` says what each brought, what to confirm, and lists the pull requests that belong to no
 milestone.
@@ -75,8 +91,8 @@ messages cut down to an earlier schema, because there is no previous release (00
 - No real sign protocol, no operator UI, no signed plugins, no break-glass procedure: out of scope or undecided.
 - A deliberate change of the algorithm can never pass the gate of ADR 0011, which asks for the same results from
   both releases. Somebody has to decide how such a change goes live.
-- INV-13 can be broken for a while by a sign that was skipped by a plan and then comes back (003 A16). An alarm
-  tells of it.
+- A blank sign can stand inside a speed taper (ADR 0013). What that means to a driver has to be confirmed with the
+  first road authority.
 - A missing member of the lease store shows in the metric `caudalis_lease_store_answers` only. Operators and `caudalis
   status` say nothing of it.
 - In the runbooks, "Three members are lost for good", "Both sites are gone", "Change an authority", "Replace a
@@ -99,8 +115,8 @@ For the owner:
 3. Play the untried runbooks on test machines, and install the units on one.
 4. Give the driver contract a message for measurements. Without it there is no automatic control.
 
-For a session: no spec is open. Whatever comes next needs one of the decisions above first, or is a longer run of
-`just sim`.
+For a session: the next step of the table under "State of each milestone" that is not done. ADR 0016 also lists what
+is still provisional, and that is not to be decided.
 
 ## Provisional defaults
 
@@ -235,7 +251,7 @@ drivers see: look at them first.
 - **A13** The speed rises by the maximum step from each working sign to the next one upstream until it reaches the normal limit.
 - A14 A proposal is out of date once what is known of the active plans or the road model has changed, a sign it uses has become unavailable, or a sign it passed over is available again.
 - A15 A plan ID is made of the epoch and a counter, so two nodes never make the same one.
-- **A16** A sign that was skipped and then comes back shows its default between two reduced speeds, which can break INV-13's step rule although every command was acknowledged.
+- A16 Superseded by ADR 0013 and spec 019.
 - A17 An unacknowledged plan command is not repeated automatically (as in spec 001, A9).
 - **A18** Without a table from the road authority, the priorities, speeds and texts per incident type are placeholders in `PlanRules`.
 - A19 A node that loses control while a plan is unconfirmed raises the alarm at once.
@@ -471,3 +487,15 @@ drivers see: look at them first.
 - **A3** The storm is played against real NATS servers and real nodes, with field processors that are the real sessions and links but have no signs behind them, on one machine.
 - **A4** A lease store that has lost its data starts again at epoch 1, and every cabinet would refuse every command from then on (INV-05).
 - **A5** If a cabinet has seen a higher epoch all the same, it says so when it refuses a command.
+
+### Spec 019: Blank when unknown (`specs/019-blank-when-unknown.md`)
+
+- A1 "The platform does not know" is a mark on each device, which the field processor saves and reports.
+- **A2** Only the site in control takes the mark away, once it has compared its log with the road.
+- A3 A sign that a plan skipped gets a claim of that plan whose value is blank, the weakest in the plan slot.
+- A4 A field processor keeps a blank claim even if the controller cannot show it now.
+- A5 Only the platform sets blank. Operators, technicians and configuration cannot.
+- **A6** A sign that lost its claim of an active plan in an outage gets a blank claim for that plan too.
+- A7 If no sign holds a plan after an outage, the plan is deleted with its alarm, and the signs show their defaults.
+- A8 A device that a new configuration adds to a running field processor starts blank as well.
+- A9 State saved by the previous release counts as known, and a site of that release leaves no sign blank.
