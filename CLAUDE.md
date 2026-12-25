@@ -46,6 +46,8 @@ Run `scripts/setup.sh` first if a tool is missing.
   outages in it, and `just lab-down` removes it. See `deploy/README.md`.
 - `just storm` has 5,000 field processors come back at once. It takes the whole machine, and Docker.
 - `just lab-test` plays outages in a lab of its own.
+- `just ui` checks, tests and builds the operator interface. It installs its own Node.js, once.
+- `just demo` runs that interface on a simulated freeway and prints the link to open.
 - `just arm` builds the programs of a cabinet for ARM64 and runs their tests in an emulator.
 
 One test: `cargo nextest run -p caudalis-core <name>`. Tests that cover INV-NN have `inv_NN` in
@@ -69,6 +71,8 @@ their name.
 - `crates/api` the operator API and its client.
 - `crates/noded` the program `caudalis-node`.
 - `crates/cli` the administrator's program `caudalis`: status, handover, upgrade, road, history.
+- `crates/demo` the program `caudalis-demo`: the simulator in real time, with the API and the interface.
+- `ui` the operator interface, in TypeScript. It works out no plan itself.
 - `crates/probe` the availability probe `caudalis-probe`.
 - `plugins/sample-sign` a sample driver. Each driver and integration is its own process.
 - `deploy/` configuration, systemd units, Quadlet files and the lab in Docker.

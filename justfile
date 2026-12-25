@@ -85,6 +85,21 @@ _lab-image:
     docker build --quiet --tag caudalis-lab --file deploy/lab/Dockerfile "$context"
     deploy/lab/prepare
 
+# The operator interface: checks its types, tests it and builds it into ui/dist.
+ui:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin=$(scripts/setup-ui.sh)
+    export PATH="$bin:$PATH"
+    cd ui
+    npm ci --ignore-scripts --no-audit --no-fund
+    npm test
+    npm run build
+
+# The operator interface on a simulated freeway, for trying it. Prints the link to open.
+demo address="127.0.0.1:8080": ui
+    cargo run --release --locked -p caudalis-demo -- {{address}}
+
 _hooks:
     scripts/test-claude-hooks.sh
     scripts/test-control-lints.sh

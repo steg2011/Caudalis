@@ -1,0 +1,203 @@
+//! Spec 028: an operator tries the demonstration.
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use caudalis_api::{Api, ApiConfig, Client, ClientError, Operator, Operators, Role, token_hash};
+use caudalis_demo::{Demo, pages};
+use caudalis_host::SystemClock;
+use caudalis_proto::api::{
+    Confirm, Confirmed, Done, OverrideWarnings, PlanProgress, Proposal, ReportIncident, Road, View,
+    Working,
+};
+use caudalis_proto::field::output_value::Value;
+use caudalis_proto::field::{LaneState, OutputValue};
+use caudalis_proto::log::IncidentKind;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+/// Sends a request without a token. Returns the status and the answer.
+async fn stranger(address: &str, method: &str, path: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!("{method} {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    (answer[9..12].parse().unwrap(), answer)
+}
+
+async fn shown(client: &Client) -> BTreeMap<String, OutputValue> {
+    let view: View = client.get("/v1/view").await.unwrap();
+    let reports = view.devices.into_iter().filter_map(|d| d.report);
+    reports
+        .map(|r| (r.device_id, r.output.unwrap_or_default()))
+        .collect()
+}
+
+/// Waits until the signs show something.
+async fn wait(client: &Client, what: &str, done: impl Fn(&View) -> bool) {
+    for _ in 0..50 {
+        if done(&client.get("/v1/view").await.unwrap()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("not within 5 s: {what}");
+}
+
+fn speeds(proposal: &Proposal) -> Vec<(&str, u32)> {
+    let mut signs: Vec<_> = proposal.signs.iter().collect();
+    signs.sort_by_key(|sign| sign.distance_m);
+    let speed = signs
+        .into_iter()
+        .map(|sign| match sign.value.as_ref()?.value {
+            Some(Value::SpeedKmh(kmh)) => Some((sign.device_id.as_str(), kmh)),
+            _ => None,
+        });
+    speed.flatten().collect()
+}
+
+#[tokio::test]
+async fn inv_18_32_somebody_tries_the_demonstration() {
+    let interface = std::env::temp_dir().join(format!("caudalis-demo-{}", std::process::id()));
+    std::fs::create_dir_all(interface.join("assets")).unwrap();
+    std::fs::write(interface.join("index.html"), "<p>the page").unwrap();
+    std::fs::write(interface.join("assets/a.js"), "0").unwrap();
+
+    let demo = Demo::start(Arc::new(SystemClock::new().unwrap())).unwrap();
+    let mut operators = Operators::default();
+    let operator = Operator {
+        name: "kim".into(),
+        role: Role::Operator,
+    };
+    operators.add(operator, token_hash("token"));
+    let config = ApiConfig {
+        listen: ([127, 0, 0, 1], 0).into(),
+        tls: None,
+        operators,
+        history: None,
+        pages: Some(pages(demo.clone(), &interface).unwrap()),
+    };
+    let api = Api::start(demo, config).unwrap();
+    std::fs::remove_dir_all(&interface).unwrap();
+    let address = api.address().to_string();
+    let kim = Client::new(&address, "token");
+    let ready = |view: &View| {
+        view.status
+            .as_ref()
+            .is_some_and(|s| s.ready && s.in_control)
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait(&kim, "it is in control", ready).await;
+
+    // AC4.
+    let page = stranger(&address, "GET", "/").await;
+    assert!(page.0 == 200 && page.1.ends_with("<p>the page"), "{page:?}");
+    let script = stranger(&address, "GET", "/assets/a.js").await.1;
+    assert!(script.contains("content-type: text/javascript"), "{script}");
+    let map = stranger(&address, "GET", "/map.geojson").await.1;
+    let road: Road = kim.get("/v1/road").await.unwrap();
+    for corridor in &road.corridors {
+        assert!(map.contains(&format!("\"corridor\": \"{}\"", corridor.id)));
+    }
+    for path in [
+        "/v1/view",
+        "/v1/road",
+        "/v1/status",
+        "/index",
+        "/assets/",
+        "/../x",
+    ] {
+        assert_eq!(stranger(&address, "GET", path).await.0, 401, "{path}");
+    }
+
+    // AC1: the left lane is blocked on the descent.
+    let before = shown(&kim).await;
+    let mut incident = ReportIncident {
+        incident_id: "i1".into(),
+        corridor: "sef-inbound".into(),
+        kind: IncidentKind::Accident.into(),
+        position_m: 68_740,
+        blocked_lanes: vec![1],
+    };
+    let proposal: Proposal = kim.post("/v1/incidents", &incident).await.unwrap();
+    let expected = [
+        ("VSS-177-178", 40),
+        ("VSS-175-176", 60),
+        ("VSS-173-174", 80),
+    ];
+    assert_eq!(speeds(&proposal), expected);
+    let closed: OutputValue = Value::Lane(LaneState::Closed.into()).into();
+    let lane = proposal.signs.iter().find(|s| s.device_id == "LUMS-6409-1");
+    assert_eq!(lane.unwrap().value.as_ref(), Some(&closed));
+    let working = format!("/v1/proposals/{}/working", proposal.proposal_id);
+    let working: Working = kim.get(&working).await.unwrap();
+    assert_eq!(working.warnings, []);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(shown(&kim).await, before);
+
+    // AC2.
+    let path = format!("/v1/proposals/{}/confirm", proposal.proposal_id);
+    let confirmed: Confirmed = kim.post(&path, &Confirm::default()).await.unwrap();
+    let applied = |view: &View| {
+        view.plans
+            .iter()
+            .any(|p| p.progress() == PlanProgress::Applied)
+    };
+    wait(&kim, "the plan is applied", applied).await;
+    let now = shown(&kim).await;
+    for sign in &proposal.signs {
+        assert_eq!(now.get(&sign.device_id), sign.value.as_ref());
+    }
+    let plan = format!("/v1/plans/{}", confirmed.plan_id);
+    let _: Done = kim.delete(&plan).await.unwrap();
+    wait(&kim, "the plan is gone", |view| view.plans.is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(shown(&kim).await, before);
+
+    // AC3: without its nearest sign the taper is one sign shorter, and there are not enough.
+    let failed = "/demo/failed/VSS-177-178";
+    assert_eq!(
+        stranger(&address, "PUT", "/demo/failed/nothing").await.0,
+        404
+    );
+    assert_eq!(stranger(&address, "PUT", failed).await.0, 204);
+    let dark = |view: &View| {
+        let faulty =
+            |r: &caudalis_proto::field::DeviceReport| r.faulty && r.device_id == "VSS-177-178";
+        view.devices
+            .iter()
+            .filter_map(|d| d.report.as_ref())
+            .any(faulty)
+    };
+    wait(&kim, "the sign has failed", dark).await;
+    incident.position_m = 73_740 - 7_100;
+    let proposal: Proposal = kim.post("/v1/incidents", &incident).await.unwrap();
+    let path = |end: &str| format!("/v1/proposals/{}/{end}", proposal.proposal_id);
+    let working: Working = kim.get(&path("working")).await.unwrap();
+    let kinds: Vec<_> = working.warnings.iter().map(|w| w.kind.as_str()).collect();
+    assert_eq!(kinds, ["steep_drop", "fast_ramp"]);
+    let plain = kim
+        .post::<Confirmed>(&path("confirm"), &Confirm::default())
+        .await;
+    let Err(ClientError::Refused(409, error)) = plain else {
+        panic!("{plain:?}");
+    };
+    assert_eq!(error.code, "warnings");
+    let reason = OverrideWarnings {
+        reason: "a patrol slows the ramp".into(),
+        accept_conflicts: false,
+    };
+    let _: Confirmed = kim.post(&path("override"), &reason).await.unwrap();
+    wait(&kim, "the second plan is applied", applied).await;
+    let view: View = kim.get("/v1/view").await.unwrap();
+    let alarm = view.alarms.iter().find(|a| a.kind == "warnings_overridden");
+    assert!(alarm.unwrap().detail.contains("a patrol slows the ramp"));
+    incident.position_m = 68_740;
+    incident.incident_id = "i2".into();
+    let proposal: Proposal = kim.post("/v1/incidents", &incident).await.unwrap();
+    assert_eq!(proposal.skipped, ["VSS-177-178"]);
+    assert_eq!(speeds(&proposal)[0], ("VSS-175-176", 40));
+}

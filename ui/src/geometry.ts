@@ -1,0 +1,83 @@
+// Places on the road: from running distance to the map and back (spec 028, A4).
+
+export type LngLat = [number, number];
+
+/** The line of a corridor, with the running distance of each of its points. */
+export interface Line {
+  corridor: string;
+  name: string;
+  points: LngLat[];
+  positions: number[];
+}
+
+export interface MapFile {
+  features: {
+    geometry: { coordinates: LngLat[] };
+    properties: { corridor: string; name: string; position_m: number[] };
+  }[];
+}
+
+export function lines(file: MapFile): Map<string, Line> {
+  return new Map(
+    file.features.map(({ geometry, properties }) => [
+      properties.corridor,
+      {
+        corridor: properties.corridor,
+        name: properties.name,
+        points: geometry.coordinates,
+        positions: properties.position_m,
+      },
+    ]),
+  );
+}
+
+const METRES_PER_DEGREE = 111_320;
+
+/** Metres east and north of a point. Flat, which is near enough for a few kilometres. */
+function metres(from: LngLat, to: LngLat): [number, number] {
+  const shrink = Math.cos((from[1] * Math.PI) / 180);
+  return [(to[0] - from[0]) * METRES_PER_DEGREE * shrink, (to[1] - from[1]) * METRES_PER_DEGREE];
+}
+
+/** Where a corridor is nearest to a point: the running distance there, and how far away it is. */
+export function nearest(line: Line, to: LngLat): { positionM: number; awayM: number } {
+  let best = { positionM: line.positions[0] ?? 0, awayM: Infinity };
+  for (let i = 1; i < line.points.length; i++) {
+    const a = metres(to, line.points[i - 1]!);
+    const b = metres(to, line.points[i]!);
+    const along = [b[0] - a[0], b[1] - a[1]] as const;
+    const length = along[0] ** 2 + along[1] ** 2;
+    const part = length === 0 ? 0 : -(a[0] * along[0] + a[1] * along[1]) / length;
+    const t = Math.min(1, Math.max(0, part));
+    const awayM = Math.hypot(a[0] + t * along[0], a[1] + t * along[1]);
+    if (awayM < best.awayM) {
+      const from = line.positions[i - 1]!;
+      best = { positionM: Math.round(from + t * (line.positions[i]! - from)), awayM };
+    }
+  }
+  return best;
+}
+
+/** The point at a running distance, and the direction of travel in degrees clockwise from north. */
+export function at(line: Line, positionM: number): { point: LngLat; heading: number } {
+  const last = line.positions.length - 1;
+  let i = line.positions.findIndex((position, i) => i > 0 && position >= positionM);
+  if (i < 0) i = last;
+  // Two points in the same place have no direction.
+  let from = i - 1;
+  while (from > 0 && line.positions[from] === line.positions[i]) from--;
+  const [start, end] = [line.positions[from]!, line.positions[i]!];
+  const [a, b] = [line.points[from]!, line.points[i]!];
+  const t = end === start ? 0 : Math.min(1, Math.max(0, (positionM - start) / (end - start)));
+  const [east, north] = metres(a, b);
+  return {
+    point: [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])],
+    heading: ((Math.atan2(east, north) * 180) / Math.PI + 360) % 360,
+  };
+}
+
+/** The part of a line between two running distances. */
+export function between(line: Line, fromM: number, toM: number): LngLat[] {
+  const inside = line.points.filter((_, i) => line.positions[i]! > fromM && line.positions[i]! < toM);
+  return [at(line, fromM).point, ...inside, at(line, toM).point];
+}

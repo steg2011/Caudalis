@@ -28,8 +28,8 @@ use crate::signs::SignChange;
 use crate::versions::translate;
 use crate::workload::DEADLY_ENTITY;
 use crate::{
-    Endpoint, Event, History, LinkProfile, Mix, Network, NodeClock, Release, Rng, SimDetectors,
-    SimDisk, SimLogDisk, SimSigns,
+    Endpoint, Entry, Event, History, LinkProfile, Mix, Network, NodeClock, Release, Rng,
+    SimDetectors, SimDisk, SimLogDisk, SimSigns,
 };
 
 /// The site nodes, and the site each is at.
@@ -47,6 +47,8 @@ const COMMIT: Duration = Duration::from_millis(20);
 /// How to set up a world.
 #[derive(Clone, Debug)]
 pub struct WorldConfig {
+    /// When it begins.
+    pub start: Timestamp,
     /// Links between field processors and site nodes.
     pub field_links: LinkProfile,
     /// Links between the sites, and to the witness.
@@ -158,6 +160,8 @@ impl WorldConfig {
             stations.entry(field).or_default().insert(station.clone());
         }
         Self {
+            // 24 December 2026, so that a wrong unit or a zero time stands out in a trace.
+            start: Timestamp::from_millis(1_798_070_400_000),
             field_links,
             wan: LinkProfile::steady(10),
             lan: LinkProfile::steady(1),
@@ -322,8 +326,7 @@ pub struct World {
 impl World {
     /// Builds the world and starts every service.
     pub fn new(config: WorldConfig, seed: u64) -> Self {
-        // 24 December 2026, so that a wrong unit or a zero time stands out in a trace.
-        let start = Timestamp::from_millis(1_798_070_400_000);
+        let start = config.start;
         let mut routes = Routes::new();
         let mut fields = BTreeMap::new();
         let mut net = Network::new(config.field_links);
@@ -600,6 +603,23 @@ impl World {
                 self.send(node, &gateway, Channel::CoreToGateway, &dispatch.command);
             }
         }
+    }
+
+    /// Does what an operator asks of a node, and sends the commands that come of it. `None` if the
+    /// node is off or frozen.
+    pub fn act<T>(
+        &mut self,
+        node: &Endpoint,
+        action: impl FnOnce(&mut SiteCore<SimLogDisk>, Now) -> (T, Vec<Dispatch>),
+    ) -> Option<T> {
+        let (answer, dispatches) = self.ask(node, action)?;
+        self.dispatch(node, dispatches);
+        Some(answer)
+    }
+
+    /// Takes the history so far, for a run that never ends. It cannot be checked any more.
+    pub fn take_history(&mut self) -> Vec<Entry> {
+        std::mem::take(&mut self.history.entries)
     }
 
     /// The node that is in control and not frozen.

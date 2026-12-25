@@ -353,6 +353,7 @@ In one crate:
 - `api` inv_18_32_only_what_was_confirmed_reaches_the_road
 - `api` inv_18_warnings_need_an_override_with_a_reason
 - `core` inv_18_what_was_confirmed_is_what_is_sent
+- `demo` inv_18_32_somebody_tries_the_demonstration
 - `gateway` inv_18_the_way_to_a_sign_is_kept
 - `noded` inv_18_signs_can_be_reached_after_they_are_gone
 
@@ -643,6 +644,7 @@ In one crate:
 
 - `api` inv_18_32_only_what_was_confirmed_reaches_the_road
 - `core` inv_32_a_proposal_sends_nothing
+- `demo` inv_18_32_somebody_tries_the_demonstration
 
 In simulation:
 
