@@ -347,7 +347,7 @@ fn a_slow_driver_costs_no_session() {
                 Some(message) = inbox.recv() => {
                     if message.subject == subject::hello("fp1") {
                         let session = Hello::decode(message.payload).unwrap().session;
-                        let welcome = Welcome { node_id: "a1".into(), session };
+                        let welcome = Welcome { node_id: "a1".into(), session, settles_unknown: true };
                         link.send(subject::welcome("fp1"), welcome.encode_to_vec());
                     } else {
                         acks.push(CommandAck::decode(message.payload).unwrap());

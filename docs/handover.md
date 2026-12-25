@@ -46,7 +46,7 @@ each with a spec, a branch and a pull request of its own:
 
 | Step | Spec | Pull request | State |
 | --- | --- | --- | --- |
-| 1. Blank when unknown (ADR 0013) | 019 | 32 | Done |
+| 1. Blank when unknown (ADR 0013) | 019 | 33 | Done |
 | 2. Timers (ADR 0016) | 020 | | Next |
 | 3. The gate in the node, with the audited override (ADR 0015) | 021 | | |
 | 4. Break-glass (ADR 0014) | 022 | | |

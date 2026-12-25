@@ -395,7 +395,7 @@ value it takes one from the configuration.
   011 A8, and needs a new optional field in a message between nodes, for which CLAUDE.md asks for your sign-off.
 - **Read first:** `look_for_lost_signs` in `crates/sim/src/world.rs`, which does not report that gap any more.
 
-## Blank when unknown: spec 019
+## Blank when unknown, spec 019: pull request 33
 
 - **Added:** ADR 0013. A sign is blank, and not at its default, when it comes back into a plan that skipped it,
   when the claim hold has run out, and when its field processor starts with nothing saved. INV-13 and INV-16 are
