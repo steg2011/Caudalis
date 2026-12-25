@@ -255,8 +255,17 @@ fn inv_25_a_malformed_event_is_set_aside_everywhere() {
     }
     // They are not a difference between nodes.
     net.run(20_000);
-    let alarms = net.nodes.values_mut().map(|n| n.take_alarms().len());
-    assert_eq!(alarms.collect::<Vec<_>>(), [2, 2, 2]);
+    for node in net.nodes.values_mut() {
+        let alarms = node.take_alarms();
+        assert_eq!(alarms.len(), 2, "{alarms:?}");
+        for alarm in alarms {
+            // What is wrong with it, and not that it stops the process, which it does not.
+            let Alarm::EventSetAside { reason, .. } = &alarm else {
+                panic!("{alarm:?}");
+            };
+            assert!(!reason.contains("stopped the process"), "{reason}");
+        }
+    }
 }
 
 /// AC7, for one node: the count is on disk before each try.

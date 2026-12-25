@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use caudalis_fp_agent::{
-    Agent, AgentConfig, AgentEvent, ControllerRejection, DeviceConfig, DeviceKind,
-    MaintenanceError, SignDriver, StateStore, StoreError,
+    Agent, AgentConfig, AgentEvent, Claim, ControllerRejection, DeviceConfig, DeviceKind,
+    MaintenanceError, SignDriver, Slots, StateStore, StoreError,
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
@@ -251,6 +251,34 @@ fn inv_10_the_highest_occupied_slot_drives_the_sign() {
     assert_eq!(bench.showing("s1"), kmh(30));
     apply(&mut agent, &centre.algorithm("s1", None));
     assert_eq!(bench.showing("s1"), kmh(100));
+}
+
+/// The whole order, also of slots that the agent never has occupied together.
+#[test]
+fn inv_10_each_slot_gives_way_to_the_one_above() {
+    let claim = Claim {
+        value: kmh(60),
+        priority: 0,
+        distance_m: 0,
+    };
+    let mut slots = Slots {
+        local_maintenance: Some(kmh(40)),
+        operator: Some(kmh(50)),
+        plans: BTreeMap::from([("p".into(), claim)]),
+        algorithm: Some(kmh(70)),
+        local_fallback: Some(kmh(80)),
+    };
+    assert_eq!(slots.resolve(), Some(kmh(40)));
+    slots.local_maintenance = None;
+    assert_eq!(slots.resolve(), Some(kmh(50)));
+    slots.operator = None;
+    assert_eq!(slots.resolve(), Some(kmh(60)));
+    slots.plans.clear();
+    assert_eq!(slots.resolve(), Some(kmh(70)));
+    slots.algorithm = None;
+    assert_eq!(slots.resolve(), Some(kmh(80)));
+    slots.local_fallback = None;
+    assert_eq!(slots.resolve(), None);
 }
 
 #[test]

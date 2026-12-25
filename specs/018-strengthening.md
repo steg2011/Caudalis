@@ -48,7 +48,7 @@ put right.
 
 ## Acceptance criteria
 
-- [ ] AC1: `docs/coverage.md` has every invariant with every test that covers it. An invariant that
+- [x] AC1: `docs/coverage.md` has every invariant with every test that covers it. An invariant that
   only some of its rule is tested for says what is missing.
 - [x] AC2 (INV-04, INV-05): In simulation the lease store loses everything while a plan is in force. A node
   takes control under an epoch higher than all before, and its commands are carried out.
@@ -117,9 +117,10 @@ What still grows, and may:
 
 ## Handoff
 
-- **Done:** step 1, the epoch after a loss, as pull requests 21 and 22; step 3, the storm, as pull request 23;
-  step 4, the profile, as pull request 24.
-- **Next:** step 2, together with the audit in `docs/audit.md`. Then many seeds.
+- **Done:** step 1, the epoch after a loss, as pull requests 21 and 22; step 2, the matrix, together with the
+  audit in `docs/audit.md`, as pull request 27; step 3, the storm, as pull request 23; step 4, the profile, as pull
+  request 24. What the audit found on the way is in pull requests 25 and 26.
+- **Next:** step 5, many seeds (AC5).
 - **Failing:** nothing.
 - **Blocked:** nothing.
 - For step 5: 1,500 seeds (3,960 runs) were clean on `m15/field-hardening`. No long run was made after that.
