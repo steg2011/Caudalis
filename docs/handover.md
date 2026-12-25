@@ -46,8 +46,8 @@ each with a spec, a branch and a pull request of its own:
 
 | Step | Spec | Pull request | State |
 | --- | --- | --- | --- |
-| 1. Blank when unknown (ADR 0013) | 019 | 33 | Done |
-| 2. Timers (ADR 0016) | 020 | 34 | Done |
+| 1. Blank when unknown (ADR 0013) | 019 | 33 | Open, waits for CI |
+| 2. Timers (ADR 0016) | 020 | none yet | On branch `fp-agent/timers`, not checked in full |
 | 3. The gate in the node, with the audited override (ADR 0015) | 021 | | Next |
 | 4. Break-glass (ADR 0014) | 022 | | |
 | 5. Detector measurements | 023 | | |
