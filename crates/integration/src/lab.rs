@@ -10,7 +10,7 @@ use caudalis_api::{self as api, Api, ApiConfig, Role, token_hash};
 use caudalis_core::{ReplicaConfig, SiteConfig};
 use caudalis_fp_agent::host::{FieldConfig, FieldEvent, FieldHandle};
 use caudalis_fp_agent::{AgentConfig, ControllerRejection, Detectors, Reading, SignDriver};
-use caudalis_host::{BusUser, Tls, bus_users};
+use caudalis_host::{BusUser, Tls, bus_users, subject};
 use caudalis_lease::Scope;
 use caudalis_node::{NodeAddress, NodeConfig, NodeEvent, NodeHandle};
 use caudalis_proto::field::OutputValue;
@@ -20,7 +20,7 @@ use etcd_client::{Certificate, Client, ConnectOptions, Identity, TlsOptions};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, oneshot};
 
-use crate::{Docker, Event, Links, Pki, Record, pki};
+use crate::{CROWD, Docker, Event, Links, Pki, Record, pki};
 
 pub const NODES: [&str; 4] = ["a1", "a2", "b1", "b2"];
 pub const WITNESS: &str = "w";
@@ -157,6 +157,8 @@ pub struct Lab {
     pub pki: Pki,
     pub etcd_pki: Pki,
     world: WorldConfig,
+    /// How many field processors there are beside those of `world` (spec 018, A3).
+    crowd: usize,
     /// Where each machine finds each etcd member and each bus server.
     etcd: BTreeMap<(String, &'static str), String>,
     bus: BTreeMap<(String, &'static str), String>,
@@ -174,6 +176,11 @@ pub struct Lab {
 impl Lab {
     /// Starts etcd and the bus, and prepares the rest.
     pub fn new() -> Self {
+        Self::with_crowd(0)
+    }
+
+    /// The same, where the nodes and the bus know so many more field processors.
+    pub fn with_crowd(crowd: usize) -> Self {
         let mut runtime = Builder::new_multi_thread();
         let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
         let dir = free_dir();
@@ -186,6 +193,7 @@ impl Lab {
             runtime,
             dir,
             world: WorldConfig::small(LinkProfile::steady(0)),
+            crowd,
             etcd: BTreeMap::new(),
             bus: BTreeMap::new(),
             nodes: Arc::default(),
@@ -207,6 +215,9 @@ impl Lab {
         }
         for field in lab.world.fields.keys() {
             lab.pki.issue("a", &format!("field-{field}"), &[]);
+        }
+        if crowd > 0 {
+            lab.pki.issue("a", &format!("field-{CROWD}"), &[]);
         }
         lab.pki.issue("b", &format!("plugin-{PLUGIN}"), &[]);
         std::thread::scope(|scope| {
@@ -251,10 +262,25 @@ impl Lab {
             let (site, bus) = (id[..1].into(), String::new());
             (id.into(), NodeAddress { site, bus })
         });
-        caudalis_node::bus_users(&NodeConfig {
+        let mut users = caudalis_node::bus_users(&NodeConfig {
             nodes: ids.into(),
             ..self.config_without_addresses(node)
-        })
+        });
+        if self.crowd > 0 {
+            // All of the crowd come with one certificate, as 5,000 would take minutes to make.
+            let said = [
+                subject::hello,
+                subject::ack,
+                subject::report,
+                subject::telemetry,
+            ];
+            users.push(BusUser {
+                name: format!("field-{CROWD}"),
+                publish: said.map(|subject| subject("*")).into(),
+                subscribe: vec![subject::command("*"), subject::welcome("*")],
+            });
+        }
+        users
     }
 
     /// What the bus servers refused to users that they know.
@@ -338,6 +364,12 @@ impl Lab {
         self.bus[&(machine.to_owned(), node)].clone()
     }
 
+    /// Where the bus servers are, without a proxy.
+    pub fn bus_servers(&self) -> BTreeMap<&'static str, String> {
+        let at = |node| (node, self.docker.address(&format!("nats-{node}")));
+        NODES.map(at).into()
+    }
+
     /// The members as one machine sees them: its own, its neighbour's, the witness, then
     /// the other site's.
     pub fn etcd_seen_from(&self, node: &str) -> Vec<String> {
@@ -417,6 +449,10 @@ impl Lab {
             let devices = devices.keys().chain(stations).cloned();
             devices.map(|device| (device, field.clone()))
         });
+        let crowd = (0..self.crowd).flat_map(|number| {
+            let devices = [crate::sign(number), crate::station(number)];
+            devices.map(|device| (DeviceId::new(device), crate::field(number)))
+        });
         NodeConfig {
             id: node.into(),
             nodes: BTreeMap::new(),
@@ -425,7 +461,7 @@ impl Lab {
             etcd_tls: self.etcd_tls(node),
             scope: Scope("network".into()),
             road: self.world.road.clone(),
-            routes: routes.collect(),
+            routes: routes.chain(crowd).collect(),
             log: self.dir.join(format!("{node}.log")),
             site: SiteConfig {
                 plan_timeout: self.world.plan_timeout,

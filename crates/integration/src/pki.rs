@@ -73,6 +73,7 @@ tls {{
   ca_file: "/pki/ca.pem"
   verify_and_map: true
   min_version: "1.3"
+  timeout: 10
 }}
 {users}
 authorization {{ users: $bus_users }}

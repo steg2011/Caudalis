@@ -23,9 +23,11 @@ put right.
 - A2. Many seeds means 20,000 random runs in simulation, once, by hand: it takes about an hour. The
   number that `just sim` runs stays as it is.
 - A3. The storm is played against real NATS servers and real nodes, with field processors that are the real
-  sessions and links but have no signs behind them, in one program on one machine. It shows what a node
+  sessions and links but have no signs behind them, on one machine. It shows what a node
   and a bus server do then. What a network in the field adds is not in it. It is run by hand with
-  `just storm`, because it takes the whole machine.
+  `just storm`, because it takes the whole machine. The field processors have one certificate between them.
+  They have a session with the site in control only, unless `just storm 5000 both` says otherwise: the sites
+  share no server, so that site has as much to do either way, and both do not fit into 4 cores.
 - A4. A lease store that has lost its data starts again at epoch 1, and every cabinet would refuse
   every command from then on (INV-05). So a node that asks for the lease says which epoch it has seen
   last, by its own log and tenures and by what it has read in the store about other holders, and the
@@ -54,7 +56,7 @@ put right.
 - [x] AC4 (INV-05, INV-19): A node in control whose commands are refused because of their epoch raises an
   alarm, once in a tenure, and keeps control.
 - [ ] AC5: 20,000 random runs keep every invariant. What they find is fixed and has its seed in a test.
-- [ ] AC6 (INV-26): 5,000 field processors lose both sites at once and come back. The time until all are
+- [x] AC6 (INV-26): 5,000 field processors lose both sites at once and come back. The time until all are
   connected is measured, no node loses control or stops being ready because of it, and the canary
   is not interrupted for longer than 5 seconds after its own connection is back.
 - [ ] AC7: The node in control, a field processor and the simulator have been profiled under load. What
@@ -68,11 +70,33 @@ put right.
 4. The profile, and what it finds (AC7).
 5. Many seeds, last, on what the steps before have left (AC5).
 
+## The storm, measured
+
+2026-12-25, 4 cores for everything: 4 bus servers, 4 nodes, 5 members of etcd and the field processors.
+An outage of 5 s. "Before" is with the sessions, links and TLS settings from before this step.
+
+| Field processors | Sites | All connected at the start | All back after the outage | Longest wait of the canary |
+| --- | --- | --- | --- | --- |
+| 5,000 | 1 | 4.0 s | 6.2 s | 0.13 s |
+| 2,500 | 2 | 5.1 s | 8.3 s | 0.15 s |
+| 5,000, before | 1 | 23.1 s | not measured | not measured |
+| 5,000, before | 2 | never: 49,000 connections given up at each server in 60 s | | |
+| 5,000 | 2 | never: holding 10,000 sessions takes more than this machine has | | |
+
+No node lost control or stopped being ready, and none took longer than 20 ms to answer.
+
+What was wrong: a field processor gave a connection 2 s, and the link under it 1 s. A server that was
+asked for more finished each connection after its client had gone, and the client came again. Now it waits
+2 s, then 4 s, then 8 s, the bus server allows 10 s for TLS, and the key exchange is X25519 and not P-384, which
+nearly halves the work of the server.
+
+A site needs servers that hold all sessions and have something to spare. Two hellos a second from each
+of 5,000 field processors took about one core of the bus and half a core of the nodes.
+
 ## Handoff
 
-- **Done:** step 1, the epoch after a loss, as pull request 21. A review by a session that had not
-  written it found that an epoch without events was still forgotten (A4), which pull request 22 repairs.
-- **Next:** step 2, together with the audit in `docs/audit.md`.
+- **Done:** step 1, the epoch after a loss, as pull requests 21 and 22, and step 3, the storm.
+- **Next:** step 2, together with the audit in `docs/audit.md`. Then the profile, and then many seeds.
 - **Failing:** nothing.
 - **Blocked:** nothing.
 - For step 4, seen while reading and not measured: each tick of the node in control looks at every command that

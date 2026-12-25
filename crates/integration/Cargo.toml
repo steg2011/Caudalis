@@ -16,6 +16,10 @@ docker = []
 # The lab in deploy/lab, with an image of the programs. `just lab-test` turns this on.
 lab = []
 
+[[bin]]
+name = "caudalis-storm"
+path = "src/storm.rs"
+
 [dependencies]
 caudalis-api.workspace = true
 caudalis-core.workspace = true
