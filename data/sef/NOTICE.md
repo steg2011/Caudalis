@@ -45,10 +45,12 @@ of the Road Signs dataset say something else, and are on the road as published:
 ## What was changed
 
 - Cut to road 04500 up to 73.74 km of running distance. Signs: those on road 4500 and on the three ramps that
-  have some. Ramps: roads 04522, 04524 and 04534. Static signs: those within 20 m of a carriageway, and of the road signs only those with a code that begins with R4-1. Bluetooth sites: those
+  have some. Ramps: those onto the freeway as far out as Bridgewater, which `fetch.py`
+  lists. Static signs: those within 20 m of a carriageway, and of the road signs only those with a code that begins with
+  R4-1. Bluetooth sites: those
   whose name begins with SE FREEWAY.
 - `shape_Length` and empty columns are left out. Nothing else in `sources/` differs from what is published, mistakes
   and remarks included.
-- `road.conf`, `places.csv` and `static-signs.csv` are made from it by `build.py`. `specs/030-sef-corridor.md` and
+- `road.conf`, `map.geojson`, `places.csv` and `static-signs.csv` are made from it by `build.py`. `specs/030-sef-corridor.md` and
   `specs/031-road-model.md` list every assumption. **Whatever is called `SYNTH-` is made up, and so are the lanes of most lane-use signs and all cabinets.**
   Changes by the Caudalis project.

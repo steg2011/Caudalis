@@ -51,6 +51,7 @@ fn run(config: &str) -> Result<(), Failure> {
         tls: config.api_tls,
         operators: read(&config.operators, str::parse::<Operators>)?,
         history: None,
+        pages: None,
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new()?);
     start_logging(clock.clone(), format!("node-{}", config.node.id));

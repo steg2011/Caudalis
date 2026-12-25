@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use caudalis_control::{
     Conflict, Incident, PROVISIONAL_SPEED_RULES, PlanEvent, PlanState, PlanValues, Proposal,
-    RoadModel, SpeedRules, step,
+    RoadModel, SpeedRules, Warning, step,
 };
 use caudalis_lease::{StoreReply, StoreRequest};
 use caudalis_proto::control::SpeedLimit;
@@ -126,6 +126,10 @@ pub enum ConfirmError {
     /// It contradicts itself or another plan, and the operator has not accepted that.
     #[error("the proposal has conflicts that were not accepted")]
     Conflicts(Vec<Conflict>),
+    /// The road has no signs for all that it calls for, and the operator has not overridden that
+    /// (spec 032).
+    #[error("the proposal has warnings that were not overridden")]
+    Warnings(Vec<Warning>),
 }
 
 /// A plan was not cleared, or an incident not closed. Nothing was sent.
@@ -309,11 +313,22 @@ pub enum Alarm {
         /// The epoch it refused.
         epoch: u64,
     },
+    /// An operator put a plan in force in spite of its warnings (spec 032, A5).
+    WarningsOverridden {
+        /// The plan.
+        plan: PlanId,
+        /// Who did. Empty if nobody knows.
+        operator: String,
+        /// Why, in the operator's words.
+        reason: String,
+        /// The warnings.
+        warnings: Vec<Warning>,
+    },
 }
 
 impl Alarm {
     /// Every kind there is.
-    pub const KINDS: [&'static str; 15] = [
+    pub const KINDS: [&'static str; 16] = [
         "not_acknowledged",
         "rejected",
         "sign_lost",
@@ -329,6 +344,7 @@ impl Alarm {
         "override_differs",
         "handover_failed",
         "epoch_refused",
+        "warnings_overridden",
     ];
 
     /// What kind it is, for programs. Operators and the metrics call it that.
@@ -349,6 +365,7 @@ impl Alarm {
             Self::OverrideDiffers { .. } => "override_differs",
             Self::HandoverFailed { .. } => "handover_failed",
             Self::EpochRefused { .. } => "epoch_refused",
+            Self::WarningsOverridden { .. } => "warnings_overridden",
         }
     }
 }
@@ -853,6 +870,11 @@ impl<S: LogStore> SiteCore<S> {
         }
     }
 
+    /// A proposal that has neither been confirmed nor withdrawn.
+    pub fn proposal(&self, id: ProposalId) -> Option<&Proposal> {
+        self.proposals.get(&id)
+    }
+
     /// Closes an incident for good. Plans made for it stay until they are cleared.
     pub fn close_incident(&mut self, now: Now, id: &IncidentId) -> Result<(), ClearError> {
         let epoch = self.authority(now.uptime)?;
@@ -869,11 +891,35 @@ impl<S: LogStore> SiteCore<S> {
 
     /// Puts a proposal in force: gives it a plan ID and returns all of its commands, to be
     /// sent together (INV-19). They carry exactly the values the operator saw (INV-18).
+    ///
+    /// One with warnings is refused. [`SiteCore::confirm_anyway`] is for those.
     pub fn confirm(
         &mut self,
         now: Now,
         id: ProposalId,
         accept_conflicts: bool,
+    ) -> Result<(PlanId, Vec<Dispatch>), ConfirmError> {
+        self.put_in_force(now, id, accept_conflicts, None)
+    }
+
+    /// The same for an operator who has seen the warnings of the proposal and wants it all the
+    /// same, for this reason. Everybody is told, if there were any (spec 032, A5).
+    pub fn confirm_anyway(
+        &mut self,
+        now: Now,
+        id: ProposalId,
+        accept_conflicts: bool,
+        reason: &str,
+    ) -> Result<(PlanId, Vec<Dispatch>), ConfirmError> {
+        self.put_in_force(now, id, accept_conflicts, Some(reason))
+    }
+
+    fn put_in_force(
+        &mut self,
+        now: Now,
+        id: ProposalId,
+        accept_conflicts: bool,
+        override_reason: Option<&str>,
     ) -> Result<(PlanId, Vec<Dispatch>), ConfirmError> {
         let epoch = self.authority(now.uptime)?;
         let proposal = self.proposals.get(&id).ok_or(ConfirmError::Unknown)?;
@@ -894,6 +940,9 @@ impl<S: LogStore> SiteCore<S> {
         }
         if !proposal.conflicts.is_empty() && !accept_conflicts {
             return Err(ConfirmError::Conflicts(proposal.conflicts.clone()));
+        }
+        if !proposal.warnings.is_empty() && override_reason.is_none() {
+            return Err(ConfirmError::Warnings(proposal.warnings.clone()));
         }
         let Some(proposal) = self.proposals.remove(&id) else {
             return Err(ConfirmError::Unknown);
@@ -918,6 +967,15 @@ impl<S: LogStore> SiteCore<S> {
         let dispatches = self.send_plan(now, &plan, false, values, orders)?;
         // A standby may have made the proposal, and could not record the incident then.
         self.write_incident(now, epoch, &proposal.incident);
+        if let Some(reason) = override_reason.filter(|_| !proposal.warnings.is_empty()) {
+            warn!(%plan, epoch, operator = self.operator, reason, warnings = ?proposal.warnings, "warnings overridden");
+            self.alarms.push(Alarm::WarningsOverridden {
+                plan: plan.clone(),
+                operator: self.operator.clone(),
+                reason: reason.to_owned(),
+                warnings: proposal.warnings.clone(),
+            });
+        }
         let change = Change::Plan(plan_event(&plan, &proposal, signs));
         let corridor = proposal.incident.corridor.as_str();
         self.write(now, epoch, corridor, plan_entity(&plan), change);

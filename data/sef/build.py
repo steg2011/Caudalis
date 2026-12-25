@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Makes the road version of the South Eastern Freeway from `sources/` (spec 030).
 
-    build.py          writes road.conf, places.csv, static-signs.csv, and what the lab needs in deploy/lab
+    build.py          writes road.conf, places.csv, static-signs.csv, map.geojson, and what the lab needs in
+                      deploy/lab
     build.py --check  says whether they are up to date, and changes nothing
 """
 
@@ -26,11 +27,17 @@ PAIRS = [
     ("075", "076"), ("195", "196"), ("193", "194"), ("177", "178"), ("175", "176"), ("173", "174"),
     ("159", "160"), ("157", "158"), ("155", "156"), ("153", "154"), ("151", "152"),
 ]
-# The ramps that have signs: road number, name, and the corridor they join (spec 031).
+# The ramps onto the freeway: name, road number and the corridor they join. Three have signs (specs 031 and 032).
 RAMPS = {
+    "sef-mount-osmond-ramp-outbound": ("04586", OUT),
+    "sef-measdays-ramp-outbound": ("04591", OUT),
     "sef-crafers-ramp-outbound": ("04522", OUT),
-    "sef-crafers-ramp-inbound": ("04524", IN),
+    "sef-stirling-ramp-outbound": ("04532", OUT),
+    "sef-bridgewater-ramp-outbound": ("04542", OUT),
+    "sef-bridgewater-ramp-inbound": ("04544", IN),
     "sef-stirling-ramp-inbound": ("04534", IN),
+    "sef-crafers-ramp-inbound": ("04524", IN),
+    "sef-mount-osmond-ramp-inbound": ("04588", IN),
 }
 ON_RAMPS = {
     ("LUMS", "070"): "sef-crafers-ramp-outbound",
@@ -297,6 +304,32 @@ def cabinet_conf(road, field):
     return {LAB / f"{field}.conf": "\n".join(lines) + "\n", LAB / f"{field}.env": driver}
 
 
+def map_lines():
+    """The line of each corridor in the direction of travel, with the position of each point, for a map."""
+    found = []
+    for corridor in (OUT, IN, *RAMPS):
+        points = {}
+        for start, end, _, line in ROAD[{OUT: "L", IN: "R"}.get(corridor, corridor)]:
+            total, run = sum(math.dist(a, b) for a, b in zip(line, line[1:])), 0.0
+            for before, point in zip([line[0], *line], line):
+                run += math.dist(before, point)
+                at = position(corridor, round((start + (end - start) * run / total) * 1_000))
+                points.setdefault(at, [round(point[0] / EAST, 6), round(point[1] / NORTH, 6)])
+        way = {OUT: "Outbound, to Murray Bridge", IN: "Inbound, to Adelaide"}
+        name = way.get(corridor)
+        if not name:
+            place = corridor.removeprefix("sef-").rsplit("-ramp-", 1)[0].replace("-", " ").title()
+            name = f"{place} on-ramp, {'to Murray Bridge' if RAMPS[corridor][1] == OUT else 'to Adelaide'}"
+        at, line = zip(*sorted(points.items()))
+        found.append({
+            "type": "Feature",
+            "properties": {"corridor": corridor, "name": name, "position_m": at},
+            "geometry": {"type": "LineString", "coordinates": line},
+        })
+    lines = ",\n".join(json.dumps(line) for line in found)
+    return '{"type": "FeatureCollection", "features": [\n' + lines + "\n]}\n"
+
+
 def table(header, lines):
     text = io.StringIO()
     writer = csv.writer(text, lineterminator="\n")
@@ -319,6 +352,7 @@ def build():
     grown = "The road of the lab with the signs that fp3 drives. deploy/README.md says how to add them."
     files = {
         HERE / "road.conf": road_conf(road, everything, 1, "The South Eastern Freeway."),
+        HERE / "map.geojson": map_lines(),
         HERE / "places.csv": table(header, road.places),
         HERE / "static-signs.csv": table(static_header, static_signs()),
         LAB / "road.conf": road_conf(road, everything[:2], 1, without),

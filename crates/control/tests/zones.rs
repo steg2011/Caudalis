@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use caudalis_control::{
     Corridor, Gantry, Incident, IncidentKind, Join, PlanEvent, PlanState, PlanValues, Proposal,
-    RoadModel, SpeedRules, speed_step, step,
+    Reason, RoadModel, SpeedRules, Warning, speed_step, step,
 };
 use caudalis_proto::control::SpeedState;
 use caudalis_proto::field::output_value::Value;
@@ -85,10 +85,11 @@ fn a_taper_ends_at_the_limit_of_the_place() {
     let all = [("a2000", 100), ("a3000", 80), ("a4000", 60), ("a5000", 40)];
     assert_eq!(speeds(&accident), all.into());
     // At 80, the limit of the last sign is right as it is.
-    let queue = propose(&road, &[], incident(IncidentKind::Queue, "a", 5_100));
-    assert_eq!(speeds(&queue), [].into());
+    let mut queue = incident(IncidentKind::Queue, "a", 5_100);
+    queue.blocked_lanes.clear();
+    assert_eq!(speeds(&propose(&road, &[], queue.clone())), [].into());
     // If that one does not work, the one before it is the first, and has a higher limit.
-    let queue = propose(&road, &["a5000"], incident(IncidentKind::Queue, "a", 5_100));
+    let queue = propose(&road, &["a5000"], queue);
     assert_eq!(speeds(&queue), [("a3000", 100), ("a4000", 80)].into());
 }
 
@@ -126,7 +127,7 @@ fn the_nearest_speed_sign_has_to_be_near_enough() {
     );
     // One that does not work is no reason to use the next, which is too far away.
     assert_eq!(at(9_000, &["a6000"]), []);
-    // The distance is for speed signs only.
+    // The distance is not for message signs.
     let far = propose(&road, &[], incident(IncidentKind::Accident, "a", 60_000));
     let devices: Vec<_> = far.devices.keys().map(|d| d.as_str()).collect();
     assert_eq!(devices, ["message"]);
@@ -171,6 +172,131 @@ fn a_plan_goes_on_up_a_ramp() {
         on_it.devices["lane"].value.value,
         Some(Value::Lane(LaneState::Closed.into()))
     );
+}
+
+/// Spec 032, AC1.
+#[test]
+fn lane_signs_keep_to_the_largest_distance() {
+    let mut a = corridor("a", 100, &[1_000, 2_000, 6_000]);
+    for (gantry, sign) in a.gantries.iter_mut().zip(["l1", "l2", "l3"]) {
+        gantry.lanes = [(1, sign.into())].into();
+    }
+    a.gantries[0].message = Some("words".into());
+    a.max_distance_m = Some(3_000);
+    let road = road([("a", a)]);
+    let at = |position| {
+        let plan = propose(&road, &[], incident(IncidentKind::Accident, "a", position));
+        let lanes = ["l1", "l2", "l3"].map(|sign| plan.devices.contains_key(sign));
+        assert!(plan.devices.contains_key("words"));
+        let kinds: Vec<_> = plan.warnings.iter().map(Warning::kind).collect();
+        (lanes, kinds)
+    };
+    assert_eq!(at(4_000), ([true, true, false], vec!["steep_drop"]));
+    // The arrow would be too far away.
+    let arrow = vec!["steep_drop", "no_merge_arrow"];
+    assert_eq!(at(4_001), ([false, true, false], arrow));
+    let none = vec!["no_speed_sign", "lane_not_closed"];
+    assert_eq!(at(5_001), ([false; 3], none));
+}
+
+/// Spec 032, AC2.
+#[test]
+fn a_blocked_lane_means_40() {
+    let road = road([("a", corridor("a", 100, &[1_000, 2_000, 3_000, 4_000]))]);
+    use IncidentKind::{Accident, Breakdown, Queue, Roadworks};
+    for (kind, otherwise) in [
+        (Accident, 40),
+        (Breakdown, 60),
+        (Roadworks, 60),
+        (Queue, 80),
+    ] {
+        let mut incident = incident(kind, "a", 4_100);
+        let all = [("a2000", 80), ("a3000", 60), ("a4000", 40)];
+        assert_eq!(speeds(&propose(&road, &[], incident.clone())), all.into());
+        incident.blocked_lanes.clear();
+        assert_eq!(speeds(&propose(&road, &[], incident))["a4000"], otherwise);
+    }
+}
+
+/// Spec 032, AC4 and A6.
+#[test]
+fn each_warning_has_its_cause() {
+    let mut a = corridor("a", 100, &[1_000, 2_000, 3_000, 4_000]);
+    for gantry in &mut a.gantries {
+        let sign = format!("lane{}", gantry.position_m);
+        gantry.lanes = [(1, sign.as_str().into())].into();
+    }
+    let mut ramp = corridor("r", 80, &[]);
+    ramp.joins = Some(Join {
+        length_m: 400,
+        corridor: "a".into(),
+        position_m: 3_500,
+    });
+    let road = road([("a", a), ("r", ramp)]);
+    let of = |broken: &[&str], at| {
+        let plan = propose(&road, broken, incident(IncidentKind::Accident, "a", at));
+        plan.warnings
+    };
+    // Before the ramp joins there are enough signs for everything.
+    assert_eq!(of(&[], 3_400), []);
+    // Its traffic would join at 80, where the next sign has 40.
+    let fast = |kmh| Warning::FastRamp {
+        corridor: "r".into(),
+        kmh,
+        normal_kmh: 80,
+    };
+    assert_eq!(of(&[], 4_100), [fast(60)]);
+    assert_eq!(of(&["a4000"], 4_100), [fast(40)]);
+    let steep = |sign: &str, kmh| Warning::SteepDrop {
+        corridor: "a".into(),
+        sign: sign.into(),
+        kmh,
+        normal_kmh: 100,
+    };
+    assert_eq!(of(&["a1000"], 3_400), [steep("a2000", 60)]);
+    // One step more, and all is well again.
+    assert_eq!(of(&["a1000"], 3_499), [steep("a2000", 60)]);
+    let none = Warning::NoSpeedSign {
+        corridor: "a".into(),
+        kmh: 40,
+        normal_kmh: 100,
+    };
+    let lane = Warning::LaneNotClosed {
+        corridor: "a".into(),
+        lane: 1,
+    };
+    assert_eq!(of(&[], 900), [none, lane]);
+    let arrow = Warning::NoMergeArrow {
+        corridor: "a".into(),
+        lane: 1,
+    };
+    assert_eq!(of(&[], 1_100), [steep("a1000", 40), arrow]);
+
+    // With all lanes blocked there is nowhere to go, and no arrow is missing.
+    let mut all = incident(IncidentKind::Accident, "a", 1_100);
+    all.blocked_lanes = [1, 2].into();
+    let kinds = propose(&road, &[], all).warnings;
+    let kinds: Vec<_> = kinds.iter().map(Warning::kind).collect();
+    assert_eq!(kinds, ["steep_drop", "lane_not_closed"]);
+
+    // How it came about.
+    let plan = propose(
+        &road,
+        &["a3000"],
+        incident(IncidentKind::Accident, "a", 4_100),
+    );
+    let speeds = plan
+        .working
+        .iter()
+        .filter(|w| !w.sign.as_str().starts_with("lane"));
+    let speeds: Vec<_> = speeds.map(|w| (w.sign.as_str(), w.reason)).collect();
+    let expected = [
+        ("a4000", Reason::AtIncident),
+        ("a3000", Reason::OutOfUse),
+        ("a2000", Reason::StepAbove(40)),
+        ("a1000", Reason::StepAbove(60)),
+    ];
+    assert_eq!(speeds, expected);
 }
 
 /// Spec 019, A13: a sign that is blank for a plan in force does not show its normal limit.
@@ -335,6 +461,68 @@ proptest! {
                     prop_assert!(idle || kmh <= then + 20, "{gantry:?} {kmh}, {ahead:?} {then}");
                 }
             }
+        }
+    }
+
+    /// Spec 032, AC3: wherever traffic comes from, it meets no drop of more than one step on its way
+    /// to the incident, or there is a warning about that way.
+    #[test]
+    fn inv_13_a_steep_drop_is_never_without_a_warning(
+        road in any_road(),
+        incident in any_incident(),
+        broken in prop::collection::vec(any::<prop::sample::Index>(), 0..6),
+    ) {
+        let signs: Vec<DeviceId> = road.signs().cloned().collect();
+        let broken = broken.iter().filter(|_| !signs.is_empty());
+        let broken: Vec<_> = broken.map(|n| signs[n.index(signs.len())].as_str()).collect();
+        let works = |sign: &DeviceId| !broken.contains(&sign.as_str());
+        let plan = propose(&road, &broken, incident.clone());
+        let limits = speeds(&plan);
+        for start in road.corridors.keys() {
+            // The corridors that traffic from here goes through, up to the incident.
+            let (mut way, mut from) = (vec![(start, 0)], (start, 0));
+            while *from.0 != incident.corridor {
+                let Some(join) = &road.corridors[from.0].joins else { break };
+                from = (&join.corridor, join.position_m);
+                way.push(from);
+            }
+            if *from.0 != incident.corridor || from.1 > incident.position_m {
+                continue;
+            }
+            // How far it is from the end of the ramp to the incident.
+            let ends = way.windows(2).map(|pair| {
+                let next = &road.corridors[pair[1].0];
+                let end = if pair[1].0 == &incident.corridor { incident.position_m }
+                    else { next.joins.as_ref().unwrap().length_m };
+                end.saturating_sub(pair[1].1)
+            });
+            let beyond: u32 = ends.sum();
+            let most = road.corridors[&incident.corridor].max_distance_m;
+            let too_far = way.len() > 1 && most.is_some_and(|most| beyond > most);
+            // The limit it arrives with, at the first sign or at the end of the corridor.
+            let corridor = &road.corridors[start];
+            let end = if way.len() == 1 { incident.position_m } else { corridor.joins.as_ref().unwrap().length_m };
+            let first = next(&road, &works, (start, 0));
+            let (at, sign) = match first {
+                Some((there, gantry)) if std::ptr::eq(there, corridor) && gantry.position_m <= end =>
+                    (gantry.position_m, gantry.speed.as_ref()),
+                // Somewhere further on, if it is before the incident.
+                Some((there, gantry)) if !std::ptr::eq(there, corridor)
+                    && (!std::ptr::eq(there, &road.corridors[&incident.corridor])
+                        || gantry.position_m <= incident.position_m) =>
+                    (end, gantry.speed.as_ref()),
+                _ => (end, None),
+            };
+            let arrives = corridor.normal_at(at);
+            let drop = match sign {
+                // One without a part in the plan is no worse than on any other day.
+                Some(sign) => limits.get(sign.as_str()).is_some_and(|kmh| arrives > kmh + 20),
+                None => arrives > 40 && !too_far,
+            };
+            let warned = |w: &Warning| way.iter().any(|(id, _)| *id == w.corridor());
+            let speed = |w: &&Warning| !w.kind().contains("lane") && !w.kind().contains("arrow");
+            prop_assert!(!drop || plan.warnings.iter().filter(speed).any(warned),
+                "{start} {arrives} {sign:?} {limits:?} {:?}", plan.warnings);
         }
     }
 

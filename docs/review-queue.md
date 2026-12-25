@@ -467,11 +467,24 @@ value it takes one from the configuration.
 - **Confirm:** 031 A4. The distance decides whether speed signs respond at all. Once one does, the limit goes on rising
   step by step beyond that distance, because INV-13 forbids 110 straight before 40.
 - **Confirm:** 5 km as the largest distance on the freeway. It is PROVISIONAL (031 A5).
-- **Decide:** whether lane-use and message signs need a largest distance as well. They have none (031 A6), so an accident at
-  40 km outbound still closes a lane at the last lane-use sign, 30 km before it.
+- **Decided** by the owner on 25 December 2026: lane-use signs keep to the largest distance too, and message signs do not (032 A1).
 - **Decide:** whether an incident on the carriageway should close the lane-use sign of a ramp (031 A8), and what one on an
   exit ramp does to the carriageway (031 A9).
 - **Known limit:** queue protection works on one corridor at a time. A queue just after the Crafers ramp sets 60 on the
   carriageway, and `VSS-170` on the ramp, 242 m before that sign, goes on showing 90.
 - **Before an upgrade:** a release older than this one refuses a road file with the new lines (031 A11).
 - **Read first:** `Respond` in `crates/control/src/plan.rs`, then `crates/control/tests/zones.rs`.
+
+## Warnings that an operator can override, spec 032: pull request 40
+
+- **Added:** a proposal says what the road has no signs for: too few speed signs to come down by 20 km/h each, a ramp
+  that joins too fast, a blocked lane that no sign closes. It is confirmed only with a reason, which everybody sees as
+  an alarm. `GET /v1/road` and the working of a proposal, for the operator interface.
+- **Changed:** the limit at an incident is 40 km/h whenever a lane is blocked (032 A2), also for breakdowns and roadworks,
+  which had 60. Lane-use signs keep to the largest distance (032 A1).
+- **Confirm:** 032 A3, when each warning is given. On the freeway most incidents have at least one, because six of the
+  nine ramps have no speed sign. A warning that always comes is soon ignored.
+- **Known limit:** `VSS-170` stands 29 m after the place where the limit on the Crafers ramp rises from 60 to 90. The
+  planner takes it that traffic does 90 there and warns, although nobody can reach that in 29 m.
+- **No existing message of `crates/proto` changed.** The override is in the audit log as an alarm.
+- **Read first:** `signs_end` in `crates/control/src/plan.rs`, then `crates/control/tests/zones.rs`.

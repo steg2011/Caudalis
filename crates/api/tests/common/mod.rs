@@ -149,6 +149,7 @@ impl Server {
             operators: operators(),
             tls,
             history: None,
+            pages: None,
         };
         let api = Api::start(node.clone(), config).unwrap();
         Self {

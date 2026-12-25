@@ -4,5 +4,6 @@ LUMS-6115-2 at 151 m: MergeLeft
 LUMS-6116-2 at 31 m: Closed
 SYNTH-VMS-OUT-01 at 3400 m: "BROKEN DOWN VEHICLE 3.4 KM"
 SYNTH-VMS-OUT-02 at 1400 m: "BROKEN DOWN VEHICLE 1.4 KM"
-VSS-055-056 at 2706 m: 80 km/h
-VSS-059-060 at 1712 m: 60 km/h
+VSS-055-056 at 2706 m: 60 km/h
+VSS-059-060 at 1712 m: 40 km/h
+warning: sef-mount-osmond-ramp-outbound has no speed sign: its traffic joins at 100 km/h where the limit is 60

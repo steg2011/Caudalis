@@ -161,3 +161,13 @@ show until their plans are given up. It is told once in a tenure, with the first
 **Do.** Compare `caudalis_epoch` at the cabinets with the epoch that `caudalis status` names. If it is higher at
 many, [set the epoch](nobody-in-control.md#check-the-epoch). If at one alone, treat that cabinet as if it had
 been broken into.
+
+## warnings_overridden
+
+**What it means.** An operator confirmed a plan although the road does not have all the signs that it calls for. The
+alarm says who, why, and what is missing.
+
+**By itself.** The plan is in force as it was proposed. Nothing makes up for the missing signs.
+
+**Do.** Read what is missing. Where traffic meets a large drop of the limit, or a lane is closed without a sign, somebody
+on the road has to warn it.

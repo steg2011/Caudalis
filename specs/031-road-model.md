@@ -29,7 +29,8 @@ four, from public data. The owner asked for this on 25 December 2026.
   it. Once one responds, the limit rises by one step per sign until it is normal, and those signs may be further away.
   Stopping at the distance instead would leave a sign at 110 before one at 40, against INV-13.
 - **A5** Without a `max-distance` line there is no largest distance, as before. 5 km for the freeway is PROVISIONAL.
-- **A6** The largest distance is for speed signs only, as the owner asked. Lane-use and message signs have none.
+- **A6** The largest distance is for speed signs only, as the owner asked. Lane-use and message signs have none. Replaced by
+  spec 032, A1: lane-use signs keep to it too.
 - **A7** Queue protection keeps to the same distance, from the detector to the nearest sign before it.
 - **A8** A ramp is a corridor of its own, which has its own lanes, limits and signs. A `joins` line says how long it is
   and where its traffic enters another corridor. A plan for an incident after that place goes on up the ramp: the speed

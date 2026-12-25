@@ -284,3 +284,106 @@ message HandOver {
 // DELETE /v1/plans/{plan}, DELETE /v1/incidents/{incident} and POST /v1/handover answer with
 // this.
 message Done {}
+
+// GET /v1/proposals/{proposal}/working: how the proposal came about (spec 032). The node that made
+// it knows, until it is confirmed or replaced.
+message Working {
+  // What the road has no signs for. With any of them, only an `OverrideWarnings` confirms it.
+  repeated Warning warnings = 1;
+  // Every sign that was looked at, those of a way in order from the incident.
+  repeated WorkedSign signs = 2;
+}
+
+message Warning {
+  // `no_speed_sign`, `steep_drop`, `fast_ramp`, `lane_not_closed` or `no_merge_arrow`.
+  string kind = 1;
+  string corridor = 2;
+  // With the kinds about a lane.
+  uint32 lane = 3;
+  // With `steep_drop`: the first sign that traffic meets.
+  string sign = 4;
+  // With the kinds about speed: what traffic should do there, and the limit it arrives with.
+  uint32 kmh = 5;
+  uint32 normal_kmh = 6;
+  // For people.
+  string detail = 7;
+}
+
+message WorkedSign {
+  string device_id = 1;
+  string corridor = 2;
+  // Metres from the start of the corridor.
+  uint32 position_m = 3;
+  // To the incident.
+  uint32 distance_m = 4;
+  // Why it shows what the proposal says: `at_incident`, `step_above`, `held_low`, `closes_lane`,
+  // `leaves_lane` or `words`. Or why it has no part in it: `out_of_use`, `too_far` or `normal`.
+  string reason = 5;
+  // With `step_above`: the limit of the next sign. With `normal`: its own limit.
+  uint32 kmh = 6;
+  // With `closes_lane` and `leaves_lane`.
+  uint32 lane = 7;
+}
+
+// POST /v1/proposals/{proposal}/override: confirms it in spite of its warnings. Answers with a
+// `Confirmed`. Everybody gets an alarm with the reason.
+message OverrideWarnings {
+  string reason = 1;
+  // As in `Confirm`.
+  bool accept_conflicts = 2;
+}
+
+// GET /v1/road: the version of the road that this node runs.
+message Road {
+  uint64 version = 1;
+  repeated RoadCorridor corridors = 2;
+}
+
+message RoadCorridor {
+  string id = 1;
+  // The limit at the start, and where it changes.
+  uint32 normal_kmh = 2;
+  repeated RoadLimit limits = 3;
+  uint32 max_step_kmh = 4;
+  uint32 lanes = 5;
+  // Speed and lane-use signs further than this from an incident have no part in its plan.
+  optional uint32 max_distance_m = 6;
+  // In the direction of travel.
+  repeated RoadGantry gantries = 7;
+  // If it is a ramp onto another corridor.
+  RoadJoin joins = 8;
+  repeated RoadPlate plates = 9;
+}
+
+message RoadLimit {
+  uint32 position_m = 1;
+  uint32 kmh = 2;
+}
+
+message RoadGantry {
+  uint32 position_m = 1;
+  // Each is empty if there is none.
+  string speed = 2;
+  string message = 3;
+  repeated RoadLaneSign lanes = 4;
+}
+
+message RoadLaneSign {
+  uint32 lane = 1;
+  string device_id = 2;
+}
+
+message RoadJoin {
+  uint32 length_m = 1;
+  string corridor = 2;
+  uint32 position_m = 3;
+}
+
+// A sign that always shows the same.
+message RoadPlate {
+  uint32 position_m = 1;
+  oneof shows {
+    uint32 kmh = 2;
+    string text = 3;
+  }
+}
