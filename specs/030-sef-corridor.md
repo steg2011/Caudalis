@@ -1,7 +1,7 @@
 # Spec 030: The South Eastern Freeway as reference corridor
 
 - Branch: data/sef-corridor, then sim/sef-corridor and lab/sef-corridor
-- Status: In progress
+- Status: Done
 - ADRs relied on: 0017 (the corridor and its sources), 0007 (plans), 0011 (versions of the road)
 
 The number leaves room for the specs of the session that implements ADRs 0013 to 0016.
@@ -60,6 +60,10 @@ signs. The simulator and the lab run on it, and golden files say what is propose
   `just check` twelve. `just sim-replay SEED sef` repeats one.
 - **A15** The simulator depends on `caudalis-noded` to read the road, so that both read it the same way.
 
+- **A16** The lab starts without the signs of `fp3`, and gets them with version 2 of its road. The sample driver drives
+  all signs. In the lab a sign's default is the normal limit of its corridor, or the published one if that is lower.
+  `deploy/config/road.conf` stays the small invented example that explains the format.
+
 ## What the road model cannot say
 
 For the owner. None of it is decided here.
@@ -89,7 +93,7 @@ For the owner. None of it is decided here.
   by 20 km/h at most. Test: `inv_13_no_plan_shows_more_than_the_published_limit`.
 - [x] AC5 (INV-12, INV-19): The simulator runs its random workload on the corridor, and a plan there comes and goes.
   Tests: `random_runs_on_the_corridor_break_no_rule`, `inv_12_19_a_plan_on_the_descent_comes_and_goes`.
-- [ ] AC6: The lab runs on the corridor, and `just lab-test` passes.
+- [x] AC6 (INV-10, INV-15, INV-18, INV-26, INV-28, INV-30): The lab runs on the corridor, and `just lab-test` passes.
 
 ## Plan
 
@@ -100,8 +104,9 @@ For the owner. None of it is decided here.
 ## Handoff
 
 - **Done:** step 1: `data/sef/` has the cuts, the notice, the road and the golden plans. Step 2: `crates/sim/src/sef.rs`
-  makes a world of it, and `just sim` runs it.
-- **Next:** step 3, the lab.
+  makes a world of it, and `just sim` runs it. Step 3: the lab runs on it.
+- **Next:** nothing, until the owner has decided what "What the road model cannot say" asks.
 - **Failing:** nothing.
+- **Measured:** 1,000 random seeds on the freeway, and 200 on mixed releases, on 2026-12-25, broke no rule.
 - **Blocked:** nothing. Another session changes the simulator and the planner at the same time (ADRs 0013 to 0016). When a
   golden plan changes after a merge of theirs, read the difference before rewriting it.

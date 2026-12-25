@@ -405,3 +405,10 @@ value it takes one from the configuration.
   runs mean what they did. No code of a program changed.
 - **Confirm:** 030 A14 (the invented roads stay beside it), A15 (the simulator depends on `caudalis-noded`).
 - **Read first:** `crates/sim/src/sef.rs`.
+
+## The South Eastern Freeway, step 3 of spec 030: the lab
+
+- **Added:** the lab runs on the freeway, with files that `data/sef/build.py` makes. `just lab-test` plays the same outages
+  as before on signs of the freeway. No code of a program changed.
+- **Confirm:** 030 A10 (three made-up cabinets, two of them with about 50 signs each) and A16.
+- **Read first:** `deploy/lab/road.conf` and the names at the top of `crates/integration/tests/compose.rs`.
