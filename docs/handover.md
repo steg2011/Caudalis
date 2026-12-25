@@ -39,7 +39,7 @@ spec that you work on.
 | M15 Field hardening | 015 | 16 | Merged as 28a87f2 |
 | M16 Metrics, logs | 016 | 17 | Merged as 4838ad7 |
 | M17 Runbooks | 017 | 18 | Merged as 1ea15d8 |
-| M18 Strengthening | 018 | 21, 22 | Step 1 of 5 |
+| M18 Strengthening | 018 | 21, 22, 23 | Steps 1 and 3 of 5 |
 
 `docs/review-queue.md` says what each brought, what to confirm, and lists the pull requests that belong to no
 milestone.
@@ -464,6 +464,6 @@ drivers see: look at them first.
 
 - **A1** The matrix is a file, `docs/coverage.md`, made from the names of the tests: a test that covers INV-NN has `inv_NN` in its name.
 - **A2** Many seeds means 20,000 random runs in simulation, once, by hand: it takes about an hour.
-- **A3** The storm is played against real NATS servers and real nodes, with field processors that are the real sessions and links but have no signs behind them, in one program on one machine.
+- **A3** The storm is played against real NATS servers and real nodes, with field processors that are the real sessions and links but have no signs behind them, on one machine.
 - **A4** A lease store that has lost its data starts again at epoch 1, and every cabinet would refuse every command from then on (INV-05).
 - **A5** If a cabinet has seen a higher epoch all the same, it says so when it refuses a command.

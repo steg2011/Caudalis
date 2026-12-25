@@ -304,7 +304,7 @@ value it takes one from the configuration.
 - **Confirm:** 018 A4 and A5. It changes `crates/lease`: see the top of this file.
 - **Read first:** `StoreOp::Acquire` in `crates/lease/src/store.rs`, then `on_ack` in `crates/core/src/site.rs`.
 
-## Epochs that nobody wrote down: pull request 22
+## Epochs that nobody wrote down: pull request 22, merged 2026-12-25 as c3f582d
 
 - **Fixed:** the second change at the top of this file. The same for the leases of plugins, in
   `crates/node`: the SDK has systems outside compare a plugin's epoch, which began again at 1 after a loss.
@@ -313,3 +313,18 @@ value it takes one from the configuration.
   The same goes for an epoch that was given out less than 150 ms before the loss, if its holder is lost too:
   the others read the store that often.
 - **Read first:** `StoreOutcome::Held` in `crates/lease/src/store.rs`, then `crates/node/src/plugin_lease.rs`.
+
+## M18 Strengthening, step 3, the storm: pull request 23
+
+- **Fixed:** 5,000 field processors that came back at once kept a bus server busy with connections that they
+  had given up already. Before, the last was connected after 23 s, or never if the server had less to spare.
+  Now it takes 4 s. The session gives a new connection 2 s, then 4 s, then 8 s, and nothing shortens that any more. An
+  established session is still over after 2 s of silence, and the first try of the other server comes as soon as before.
+- **Added:** `just storm`.
+- **Confirm:** that TLS starts with X25519 instead of P-384 (`provider` in `crates/host/src/tls.rs`). Both are still
+  allowed. It nearly halves the work of the bus server for each connection. And `timeout: 10` for TLS in
+  `deploy/config/nats.conf`, by default 2 s: somebody who opens connections and says nothing can hold
+  each for longer.
+- **Read first:** `patience` in `crates/fp-agent/src/session.rs`, and "The storm, measured" in spec 018.
+- **Left:** the NATS client reads all that the system trusts for every connection, though it is not used. That is a few
+  milliseconds of a cabinet's time, and a system whose list cannot be read could not connect at all.

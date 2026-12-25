@@ -38,6 +38,7 @@ Run `scripts/setup.sh` first if a tool is missing.
 - `just integration-clean` removes what a killed run left behind.
 - `just lab` starts two sites, a witness, cabinets and databases in Docker, `just lab-play` plays
   outages in it, and `just lab-down` removes it. See `deploy/README.md`.
+- `just storm` has 5,000 field processors come back at once. It takes the whole machine, and Docker.
 - `just lab-test` plays outages in a lab of its own.
 - `just arm` builds the programs of a cabinet for ARM64 and runs their tests in an emulator.
 

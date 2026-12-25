@@ -49,6 +49,11 @@ sim-replay seed scenario="random":
 integration:
     cargo nextest run --locked --no-fail-fast -p caudalis-integration -p caudalis-sample-sign --features {{docker}} -E 'not binary(compose)'
 
+# So many field processors lose their sites at once and come back. Needs Docker and the whole machine:
+# 4 cores for 5,000 with the site in control, and 8 or more with both sites.
+storm fields="5000" sites="one":
+    cargo run --release --locked -p caudalis-integration --bin caudalis-storm -- {{fields}} {{sites}}
+
 # Removes what a run of `just integration` left behind that was killed.
 integration-clean:
     docker ps --all --quiet --filter label=caudalis-lab | xargs --no-run-if-empty docker rm --force --volumes

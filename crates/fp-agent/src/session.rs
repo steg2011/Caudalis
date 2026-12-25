@@ -4,8 +4,14 @@ use caudalis_proto::Uptime;
 
 /// How often to say hello.
 const HELLO_EVERY: Duration = Duration::from_millis(500);
-/// How long a gateway may be silent before the connection is given up.
+/// How long a gateway may be silent before the connection is given up. The first answer on a new
+/// connection has this long too, and twice as long after each failure in a row. If everybody comes
+/// back at once, a server may need longer. It would do all its work in vain if they gave up and
+/// came again.
 const DEAD_AFTER: Duration = Duration::from_secs(2);
+/// The longest time for a first answer. A connection may take this long to be made: the session
+/// says when it has waited long enough.
+pub const MAX_PATIENCE: Duration = Duration::from_secs(8);
 /// The shortest wait before the next connection.
 const MIN_WAIT_MS: u64 = 100;
 /// The spread of the first wait. It doubles with every failure in a row.
@@ -39,6 +45,14 @@ enum State {
         /// The gateway has answered.
         up: bool,
     },
+}
+
+/// How long to wait for a gateway that says nothing.
+fn patience(up: bool, failures: u32) -> Duration {
+    if up {
+        return DEAD_AFTER;
+    }
+    (DEAD_AFTER * (1 << failures.min(MAX_DOUBLINGS))).min(MAX_PATIENCE)
 }
 
 /// Keeps one connection to one site: to a gateway that answers, on whichever of the site's
@@ -84,7 +98,9 @@ impl SiteSession {
         next_id: impl FnOnce() -> u64,
     ) -> Vec<SessionStep> {
         match &mut self.state {
-            State::Open { heard_at, up, .. } if now.since(*heard_at) >= DEAD_AFTER => {
+            State::Open { heard_at, up, .. }
+                if now.since(*heard_at) >= patience(*up, self.failures) =>
+            {
                 let was_up = *up;
                 self.back_off(now, random);
                 if was_up {
@@ -140,6 +156,8 @@ impl SiteSession {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
     use super::*;
 
     /// Runs a session against two servers. `answers` says whether a gateway answers there.
@@ -200,7 +218,7 @@ mod tests {
         let waits: Vec<_> = opened.windows(2).map(|w| w[1].0 - w[0].0).collect();
         assert!(waits.is_sorted(), "{waits:?}");
         assert!(
-            waits[0] < 2_600 && waits.iter().all(|w| *w <= 8_520),
+            waits[0] < 2_600 && waits.iter().all(|w| *w <= 14_520),
             "{waits:?}"
         );
         // It never was up, so there is nothing to tell the agent.
@@ -219,5 +237,62 @@ mod tests {
         assert!(session.on_welcome(at(2_300), 2));
         assert!(!session.on_welcome(at(2_400), 2));
         assert_eq!(session.up(), Some((0, 2)));
+    }
+
+    /// Has 5,000 field processors lose a site at once and come back to its two servers, each of
+    /// which can take so many connections in a second. Returns when the last had its session.
+    fn storm(each_second: u64) -> Option<u64> {
+        const FIELDS: u64 = 5_000;
+        const TICK_MS: u64 = 20;
+        let at = Uptime::from_millis;
+        let mut random = 1_u64;
+        let mut next = || {
+            // Any generator will do, as long as it is the same each time.
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            random >> 32
+        };
+        let mut sessions: Vec<_> = (0..FIELDS).map(|_| SiteSession::new(2, at(0))).collect();
+        // Who waits at each server. It works on a connection that was given up as on any other,
+        // because it hears of that only afterwards.
+        let mut waiting = [VecDeque::new(), VecDeque::new()];
+        let mut connected: Vec<Option<u64>> = vec![None; sessions.len()];
+        for ms in (0..60_000).step_by(TICK_MS as usize) {
+            for (field, session) in sessions.iter_mut().enumerate() {
+                let id = ms * FIELDS + field as u64 + 1;
+                for step in session.on_tick(at(ms), next(), || id) {
+                    match step {
+                        SessionStep::Open(server, id) => waiting[server].push_back((field, id)),
+                        SessionStep::Close => connected[field] = None,
+                        SessionStep::Hello(id) if connected[field] == Some(id) => {
+                            session.on_welcome(at(ms), id);
+                        }
+                        SessionStep::Hello(_) | SessionStep::Down => {}
+                    }
+                }
+            }
+            for server in &mut waiting {
+                let done = server.len().min((each_second * TICK_MS / 1_000) as usize);
+                for (field, id) in server.drain(..done) {
+                    if matches!(sessions[field].state, State::Open { id: open, .. } if open == id) {
+                        connected[field] = Some(id);
+                    }
+                }
+            }
+            if sessions.iter().all(|session| session.up().is_some()) {
+                return Some(ms);
+            }
+        }
+        None
+    }
+
+    /// Spec 018, AC6. A server that is asked for more than it can do must not be kept busy with
+    /// connections that nobody waits for any more.
+    #[test]
+    fn a_slow_server_gets_everybody_back() {
+        for each_second in [250, 500, 1_000, 5_000] {
+            assert!(storm(each_second).is_some(), "{each_second} a second");
+        }
     }
 }
