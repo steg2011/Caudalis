@@ -7,9 +7,9 @@ use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName};
 use axum::routing::{MethodFilter, on};
 use bytes::Bytes;
-use caudalis_proto::DeviceId;
+use caudalis_api::to_json;
 
-use crate::Demo;
+use crate::{Demo, NotDone};
 
 /// The lines of the corridors, for the map (spec 028, A4).
 const MAP: &str = include_str!("../../../data/sef/map.geojson");
@@ -19,8 +19,8 @@ const POLICY: &str = "default-src 'self'; img-src 'self' data: blob: https://til
     connect-src 'self' https://tile.openstreetmap.org; worker-src 'self' blob:; \
     style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'";
 
-/// Serves the files of the interface as they are now, the map, and the switches that make a sign
-/// fail.
+/// Serves the files of the interface as they are now, the map, and the switches that break the
+/// simulation.
 pub fn pages(demo: Demo, interface: &Path) -> io::Result<Router> {
     let mut router = Router::new();
     let mut found = Vec::new();
@@ -39,26 +39,42 @@ pub fn pages(demo: Demo, interface: &Path) -> io::Result<Router> {
         }
         router = router.route(&path, file(&path, content));
     }
-    let set = |failed: bool| {
+    let set = |broken: bool| {
         let demo = demo.clone();
-        move |Named(sign): Named<String>| {
+        move |Named((part, fault)): Named<(String, String)>| {
             let demo = demo.clone();
             async move {
-                match demo.set_failed(DeviceId::new(sign), failed).await {
-                    Ok(true) => StatusCode::NO_CONTENT,
-                    Ok(false) => StatusCode::NOT_FOUND,
+                match demo.set_fault(part, fault, broken).await {
+                    Ok(Ok(())) => StatusCode::NO_CONTENT,
+                    Ok(Err(NotDone::Unknown)) => StatusCode::NOT_FOUND,
+                    Ok(Err(NotDone::CabinetOff)) => StatusCode::CONFLICT,
                     Err(_) => StatusCode::SERVICE_UNAVAILABLE,
                 }
             }
         }
     };
-    let fail = on(MethodFilter::PUT, set(true)).on(MethodFilter::DELETE, set(false));
+    let fault = on(MethodFilter::PUT, set(true)).on(MethodFilter::DELETE, set(false));
+    let repair = {
+        let demo = demo.clone();
+        async move || match demo.repair().await {
+            Ok(()) => StatusCode::NO_CONTENT,
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    };
+    let simulation = async move || {
+        let shown = demo.simulation().await.ok();
+        let json = shown.and_then(|shown| to_json(&shown).ok());
+        json.map(|json| ([(CONTENT_TYPE, "application/json")], json))
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+    };
     // Tells the interface that it can offer them.
     let router = router.route(
         "/demo",
         on(MethodFilter::GET, async || StatusCode::NO_CONTENT),
     );
-    Ok(router.route("/demo/failed/{sign}", fail))
+    let router = router.route("/demo/simulation", on(MethodFilter::GET, simulation));
+    let router = router.route("/demo/faults", on(MethodFilter::DELETE, repair));
+    Ok(router.route("/demo/faults/{part}/{fault}", fault))
 }
 
 /// A route that always gives the same.

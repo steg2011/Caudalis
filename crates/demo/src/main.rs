@@ -36,7 +36,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut operators = Operators::default();
     let operator = Operator {
         name: "demo".to_owned(),
-        role: Role::Operator,
+        role: Role::Supervisor,
     };
     operators.add(operator, token_hash(&token));
     let config = ApiConfig {

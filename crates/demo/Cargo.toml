@@ -15,6 +15,7 @@ axum.workspace = true
 bytes.workspace = true
 caudalis-api.workspace = true
 caudalis-core.workspace = true
+caudalis-fp-agent.workspace = true
 caudalis-host.workspace = true
 caudalis-node.workspace = true
 caudalis-proto.workspace = true

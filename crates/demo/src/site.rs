@@ -6,12 +6,15 @@ use caudalis_api::Site;
 use caudalis_core::{Dispatch, SiteCore};
 use caudalis_host::{Clock, random};
 use caudalis_node::{NodeEvent, Stopped};
-use caudalis_proto::{DeviceId, Now};
+use caudalis_proto::Now;
+use caudalis_proto::demo::Simulation;
 use caudalis_sim::{Endpoint, Event, LinkProfile, SimLogDisk, World, WorldConfig, busy_hour};
 use tokio::sync::{broadcast, oneshot};
 
-/// The node whose operator API is served.
-const NODE: &str = "a1";
+use crate::faults::{Faults, NotDone};
+
+/// Those that may be in control.
+const NODES: [&str; 4] = ["a1", "a2", "b1", "b2"];
 /// How often the simulation catches up with the clock, if nobody asks for anything.
 const STEP: Duration = Duration::from_millis(20);
 /// How far it may fall behind, as when a laptop sleeps. More than this is left out.
@@ -19,7 +22,27 @@ const BEHIND: Duration = Duration::from_secs(5);
 /// How long the platform takes to choose who has control and to hear of every sign.
 const SETTLE: Duration = Duration::from_secs(20);
 
-type Action = Box<dyn FnOnce(&mut World) + Send>;
+type Action = Box<dyn FnOnce(&mut Stage) + Send>;
+
+/// The simulated world, and what the demonstration knows about it.
+struct Stage {
+    world: World,
+    faults: Faults,
+    /// The node whose operator API is served.
+    node: Option<Endpoint>,
+}
+
+impl Stage {
+    /// Goes on to the node in control, or stays while there is none. `None` if no node runs (spec 034,
+    /// A11).
+    fn connect(&mut self) -> Option<&Endpoint> {
+        let runs = |node: &Endpoint| self.world.core(node).is_some();
+        let stays = || self.node.clone().filter(runs);
+        let any = || NODES.map(Endpoint::new).into_iter().find(runs);
+        self.node = self.world.controller().or_else(stays).or_else(any);
+        self.node.as_ref()
+    }
+}
 
 /// The platform on a simulated South Eastern Freeway, in real time, on a thread of its own. It stops
 /// when the last of its clones is gone.
@@ -43,7 +66,8 @@ impl Demo {
         thread.spawn(move || {
             let mut config = WorldConfig::sef(LinkProfile::steady(10));
             config.start = clock.now().wall;
-            let mut world = World::new(config, random());
+            let mut world = World::new(config.clone(), random());
+            let faults = Faults::new(&config, &world);
             for station in world.stations() {
                 let traffic = busy_hour(&station);
                 world.set_traffic(&station, traffic);
@@ -53,31 +77,53 @@ impl Demo {
             world.take_history();
             // Whoever waits for it may have given up.
             let _ = ready.send(());
-            run(world, &*clock, &inbox, &events);
+            let mut stage = Stage {
+                world,
+                faults,
+                node: None,
+            };
+            stage.connect();
+            run(stage, &*clock, &inbox, &events);
         })?;
         started.recv().map_err(std::io::Error::other)?;
         Ok(demo)
     }
 
-    /// Makes a sign fail, or repairs it. False if there is no such sign.
-    pub async fn set_failed(&self, sign: DeviceId, failed: bool) -> Result<bool, Stopped> {
-        self.on(move |world| {
-            let known = world.devices().iter().any(|(device, _)| *device == sign);
-            if known {
-                world.set_dark(&sign, failed);
-            }
-            known
+    /// Breaks a part of the simulation, or repairs it.
+    pub async fn set_fault(
+        &self,
+        part: String,
+        fault: String,
+        broken: bool,
+    ) -> Result<Result<(), NotDone>, Stopped> {
+        self.on(move |stage| {
+            let Stage { world, faults, .. } = stage;
+            faults.set(world, &part, &fault, broken)
+        })
+        .await
+    }
+
+    /// Repairs everything.
+    pub async fn repair(&self) -> Result<(), Stopped> {
+        self.on(|stage| stage.faults.repair(&mut stage.world)).await
+    }
+
+    /// Everything that can fail, and what has.
+    pub async fn simulation(&self) -> Result<Simulation, Stopped> {
+        self.on(|stage| {
+            let node = stage.connect().map(|node| node.as_str().to_owned());
+            stage.faults.show(&node.unwrap_or_default())
         })
         .await
     }
 
     async fn on<T: Send + 'static>(
         &self,
-        action: impl FnOnce(&mut World) -> T + Send + 'static,
+        action: impl FnOnce(&mut Stage) -> T + Send + 'static,
     ) -> Result<T, Stopped> {
         let (reply, answer) = oneshot::channel();
-        let action: Action = Box::new(move |world| {
-            let result = action(world);
+        let action: Action = Box::new(move |stage| {
+            let result = action(stage);
             // Whoever asked may have given up.
             let _ = reply.send(result);
         });
@@ -88,7 +134,7 @@ impl Demo {
 
 /// Keeps the simulation at the time of the clock, until nobody can ask for anything any more.
 fn run(
-    mut world: World,
+    mut stage: Stage,
     clock: &dyn Clock,
     inbox: &Receiver<Action>,
     events: &broadcast::Sender<NodeEvent>,
@@ -101,15 +147,16 @@ fn run(
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let now = clock.now().uptime;
-        world.run_for(now.since(last).min(BEHIND));
+        stage.world.run_for(now.since(last).min(BEHIND));
         last = now;
         if let Some(action) = action {
-            action(&mut world);
+            action(&mut stage);
         }
         // Nothing is kept, or a day would fill the memory.
-        for entry in world.take_history() {
-            if let Event::Alarm { node, alarm } = entry.event
-                && node.as_str() == NODE
+        let node = stage.connect().cloned();
+        for entry in stage.world.take_history() {
+            if let Event::Alarm { node: at, alarm } = entry.event
+                && Some(at) == node
             {
                 // Nobody may be listening.
                 let _ = events.send(NodeEvent::Alarm(alarm));
@@ -125,8 +172,15 @@ impl Site for Demo {
         &self,
         action: impl FnOnce(&mut SiteCore<SimLogDisk>, Now) -> (T, Vec<Dispatch>) + Send + 'static,
     ) -> Result<T, Stopped> {
-        let answer = self.on(move |world| world.act(&Endpoint::new(NODE), action));
-        answer.await?.ok_or(Stopped)
+        let answer = self.on(move |stage| {
+            let node = stage.connect()?.clone();
+            stage.world.act(&node, action)
+        });
+        match answer.await? {
+            Some(answer) => Ok(answer),
+            // No node runs. That is not the end of the demonstration, only no answer for now.
+            None => std::future::pending().await,
+        }
     }
 
     fn events(&self) -> Result<broadcast::Receiver<NodeEvent>, Stopped> {
