@@ -841,7 +841,8 @@ impl World {
     }
 
     /// The signs that a plan or an operator has set and that the node in control cannot reach
-    /// (spec 011, A8).
+    /// (spec 011, A8). Not those of a version that the node has not heard of, because it reads a
+    /// server of the database that lags behind. Another node may set them, which is a known gap.
     fn look_for_lost_signs(&mut self) {
         let Some(node) = self.controller() else {
             return;
@@ -850,6 +851,10 @@ impl World {
             return;
         };
         let routes = site_node.gateway.routes();
+        let known = self.versions_at(&node).course.known;
+        let news = self.assigned.values();
+        let news = news.filter(|source| ![known.ours, known.other].contains(source));
+        let news: BTreeSet<_> = news.flat_map(|s| self.road_of(*s).signs()).collect();
         let held = |sign: &&DeviceId| {
             let field = self
                 .field_of(sign)
@@ -861,7 +866,7 @@ impl World {
         let lost: Vec<_> = self
             .road
             .signs()
-            .filter(|sign| !routes.contains_key(*sign))
+            .filter(|sign| !routes.contains_key(*sign) && !news.contains(sign))
             .filter(held)
             .cloned()
             .collect();

@@ -369,7 +369,7 @@ value it takes one from the configuration.
   change, and that is for you.
 - **Read first:** the table and the findings in `docs/audit.md`.
 
-## M18 step 5, many seeds: pull request 28
+## M18 step 5, many seeds: pull request 28, merged 2026-12-25 as 89c7365
 
 - **Fixed:** for the moment in which nodes know different versions of the road, one gateway could refuse a command that
   another had passed on, and a node could keep a sign for ever that its neighbour had forgotten. "The seeds" in
@@ -379,3 +379,11 @@ value it takes one from the configuration.
   that somebody has broken into could speak for a sign that only the older node knows.
 - **Read first:** `relay_report` and `filter_report` in `crates/gateway/src/lib.rs`, and `on_ack` in
   `crates/core/src/commands.rs`.
+
+## Longer runs of the simulator: pull request 29
+
+- **Changed:** only the simulator and its checkers. 40,000 seeds, 105,600 runs, found three things more. "The seeds" in
+  spec 018 has them.
+- **Decide:** whether nodes should tell each other which versions of the road they have heard of. That closes the gap in
+  011 A8, and needs a new optional field in a message between nodes, for which CLAUDE.md asks for your sign-off.
+- **Read first:** `look_for_lost_signs` in `crates/sim/src/world.rs`, which does not report that gap any more.

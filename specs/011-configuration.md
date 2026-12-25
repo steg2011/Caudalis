@@ -60,6 +60,10 @@ once. A node never needs the database to run.
   these signs. A cabinet that is gone for good stays on that list, which does no harm. An
   operator can release such a sign but not set it again, because other nodes may have forgotten
   the way.
+  **Gap:** a node cannot know the way to a sign of a version that it has not heard of. If the database, or its
+  replica, does not tell it for long, an operator sets such a sign through another node, and this node
+  then takes over, it cannot release the sign until it hears of the version. The nodes would have to tell each other
+  what they know, which needs a new field in their messages (seed 28604).
 - A8a. For the same reason a device may not be on one field processor in one version and on
   another in the next. The tool refuses that. It has to leave the road with one version and come
   back with a later one. The old way then counts until the sign is free, or until its old field

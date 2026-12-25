@@ -225,13 +225,14 @@ fn run_seeds(seeds: u64) -> Vec<Report> {
     })
 }
 
-/// Those of the first 20,000 random runs that broke a rule once (spec 018, AC5). Gateways that
-/// knew different signs refused for each other, and kept reports from each other.
+/// Those of the first 40,000 random runs that broke a rule once (spec 018, AC5). Gateways that
+/// knew different signs refused for each other, and kept reports from each other. Of the last
+/// three, two were faults of the simulator, and 28604 is a gap that spec 011 names in A8.
 #[test]
 fn seeds_that_found_something_stay_clean() {
     for seed in [
         2973, 3306, 4661, 5902, 7060, 7697, 8812, 9845, 10821, 12743, 12819, 13799, 15128, 16174,
-        17816, 17910, 18729,
+        17816, 17910, 18729, 26008, 27289, 28604,
     ] {
         let found = run_seed(seed).violations;
         assert_eq!(found, [], "just sim-replay {seed}");

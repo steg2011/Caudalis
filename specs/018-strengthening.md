@@ -132,6 +132,10 @@ forget a sign that left the road at different moments. For that long, their gate
 
 The seeds are in `seeds_that_found_something_stay_clean`. After that all 52,800 runs were clean.
 
+The next 20,000 seeds found three more. Two were faults of the simulator: its checker went on counting how long a
+field processor was alone when that had given up everything, and it never let a replica of the database that lags
+behind catch up, not even at the end, when everything has to agree. The third is a gap that 011 A8 describes now.
+
 ## Handoff
 
 - **Done:** step 1, the epoch after a loss, as pull requests 21 and 22; step 2, the matrix, together with the
