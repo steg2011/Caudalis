@@ -8,6 +8,7 @@
 
 mod host;
 mod log_file;
+mod members;
 mod metrics;
 mod plugin_lease;
 

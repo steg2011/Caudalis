@@ -26,6 +26,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 
 use crate::LogFile;
+use crate::members::Members;
 use crate::metrics::{Counts, page};
 use crate::plugin_lease::{self, SeenEpoch, WriteLimit};
 
@@ -293,6 +294,7 @@ impl NodeHandle {
             for (server, link) in &node.links {
                 links.yes(&[("node", server.as_str())], link.connected());
             }
+            node.members.tell(&mut page);
             (page, node.core.serves(now.uptime))
         })
         .await
@@ -364,6 +366,7 @@ pub async fn start(
         network: config.scope.0.clone(),
     };
     let store = EtcdStore::new(&config.etcd, installation, config.etcd_tls).await?;
+    let members = Members::watch(&config.etcd, &store, &config.scope);
     let lease = LeaseConfig::new(
         config.scope.clone(),
         config.id.clone(),
@@ -428,6 +431,7 @@ pub async fn start(
         clock,
         core,
         store,
+        members,
         said_foreign: false,
         sessions: BTreeMap::new(),
         plugins: config
@@ -513,6 +517,7 @@ struct Node {
     core: Core,
     gateway: Gateway,
     store: EtcdStore,
+    members: Members,
     /// Operators have been told that the lease store is not ours.
     said_foreign: bool,
     links: BTreeMap<NodeId, Link>,
