@@ -78,6 +78,7 @@ four, from public data. The owner asked for this on 25 December 2026.
 ## Handoff
 
 - **Done:** both steps. The freeway has 5 corridors, three of them ramps, and 91 static signs.
+- **Measured** on 2026-12-25: 3,000 random seeds, 8,280 runs, broke no rule. `just integration` and `just lab-test` pass.
 - **Next:** see "For people to decide".
 - **Failing:** nothing.
 - **Blocked:** nothing.

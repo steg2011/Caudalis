@@ -510,8 +510,9 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
         .unwrap();
     let release = client.delete::<CommandSent>("/v1/devices/VSS-157-158/override");
     lab.runtime.block_on(release).unwrap();
+    // The published limit where it stands (spec 031, A1).
     lab.wait_until("the sign is released", 10, || {
-        lab.sign("fp3", NEW).0 == "speed 90"
+        lab.sign("fp3", NEW).0 == "speed 110"
     });
     lab.wait_until("nobody needs the sign", 20, || {
         NODES.iter().all(|node| kept(node) == Some(Vec::new()))

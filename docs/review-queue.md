@@ -413,7 +413,7 @@ value it takes one from the configuration.
 - **Confirm:** 030 A10 (three made-up cabinets, two of them with about 50 signs each) and A16.
 - **Read first:** `deploy/lab/road.conf` and the names at the top of `crates/integration/tests/compose.rs`.
 
-## The road model, spec 031: limits by place, a largest distance, ramps and static signs
+## The road model, spec 031: limits by place, a largest distance, ramps and static signs: pull request 37
 
 - **Added:** four optional lines of a road file: `limit`, `max-distance`, `joins` and `static`. A road without them does what
   it did, with the same digest. The planner, queue protection and the check of INV-13 in the simulator changed.
