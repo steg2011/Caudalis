@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use caudalis_control::{Conflict, fixture};
+use caudalis_control::{Conflict, Proposal, fixture};
 use caudalis_core::{
     Alarm, ClearError, CommandStatus, ConfirmError, DEFAULT_VALIDITY, Dispatch, PlanStatus,
 };
@@ -112,6 +112,37 @@ fn conflicts_need_an_explicit_yes() {
     };
     assert!(matches!(conflicts[..], [Conflict::OpposingArrows(_)]));
     assert!(bench.core.confirm(at(bench.now), id, true).is_ok());
+}
+
+/// Spec 019, A13: a sign that a plan in force skipped is blank, and does not show its normal limit.
+#[test]
+fn inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends() {
+    let mut bench = Bench::new();
+    bench.road.faulty.insert("s5".into());
+    bench.report();
+    let (id, first) = bench.propose(incident("i1", 2_600, 3));
+    assert!(first.skipped.contains("s5"));
+    let (plan, sent) = bench.confirm(id).unwrap();
+    bench.obey(&sent);
+    bench.road.faulty.clear();
+    bench.report();
+    // The taper before gantry 8 ends at s5, where the limit is back to normal.
+    let speeds = |proposal: &Proposal| -> Vec<_> {
+        let speeds = proposal.devices.iter();
+        let speeds = speeds.filter(|(id, _)| id.as_str().starts_with('s'));
+        let speeds = speeds.map(|(id, p)| (id.as_str().to_owned(), p.value.value.clone()));
+        speeds.collect()
+    };
+    let kmh = |sign: &str, kmh| (sign.to_owned(), Some(Value::SpeedKmh(kmh)));
+    let usual = [kmh("s6", 80), kmh("s7", 60), kmh("s8", 40)];
+    let (id, second) = bench.propose(incident("i2", 4_200, 3));
+    assert_eq!(speeds(&second), [&[kmh("s5", 100)][..], &usual].concat());
+    // Once the first plan is over, the sign is no longer blank and the proposal out of date.
+    let sent = bench.core.clear(at(bench.now), &plan).unwrap();
+    bench.obey(&sent);
+    assert_eq!(bench.confirm(id), Err(ConfirmError::Outdated));
+    let (_, second) = bench.propose(incident("i2", 4_200, 3));
+    assert_eq!(speeds(&second), usual);
 }
 
 #[test]
