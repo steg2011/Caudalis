@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 523785105292680c5406fbc4c240814d528f4d30a81b7b7ebe874f58f9034eda # shrinks to starts_late = false, steps = [Stuck(false), Ask(0, 50), RestartAgent, Changes(1, Some(60)), SayStatus, Ask(0, 50), Listen, Ask(1, 60)]
+cc 8144baf055463656a369fb9dbcbe3c93f31645579c1eb56ca5c64228cbdc8d1b # shrinks to steps = [Ask(0, 50), SayStatus, Listen, Ask(1, 50), Ask(0, 50), Work, Work, Listen, LoseRequest, Ask(0, 60), SayStatus, Listen, Listen, Ask(0, 50), Ask(1, 50), Work, Ask(1, 50), SayStatus, Listen, Listen, Work, Listen]
+cc 5127aca3ca73aa07b537dfc05d0116f47990fd479a53278e8dbb212a7f636b4a # shrinks to steps = [SayStatus, Listen, Ask(2, 80), LoseRequest, Work, Listen, Ask(2, 50), Work, Ask(0, 50), Ask(2, 80)]
+cc 30ae6b8f341ec06bbcf1176566b69ba33e67e434b8975cb2ca1a53de6cc53030 # shrinks to steps = [SayStatus, Listen, Work, Ask(0, 50), Work, Listen, Listen, Ask(0, 50), Work]
+cc 078664899ab05c3e0f59ad6c3b7eabb290eb804aa551fb501437acb0fa850ab3 # shrinks to steps = [Ask(0, 60), SayStatus, Listen, Ask(0, 50), Ask(0, 50), SayStatus, Listen, Ask(0, 80), Work, LoseRequest, Ask(0, 60), Work, Listen]
+cc 3ba865a50757c5efbdcde244cb0aa39da279ab8a5f67dd2e025d3a8e3dfdd29c # shrinks to steps = [Ask(0, 50), Ask(0, 50), Ask(0, 50), Ask(0, 50), Ask(0, 50), Ask(0, 50), Listen, Ask(0, 50), SayStatus, Listen, Ask(1, 50), Work, LoseRequest, Ask(0, 50), Listen, Work, Listen, Ask(2, 50), Work, Listen]
