@@ -9,10 +9,12 @@ use std::time::Duration;
 use caudalis_core::Alarm;
 use caudalis_fp_agent::Reading;
 use caudalis_integration::{Event, Lab, NODES, WITNESS, site_of};
-use caudalis_proto::DeviceId;
 use caudalis_proto::api::{CommandSent, Done, HandOver, SetOverride};
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{OutputValue, Shown};
+use caudalis_proto::field::{
+    AckResult, CommandAck, DeviceReport, OutputValue, Shown, StateReport, Telemetry,
+};
+use caudalis_proto::{DeviceId, Message};
 
 /// INV-26: the longest interruption that any single failure may cause.
 const SINGLE_FAILURE: Duration = Duration::from_secs(5);
@@ -407,7 +409,9 @@ fn inv_15_16_24_what_is_on_disk_survives() {
     });
     assert!(shown.into_iter().all(|value| Some(value) == speed(50)));
 
-    // INV-16: kept for the hold time of 8 s, then cleared.
+    // INV-16: kept for the hold time of 8 s, then cleared. That begins when the connection is lost,
+    // so there has to be one again.
+    lab.wait_until_in_touch();
     let fields = lab.field_names();
     let fields: Vec<_> = fields.iter().map(String::as_str).collect();
     lab.links.set_cut(&NODES, &fields, true);
@@ -474,6 +478,106 @@ fn inv_30_shadow_steps_are_compared() {
     let alarms = lab.record.alarms();
     let mismatch = |alarm: &Alarm| matches!(alarm, Alarm::ShadowMismatch { .. });
     assert!(!alarms.iter().any(|(_, alarm)| mismatch(alarm)));
+}
+
+/// Cabinets are in the lower-trust zone (ADR 0004). One of them says something of a sign of another
+/// cabinet, and then the same of its own, so that everybody knows when the first has arrived.
+#[test]
+fn inv_05_21_a_field_processor_speaks_only_for_its_own_signs() {
+    let (lab, holder) = installation();
+    let [own, foreign] = ["fp1", "fp2"].map(|field| {
+        let devices = lab.devices_of(&field.into());
+        devices.into_iter().next().unwrap()
+    });
+    lab.stop_field(&"fp1".into());
+    let node = lab.node(holder).unwrap();
+    let mut telemetry = node.telemetry().unwrap();
+    let epoch = lab
+        .runtime
+        .block_on(node.ask(|core, now| core.in_control(now.uptime)));
+    let epoch = epoch.unwrap().unwrap();
+    let speak = |subject: &str, message: Vec<u8>| {
+        let server = lab.bus_seen_from("fp1", holder);
+        let tls = lab.pki.of("field-fp1").client().unwrap();
+        lab.runtime.block_on(async {
+            let options = async_nats::ConnectOptions::new().tls_client_config(tls);
+            let bus = options.require_tls(true).connect(server).await.unwrap();
+            bus.publish(subject.to_owned(), message.into())
+                .await
+                .unwrap();
+            bus.flush().await.unwrap();
+        });
+    };
+    let both = [&foreign, &own];
+
+    for device in both {
+        let ack = CommandAck {
+            device_id: device.to_string(),
+            epoch,
+            result: AckResult::StaleEpoch.into(),
+            ..CommandAck::default()
+        };
+        speak("field.fp1.ack", ack.encode_to_vec());
+    }
+    let refused = || {
+        let alarms = lab.record.alarms().into_iter();
+        let device = alarms.filter_map(|(_, alarm)| match alarm {
+            Alarm::EpochRefused { device, .. } => Some(device),
+            _ => None,
+        });
+        device.collect::<Vec<_>>()
+    };
+    lab.wait_until("its own reply counts", seconds(5), || !refused().is_empty());
+    assert_eq!(refused(), std::slice::from_ref(&own));
+
+    let report = StateReport {
+        field_processor_id: "fp2".into(),
+        revision: 1_000_000,
+        devices: both
+            .map(|device| DeviceReport {
+                device_id: device.to_string(),
+                faulty: true,
+                ..DeviceReport::default()
+            })
+            .into(),
+        // Started after the real one.
+        boot: 1,
+        started_at_ms: u64::MAX,
+        ..StateReport::default()
+    };
+    speak("field.fp1.report", report.encode_to_vec());
+    let faulty = |device: &DeviceId| {
+        let device = device.clone();
+        let ask = node.ask(move |core, _| core.live().device(&device).map(|said| said.faulty));
+        lab.runtime.block_on(ask).unwrap() == Some(true)
+    };
+    lab.wait_until("its own report counts", seconds(5), || faulty(&own));
+    assert!(!faulty(&foreign));
+
+    let said = Telemetry {
+        field_processor_id: "fp2".into(),
+        shown: both
+            .map(|device| Shown {
+                device_id: device.to_string(),
+                index: 1_000_000,
+                ..Shown::default()
+            })
+            .into(),
+        ..Telemetry::default()
+    };
+    speak("field.fp1.telemetry", said.encode_to_vec());
+    let heard = lab.runtime.block_on(async {
+        loop {
+            let heard = tokio::time::timeout(seconds(5), telemetry.recv()).await;
+            let heard = heard.expect("its own telemetry counts").unwrap();
+            if heard.shown.iter().any(|shown| shown.index == 1_000_000) {
+                return heard;
+            }
+        }
+    });
+    assert_eq!(heard.field_processor_id, "fp1");
+    let devices: Vec<_> = heard.shown.iter().map(|shown| &shown.device_id).collect();
+    assert_eq!(devices, [own.as_str()]);
 }
 
 /// Spec 016, AC2 and AC3.
@@ -573,4 +677,18 @@ fn inv_19_the_metrics_tell_what_happens() {
         member(neighbour, holder) == 0.0
     });
     assert_eq!(member(neighbour, neighbour), 1.0);
+
+    let connected = || -> f64 {
+        let connected = r#"caudalis_field_processors{state="connected"}"#;
+        site_of(next)
+            .map(|node| number(node, connected))
+            .iter()
+            .sum()
+    };
+    let fields = lab.field_names();
+    assert_eq!(connected(), fields.len() as f64);
+    lab.stop_field(&fields[0].as_str().into());
+    lab.wait_until("a field processor is missed", seconds(5), || {
+        connected() == (fields.len() - 1) as f64
+    });
 }

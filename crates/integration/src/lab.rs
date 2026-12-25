@@ -617,6 +617,11 @@ impl Lab {
         fields.map(|f| f.as_str().to_owned()).collect()
     }
 
+    /// The devices of a field processor.
+    pub fn devices_of(&self, field: &FieldProcessorId) -> Vec<DeviceId> {
+        self.world.fields[field].keys().cloned().collect()
+    }
+
     /// Stops the whole program of a node, its network connections included, as a
     /// hypervisor may.
     pub fn freeze(&self, node: &str, duration: Duration) {
@@ -791,6 +796,20 @@ impl Lab {
                 })
             },
         );
+    }
+
+    /// Waits until every field processor has a session with both sites.
+    pub fn wait_until_in_touch(&self) {
+        self.wait_until("both sites are heard", Duration::from_secs(10), || {
+            let handles: Vec<_> = {
+                let fields = self.fields.lock().unwrap();
+                fields.values().map(|field| field.handle.clone()).collect()
+            };
+            handles.iter().all(|handle| {
+                let sites = handle.ask(|agent, _| agent.sites_connected());
+                self.runtime.block_on(sites).is_ok_and(|sites| sites == 2)
+            })
+        });
     }
 
     /// Waits until every node is ready and has the same events and the same picture (AC8).

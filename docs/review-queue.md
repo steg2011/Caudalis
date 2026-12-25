@@ -352,10 +352,19 @@ value it takes one from the configuration.
   does, and looked only at how things end. Now it does both, after every step.
 - **Read first:** `on_answer` in `crates/fp-agent/src/driver_link.rs`.
 
-## Members of the lease store that do not answer: pull request 26
+## Members of the lease store that do not answer: pull request 26, merged 2026-12-25 as 1e8381d
 
 - **Added:** the metric `caudalis_lease_store_answers`, for each member at each node. The lease manager asks only
   until one member answers, so nobody noticed that the others were gone until the last spare was. Each node reads
   the lease from each member every 5 s for it. Nothing decides by it.
 - **Confirm:** that a metric is enough. It could be an alarm for operators too, but they can do nothing about it.
 - **Read first:** `crates/node/src/members.rs`.
+
+## The audit, and M18 step 2, the matrix: pull request 27
+
+- **Added:** `docs/audit.md`, with a verdict on the test of every invariant, and `docs/coverage.md`, the list of all
+  tests for each, which a test keeps up to date. 119 lines were broken on purpose. 11 breaks went unnoticed or hung a
+  test, and are noticed now. No code of a program changed in this pull request, only tests.
+- **Confirm:** INV-13 and INV-29 do not say what the code can do (findings 5 and 6). Either the rule or the code has to
+  change, and that is for you.
+- **Read first:** the table and the findings in `docs/audit.md`.

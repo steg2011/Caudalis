@@ -172,6 +172,39 @@ async fn one_of_many_wins(store: &EtcdStore) {
     }
 }
 
+/// A request that is held up on its way, while another node takes the lease and gives it up. Then
+/// nobody holds it, just as before, but the epoch is used.
+async fn no_epoch_is_given_out_twice(store: &EtcdStore) {
+    for step in 0..100u64 {
+        let scope = Scope(format!("held-up-{step}"));
+        let acquire = |n: u64| StoreOp::Acquire {
+            lease: LeaseId(20_000 + 10 * step + n),
+            node: "a1".into(),
+            site: "a".into(),
+            ttl: seconds(60),
+            above: 0,
+        };
+        let mut slow = Box::pin(ask(store, 0, &scope, acquire(1)));
+        // It asks several things of etcd, one after the other. Somewhere among them it stops.
+        let after = Duration::from_micros(200 * step);
+        let first = tokio::time::timeout(after, &mut slow).await;
+        let StoreOutcome::Granted { epoch, .. } = ask(store, 1, &scope, acquire(2)).await else {
+            continue;
+        };
+        let release = StoreOp::Release {
+            lease: LeaseId(20_000 + 10 * step + 2),
+            epoch,
+            to: "a".into(),
+        };
+        let released = ask(store, 1, &scope, release).await;
+        assert!(matches!(released, StoreOutcome::Free { .. }));
+        assert!(first.is_err(), "both have it");
+        let outcome = slow.await;
+        let again = matches!(outcome, StoreOutcome::Granted { epoch: new, .. } if new <= epoch);
+        assert!(!again, "{after:?}: {outcome:?} after epoch {epoch}");
+    }
+}
+
 #[test]
 fn inv_01_04_etcd_answers_as_the_model_does() {
     let lab = Lab::new();
@@ -189,6 +222,7 @@ fn inv_01_04_etcd_answers_as_the_model_does() {
             .collect();
         a_lease_runs_out(&store).await;
         one_of_many_wins(&store).await;
+        no_epoch_is_given_out_twice(&store).await;
         for run in runs {
             run.await.unwrap();
         }
