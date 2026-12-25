@@ -387,3 +387,76 @@ message RoadPlate {
     string text = 3;
   }
 }
+
+// POST /v1/adjustments: works out a plan for an incident as an operator wants it, before it is confirmed
+// or to take the place of a plan in force (spec 034). Answers with a `Proposal`, which is confirmed like
+// any other. Nothing reaches the road.
+//
+// The working of such a proposal has two more reasons: `by_hand` for a sign set here, and `left_out`. It
+// has two more kinds of warning: `big_drop`, a sign that takes traffic down by more than the largest
+// step, with `sign`, `kmh` and the limit before it in `normal_kmh`; and `lane_left_open`, a blocked lane
+// that no sign closes any more, with `lane`.
+//
+// GET /v1/plans/{plan}/adjustments answers with this for a plan that this node confirmed since it took
+// control.
+message AdjustIncident {
+  // More lanes are closed by naming them as blocked.
+  ReportIncident incident = 1;
+  // The limit at the incident. Absent for the one that belongs to its kind.
+  optional uint32 incident_kmh = 2;
+  // That limit begins at least so many metres before the incident.
+  uint32 hold_m = 3;
+  repeated AdjustedSign signs = 4;
+  // The plan in force that goes once every sign has confirmed this one. Empty if there is none.
+  string replaces = 5;
+}
+
+// A sign that an operator sets by hand within a plan.
+message AdjustedSign {
+  string device_id = 1;
+  // Absent to leave the sign out of the plan.
+  caudalis.field.v1.OutputValue value = 2;
+}
+
+// GET /v1/cabinets: every field processor that this node has heard since it started.
+message Cabinets {
+  repeated Cabinet cabinets = 1;
+}
+
+message Cabinet {
+  string field_processor_id = 1;
+  // The signs that it drives.
+  repeated string devices = 2;
+  uint64 heard_ms_ago = 3;
+  // Nothing has been heard of it lately.
+  bool silent = 4;
+  // When it started, by its own clock. Zero if it is of a release that does not say.
+  uint64 started_at_ms = 5;
+  // It cannot save what it does, so a restart would undo it.
+  bool unsaved = 6;
+  // Grows with everything that it saves.
+  uint64 revision = 7;
+}
+
+// GET /v1/nodes: every node of the installation, as the one that answers knows them.
+message Nodes {
+  repeated Node nodes = 1;
+}
+
+message Node {
+  string node_id = 1;
+  string site_id = 2;
+  // It is the one that answers.
+  bool answers = 3;
+  // Absent if it has not been heard since this one started.
+  optional uint64 heard_ms_ago = 4;
+  // It has caught up and could take control.
+  bool ready = 5;
+  // It has every event that this one has.
+  bool complete = 6;
+  // Empty if it is of a release that does not say.
+  string release = 7;
+  uint64 road_version = 8;
+  // Why it does not run the version of the road that it should. Empty if it does.
+  string road_problem = 9;
+}

@@ -314,6 +314,8 @@ fn random_runs_keep_every_invariant() {
                     Alarm::HandoverFailed { .. } => "handover failed",
                     Alarm::EpochRefused { .. } => "epoch refused",
                     Alarm::WarningsOverridden { .. } => "warnings overridden",
+                    Alarm::PlanReplaced { .. } => "plan replaced",
+                    Alarm::ChangeIncomplete { .. } => "change incomplete",
                     Alarm::SkippedSignReturned { .. } => "returned",
                 })),
                 _ => {}
@@ -338,5 +340,5 @@ fn random_runs_keep_every_invariant() {
     assert!(unconfirmed > 0 && crashes > 0);
     // One run in a hundred. The scenario `handover-called-off` sees to it.
     seen.remove("handover failed");
-    assert_eq!(seen.len(), 24, "{seen:?}");
+    assert_eq!(seen.len(), 26, "{seen:?}");
 }

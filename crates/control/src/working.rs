@@ -44,6 +44,25 @@ pub enum Warning {
         /// The lane.
         lane: u8,
     },
+    /// A sign that an operator set, or the one after it, takes traffic down by more than the largest step
+    /// (spec 034, A2).
+    BigDrop {
+        /// Where.
+        corridor: CorridorId,
+        /// The sign.
+        sign: DeviceId,
+        /// What it shows.
+        kmh: u32,
+        /// The limit that traffic arrives with.
+        before_kmh: u32,
+    },
+    /// An operator took away what closed a blocked lane.
+    LaneLeftOpen {
+        /// Where.
+        corridor: CorridorId,
+        /// The lane.
+        lane: u8,
+    },
     /// A lane is closed, and no sign before that tells traffic to leave it.
     NoMergeArrow {
         /// Where.
@@ -61,6 +80,8 @@ impl Warning {
             Self::SteepDrop { .. } => "steep_drop",
             Self::FastRamp { .. } => "fast_ramp",
             Self::LaneNotClosed { .. } => "lane_not_closed",
+            Self::BigDrop { .. } => "big_drop",
+            Self::LaneLeftOpen { .. } => "lane_left_open",
             Self::NoMergeArrow { .. } => "no_merge_arrow",
         }
     }
@@ -72,6 +93,8 @@ impl Warning {
             | Self::SteepDrop { corridor, .. }
             | Self::FastRamp { corridor, .. }
             | Self::LaneNotClosed { corridor, .. }
+            | Self::BigDrop { corridor, .. }
+            | Self::LaneLeftOpen { corridor, .. }
             | Self::NoMergeArrow { corridor, .. } => corridor,
         }
     }
@@ -112,6 +135,19 @@ impl fmt::Display for Warning {
                 f,
                 "no lane-use sign on {corridor} is near enough to close lane {lane}"
             ),
+            Self::BigDrop {
+                corridor,
+                sign,
+                kmh,
+                before_kmh,
+            } => write!(
+                f,
+                "{sign} on {corridor} takes traffic from {before_kmh} straight to {kmh} km/h"
+            ),
+            Self::LaneLeftOpen { corridor, lane } => write!(
+                f,
+                "lane {lane} of {corridor} is blocked, and no sign closes it any more"
+            ),
             Self::NoMergeArrow { corridor, lane } => write!(
                 f,
                 "no sign on {corridor} tells traffic to leave lane {lane} before it is closed"
@@ -150,6 +186,10 @@ pub enum Reason {
     LeavesLane(u8),
     /// It has words.
     Words,
+    /// An operator set it.
+    ByHand,
+    /// An operator left it out.
+    LeftOut,
     /// It would have been used if it worked.
     OutOfUse,
     /// It is further from the incident than the corridor allows.

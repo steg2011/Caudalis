@@ -171,3 +171,23 @@ alarm says who, why, and what is missing.
 
 **Do.** Read what is missing. Where traffic meets a large drop of the limit, or a lane is closed without a sign, somebody
 on the road has to warn it.
+
+## plan_replaced
+
+**What it means.** An operator changed a plan that was in force. Every sign has confirmed the changed plan, and the plan
+before has been taken off the road. This is no fault.
+
+**By itself.** Signs that only the plan before used go back to what they show without it.
+
+**Do.** Nothing.
+
+## change_incomplete
+
+**What it means.** An operator changed a plan that was in force, and some sign did not confirm the changed plan in time, or this
+node lost control before all had.
+
+**By itself.** Both plans stay in force. Each sign shows the stricter of the two, so a limit that was to be raised is still
+low, and a lane that was to be opened is still closed.
+
+**Do.** The alarm names the plan before. Look at the signs that did not confirm
+([not_acknowledged](#not_acknowledged)). Then end the plan before by hand, or change the plan again.

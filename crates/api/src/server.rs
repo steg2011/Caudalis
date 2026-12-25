@@ -111,7 +111,7 @@ impl<S: Site> App<S> {
     /// Brings the copy up to date.
     pub async fn refresh(&self) -> Result<(), Stopped> {
         let mut reader = self.reader.lock().await;
-        let seen = reader.seen;
+        let seen = reader.seen.clone();
         let asked = self
             .site
             .act(move |core, now| ((look(core, now, seen), now.wall), Vec::new()));

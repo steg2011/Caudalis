@@ -6,7 +6,7 @@ use caudalis_proto::api::{
     Alarm, Device, Incident, Incidents, NodeStatus, Plan, PlanProgress, Plans, RoadStatus,
     ShadowCount, Update, View, WatchMessage, watch_message::Message,
 };
-use caudalis_proto::{Now, PlanId, Uptime};
+use caudalis_proto::{NodeId, Now, PlanId, Uptime};
 use prost::Name;
 use tokio::sync::broadcast;
 use tracing::error;
@@ -21,6 +21,8 @@ const BEHIND: usize = 64;
 /// What a node knows, with the devices that changed since somebody last looked.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Look {
+    /// It is another core than the last time, so nothing that was known of devices counts.
+    pub anew: bool,
     pub status: NodeStatus,
     pub devices: Vec<Device>,
     pub incidents: Vec<Incident>,
@@ -28,8 +30,10 @@ pub(crate) struct Look {
 }
 
 /// When somebody last looked.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Seen {
+    /// The node, and when it started. A site may go on to another node (spec 034, A11).
+    core: Option<(NodeId, Uptime)>,
     changes: u64,
     then: Uptime,
 }
@@ -38,6 +42,9 @@ pub(crate) struct Seen {
 /// there can be much of.
 pub(crate) fn look<S: LogStore>(core: &SiteCore<S>, now: Now, seen: Seen) -> (Look, Seen) {
     let live = core.live();
+    let core_now = (core.replica().node().clone(), core.replica().started_at());
+    let anew = seen.core.as_ref() != Some(&core_now);
+    let seen = if anew { Seen::default() } else { seen };
     let changed = live.changed_since(seen.changes, seen.then, now.uptime);
     let devices = changed.map(|(report, silent)| Device {
         report: Some(report.clone()),
@@ -58,12 +65,14 @@ pub(crate) fn look<S: LogStore>(core: &SiteCore<S>, now: Now, seen: Seen) -> (Lo
         }
     });
     let look = Look {
+        anew,
         status: status(core, now),
         devices: devices.collect(),
         incidents: incidents.collect(),
         plans: plans.collect(),
     };
     let seen = Seen {
+        core: Some(core_now),
         changes: live.changes(),
         then: now.uptime,
     };
@@ -217,6 +226,19 @@ pub fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
                 format!("{operator} confirmed it because \"{reason}\", in spite of: {warnings}");
             (plan.as_str(), Vec::new(), detail)
         }
+        CoreAlarm::PlanReplaced { plan, before } => (
+            plan.as_str(),
+            Vec::new(),
+            format!("it has taken the place of plan {before}"),
+        ),
+        CoreAlarm::ChangeIncomplete { plan, before } => (
+            plan.as_str(),
+            Vec::new(),
+            format!(
+                "the changed plan did not reach every sign, so plan {before} is still in force too: \
+                 clear that by hand"
+            ),
+        ),
     };
     Alarm {
         number,
@@ -288,6 +310,12 @@ impl Board {
 
     /// Takes what the core knows now, and the alarms since the last time.
     pub fn take(&mut self, look: Look, alarms: &[(u64, CoreAlarm)]) {
+        if look.anew && !self.devices.is_empty() {
+            // Nobody can be told that a device is not known any more.
+            self.devices.clear();
+            self.view = None;
+            self.dismiss();
+        }
         let mut update = Update::default();
         if look.status != self.status {
             update.status = Some(look.status.clone());
@@ -431,6 +459,7 @@ mod tests {
                     ..NodeStatus::default()
                 };
                 let look = Look {
+                    anew: false,
                     status,
                     devices,
                     incidents,

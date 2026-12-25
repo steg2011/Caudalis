@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+// What the demonstration can break (spec 034). No part of the platform: only `caudalis-demo` serves it.
+package caudalis.demo.v1;
+
+// GET /demo/simulation: everything that can fail, and what has.
+message Simulation {
+  repeated Part parts = 1;
+  // The node that the interface is connected to. Empty if none runs.
+  string connected_to = 2;
+}
+
+message Part {
+  string name = 1;
+  // `server`, `cabinet`, `link` or `sign`.
+  string kind = 2;
+  // Where it belongs: a site, a cabinet, or for a link what it connects.
+  string place = 3;
+  // PUT and DELETE /demo/faults/{part}/{fault} break and repair it. DELETE /demo/faults repairs all.
+  repeated Fault faults = 4;
+}
+
+message Fault {
+  // `off`, `bus`, `disk`, `cut`, `dark`, `refuses` or `local`.
+  string name = 1;
+  bool active = 2;
+}

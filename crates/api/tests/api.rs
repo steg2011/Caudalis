@@ -11,12 +11,12 @@ use caudalis_lease::{LeaseId, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_node::NodeEvent;
 use caudalis_proto::EventId;
 use caudalis_proto::api::{
-    CommandProgress, CommandSent, CommandState, Confirm, Confirmed, Done, HandOver, NodeStatus,
-    OverrideWarnings, Plan, PlanProgress, Probed, Proposal, ReportIncident, Road, SetOverride,
-    View, Working, watch_message::Message,
+    AdjustIncident, AdjustedSign, Cabinets, CommandProgress, CommandSent, CommandState, Confirm,
+    Confirmed, Done, HandOver, NodeStatus, Nodes, OverrideWarnings, Plan, PlanProgress, Probed,
+    Proposal, ReportIncident, Road, SetOverride, View, Working, watch_message::Message,
 };
-use caudalis_proto::field::AckResult;
 use caudalis_proto::field::output_value::Value;
+use caudalis_proto::field::{AckResult, OutputValue};
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{
@@ -60,7 +60,7 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
 
 /// Every route that there is, with the role that it needs. Written out here, so that a mistake
 /// in the list of the server is found.
-const ROUTES: [(&str, &str, Role); 15] = [
+const ROUTES: [(&str, &str, Role); 19] = [
     ("GET", "/v1/status", Role::Viewer),
     ("GET", "/v1/view", Role::Viewer),
     ("GET", "/v1/watch", Role::Viewer),
@@ -72,6 +72,10 @@ const ROUTES: [(&str, &str, Role); 15] = [
     ("POST", "/v1/proposals/p1/override", Role::Operator),
     ("GET", "/v1/proposals/p1/working", Role::Viewer),
     ("GET", "/v1/road", Role::Viewer),
+    ("GET", "/v1/cabinets", Role::Viewer),
+    ("GET", "/v1/nodes", Role::Viewer),
+    ("POST", "/v1/adjustments", Role::Operator),
+    ("GET", "/v1/plans/1-1/adjustments", Role::Viewer),
     ("DELETE", "/v1/plans/1-1", Role::Operator),
     ("PUT", "/v1/devices/s1/override", Role::Operator),
     ("DELETE", "/v1/devices/s1/override", Role::Operator),
@@ -354,6 +358,11 @@ async fn a_node_not_in_control_changes_nothing() {
         }
         let body = match path {
             "/v1/incidents" => to_json(&accident(100, 1)).unwrap(),
+            "/v1/adjustments" => to_json(&AdjustIncident {
+                incident: Some(accident(100, 1)),
+                ..AdjustIncident::default()
+            })
+            .unwrap(),
             "/v1/devices/s1/override" if method == "PUT" => r#"{"value":{"speedKmh":50}}"#.into(),
             "/v1/handover" => r#"{"toSite":"b"}"#.into(),
             "/v1/proposals/p1/override" => r#"{"reason":"it has to be"}"#.into(),
@@ -506,6 +515,11 @@ async fn input_that_makes_no_sense_has_no_effect() {
     };
     let set = "/v1/devices/s1/override";
     let report = "/v1/incidents";
+    let adjust = "/v1/adjustments";
+    let adjusted = |rest: &str| {
+        let incident = incident(r#""blockedLanes":[1]"#);
+        format!(r#"{{"incident":{incident},{rest}}}"#)
+    };
     for (method, path, body, status) in [
         ("PUT", set, "{", 400),
         ("PUT", set, "{}", 400),
@@ -550,6 +564,30 @@ async fn input_that_makes_no_sense_has_no_effect() {
             r#"{"corridor":"south","kind":"INCIDENT_KIND_QUEUE"}"#,
             400,
         ),
+        ("POST", adjust, "{}", 400),
+        ("POST", adjust, &adjusted(r#""incidentKmh":0"#), 400),
+        ("POST", adjust, &adjusted(r#""incidentKmh":300"#), 400),
+        ("POST", adjust, &adjusted(r#""holdM":4000000"#), 400),
+        (
+            "POST",
+            adjust,
+            &adjusted(r#""signs":[{"deviceId":"x"}]"#),
+            400,
+        ),
+        (
+            "POST",
+            adjust,
+            &adjusted(r#""signs":[{"deviceId":"s1","value":{}}]"#),
+            400,
+        ),
+        (
+            "POST",
+            adjust,
+            &adjusted(r#""signs":[{"deviceId":"s1","value":{"text":"HELLO"}}]"#),
+            400,
+        ),
+        ("POST", adjust, &adjusted(r#""replaces":"9-9""#), 404),
+        ("GET", "/v1/plans/9-9/adjustments", "", 404),
         ("GET", "/v1/devices/s1/commands/x/1", "", 400),
         ("GET", "/v1/devices/s1/commands/1/99", "", 404),
         ("GET", "/v1/devices/%ff/commands/1/1", "", 400),
@@ -1034,4 +1072,80 @@ async fn a_watcher_cannot_send_much() {
     let mut rest = Vec::new();
     let end = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut rest));
     assert!(end.await.is_ok(), "the server waits for the rest of it");
+}
+
+/// Spec 034, AC6 and INV-18: an operator changes a proposal, and then the plan in force.
+#[tokio::test]
+async fn inv_18_a_plan_is_changed_before_and_after_it_is_set() {
+    let server = Server::new();
+    let kim = server.client("operator");
+    server.settle().await;
+    let speed = |kmh| OutputValue::from(Value::SpeedKmh(kmh));
+    let mut asked = AdjustIncident {
+        incident: Some(accident(4_200, 3)),
+        incident_kmh: Some(60),
+        signs: vec![AdjustedSign {
+            device_id: "m8".into(),
+            value: None,
+        }],
+        ..AdjustIncident::default()
+    };
+    let changed: Proposal = kim.post("/v1/adjustments", &asked).await.unwrap();
+    let of = |proposal: &Proposal, sign: &str| {
+        let mut signs = proposal.signs.iter();
+        signs.find(|s| s.device_id == sign)?.value.clone()
+    };
+    assert_eq!(of(&changed, "s8"), Some(speed(60)));
+    assert_eq!(of(&changed, "m8"), None);
+    assert!(server.node.sent().is_empty());
+    let confirm = |p: &Proposal| format!("/v1/proposals/{}/confirm", p.proposal_id);
+    let first: Confirmed = kim
+        .post(&confirm(&changed), &Confirm::default())
+        .await
+        .unwrap();
+    assert_eq!(server.node.sent().len(), changed.signs.len());
+    server.node.obey();
+
+    // How it came about can be asked, to go on from there.
+    let path = format!("/v1/plans/{}/adjustments", first.plan_id);
+    let known: AdjustIncident = kim.get(&path).await.unwrap();
+    let id = known.incident.as_ref().unwrap().incident_id.clone();
+    asked.incident.as_mut().unwrap().incident_id = id;
+    assert_eq!(known, asked);
+    asked.incident.as_mut().unwrap().blocked_lanes = vec![2, 3];
+    asked.replaces.clone_from(&first.plan_id);
+    let wider: Proposal = kim.post("/v1/adjustments", &asked).await.unwrap();
+    let yes = Confirm {
+        accept_conflicts: true,
+    };
+    let second: Confirmed = kim.post(&confirm(&wider), &yes).await.unwrap();
+    server.node.obey();
+    server.node.with(|node| node.bench.wait(100));
+    server.settle().await;
+    let view: View = kim.get("/v1/view").await.unwrap();
+    let plans = view.plans.iter().filter_map(|p| p.plan.as_ref());
+    let plans: Vec<_> = plans.map(|p| p.plan_id.as_str()).collect();
+    assert_eq!(plans, [second.plan_id.as_str()]);
+}
+
+/// Spec 034, AC6: field processors and nodes.
+#[tokio::test]
+async fn field_processors_and_nodes_are_shown() {
+    let server = Server::new();
+    server.settle().await;
+    let lee = server.client("viewer");
+    let Cabinets { cabinets } = lee.get("/v1/cabinets").await.unwrap();
+    assert!(!cabinets.is_empty());
+    for cabinet in &cabinets {
+        assert!(
+            !cabinet.devices.is_empty() && !cabinet.silent,
+            "{cabinet:?}"
+        );
+    }
+    let Nodes { nodes } = lee.get("/v1/nodes").await.unwrap();
+    let answers: Vec<_> = nodes.iter().filter(|node| node.answers).collect();
+    let [this] = answers[..] else {
+        panic!("{nodes:?}");
+    };
+    assert!(this.ready && this.complete && !this.site_id.is_empty());
 }

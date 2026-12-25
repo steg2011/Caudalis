@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { type LngLat, type MapFile, at, between, lines, nearest } from "./geometry";
+import { type LngLat, type MapFile, at, between, laneAt, laneOffset, lines, nearest } from "./geometry";
 
 const file = JSON.parse(readFileSync("../data/sef/map.geojson", "utf8")) as MapFile;
 const road = lines(file);
@@ -54,4 +54,34 @@ test("places beyond the ends are at the ends", () => {
   const part = between(outbound, 10_000, 11_000);
   expect(nearest(outbound, part[0]!).positionM).toBe(10_000);
   expect(nearest(outbound, part.at(-1)!).positionM).toBe(11_000);
+});
+
+test("a click on a lane gives that lane and the place", () => {
+  const degree = 111_320;
+  for (const [line, lanes] of [
+    [outbound, 3],
+    [inbound, 3],
+    [road.get("sef-outbound")!, 2],
+  ] as const) {
+    for (const position of [12_000, 20_000, 30_000, 41_000]) {
+      const { point, heading } = at(line, position);
+      const turn = (heading * Math.PI) / 180;
+      for (let lane = 1; lane <= lanes; lane++) {
+        const right = laneOffset(lane, lanes) * 3.5;
+        const click: LngLat = [
+          point[0] + (right * Math.cos(turn)) / (degree * Math.cos((point[1] * Math.PI) / 180)),
+          point[1] - (right * Math.sin(turn)) / degree,
+        ];
+        const found = nearest(line, click);
+        expect(laneAt(found.rightM, lanes)).toBe(lane);
+        expect(Math.abs(found.positionM - position)).toBeLessThan(5);
+      }
+    }
+  }
+});
+
+test("a road has only the lanes that it has", () => {
+  expect([-3, -1, 1, 3].map((right) => laneAt(right, 2))).toEqual([1, 1, 2, 2]);
+  expect([-9, -4, 0, 4, 9].map((right) => laneAt(right, 3))).toEqual([undefined, 1, 2, 3, undefined]);
+  expect(laneAt(1, 1)).toBe(1);
 });

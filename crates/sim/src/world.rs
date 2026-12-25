@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use caudalis_control::{Incident, PlanState, Proposal, RoadModel, SpeedRules, fixture};
+use caudalis_control::{Changes, Incident, PlanState, Proposal, RoadModel, SpeedRules, fixture};
 use caudalis_core::{
     Alarm, ClearError, CommandDesk, CommandId, Commander, ConfirmError, Course, DEFAULT_VALIDITY,
     Dispatch, HandoverError, NotInControl, PLAN_TIMEOUT, Probe, ProposalId, ProposeError, Replica,
@@ -640,6 +640,20 @@ impl World {
         answer.unwrap_or(Err(ProposeError::NotReady))
     }
 
+    /// The same with changes that an operator wants (spec 034).
+    pub fn propose_changed(
+        &mut self,
+        node: &Endpoint,
+        incident: Incident,
+        changes: Changes,
+    ) -> Result<(ProposalId, Proposal), ProposeError> {
+        let answer = self.ask(node, |core, now| {
+            let (id, proposal) = core.propose_changed(now, incident, changes)?;
+            Ok((id, proposal.clone()))
+        });
+        answer.unwrap_or(Err(ProposeError::NotReady))
+    }
+
     /// An operator closes an incident at a node.
     pub fn close_incident(&mut self, node: &Endpoint, id: &IncidentId) -> Result<(), ClearError> {
         let answer = self.ask(node, |core, now| core.close_incident(now, id));
@@ -731,6 +745,11 @@ impl World {
             node: node.clone(),
             plan: plan.clone(),
         });
+        let changed = self.core(node).and_then(|core| core.changes_of(&plan));
+        if let Some(before) = changed.and_then(|(_, changes)| changes.replaces.clone()) {
+            let plan = plan.clone();
+            self.record(Event::Replaces { plan, before });
+        }
         self.dispatch(node, commands);
         Ok(plan)
     }
@@ -1211,6 +1230,10 @@ impl World {
                 node.look = 3;
             }
             let node = name.clone();
+            if let Alarm::PlanReplaced { before, .. } = &alarm {
+                let (node, plan) = (node.clone(), before.clone());
+                events.push(Event::Cleared { node, plan });
+            }
             events.push(Event::Alarm { node, alarm });
         }
         let replica = node.core.replica();

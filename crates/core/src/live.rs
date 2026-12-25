@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use caudalis_control::PlanValues;
 use caudalis_proto::field::{DeviceReport, OutputValue, PlanValue, StateReport};
-use caudalis_proto::{DeviceId, PlanId, Uptime};
+use caudalis_proto::{DeviceId, FieldProcessorId, PlanId, Uptime};
 
 /// How long a device may go unreported before it counts as unavailable. Field processors
 /// report everything every 5 s, so this allows for two lost reports.
@@ -15,8 +15,25 @@ pub const STALE_AFTER: Duration = Duration::from_secs(12);
 /// lost. Longer than any message can be on its way.
 pub const FORGET_AFTER: Duration = Duration::from_secs(60);
 
+/// What a site knows of a field processor, from its reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cabinet {
+    /// The devices it reports on.
+    pub devices: BTreeSet<DeviceId>,
+    /// When it was last heard.
+    pub heard_at: Uptime,
+    /// When it started, by its own clock.
+    pub started_at_ms: u64,
+    /// It cannot save what it does.
+    pub unsaved: bool,
+    /// Grows with everything that it saves.
+    pub revision: u64,
+}
+
 #[derive(Clone, Debug)]
 struct Live {
+    /// The field processor that said so.
+    field: FieldProcessorId,
     /// Revision and serial number of the report.
     version: (u64, u64),
     boot: u64,
@@ -82,6 +99,7 @@ impl LiveState {
                     |live| live.changed,
                 );
                 let live = Live {
+                    field: FieldProcessorId::new(&report.field_processor_id),
                     changed,
                     version,
                     boot: report.boot,
@@ -143,6 +161,30 @@ impl LiveState {
     /// Every device ever reported on.
     pub fn devices(&self) -> impl Iterator<Item = (&DeviceId, &DeviceReport)> {
         self.devices.iter().map(|(id, live)| (id, &live.report))
+    }
+
+    /// Every field processor that was ever heard (INV-21).
+    pub fn cabinets(&self) -> BTreeMap<FieldProcessorId, Cabinet> {
+        let mut cabinets: BTreeMap<_, Cabinet> = BTreeMap::new();
+        for (device, live) in &self.devices {
+            let cabinet = cabinets.entry(live.field.clone());
+            let cabinet = cabinet.or_insert_with(|| Cabinet {
+                devices: BTreeSet::new(),
+                heard_at: live.heard_at,
+                started_at_ms: live.started_at_ms,
+                unsaved: live.unsaved,
+                revision: live.version.0,
+            });
+            cabinet.devices.insert(device.clone());
+            // Its last word counts. A report need not name every device.
+            if (live.heard_at, live.version.0) >= (cabinet.heard_at, cabinet.revision) {
+                cabinet.heard_at = live.heard_at;
+                cabinet.started_at_ms = live.started_at_ms;
+                cabinet.unsaved = live.unsaved;
+                cabinet.revision = live.version.0;
+            }
+        }
+        cabinets
     }
 
     /// Can a plan count on this device? Not if it is silent, faulty, or in the hands of

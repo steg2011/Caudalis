@@ -5,7 +5,8 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{CorridorId, DeviceId, IncidentId, PlanId};
 
-use crate::{Corridor, Gantry, Reason, RoadModel, Warning, Working};
+use crate::adjust::by_hand;
+use crate::{Changes, Corridor, Gantry, Reason, RoadModel, Warning, Working};
 
 /// What has happened on the road.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -114,6 +115,8 @@ pub enum PlanEvent {
     Blank(BTreeSet<DeviceId>),
     /// An incident to respond to.
     Incident(Incident),
+    /// The same, with what an operator wants to be different (spec 034).
+    Changed(Incident, Changes),
 }
 
 /// The value proposed for one device.
@@ -171,6 +174,8 @@ pub struct Proposal {
     pub active: BTreeMap<PlanId, PlanValues>,
     /// The signs that were blank for one of them.
     pub blank: BTreeSet<DeviceId>,
+    /// What an operator wanted to be different.
+    pub changes: Changes,
 }
 
 /// Takes one event. An incident gives exactly one proposal; nothing else gives any.
@@ -187,13 +192,17 @@ pub fn step(state: PlanState, event: PlanEvent) -> (PlanState, Vec<Proposal>) {
         ),
         PlanEvent::Blank(blank) => (PlanState { blank, ..state }, Vec::new()),
         PlanEvent::Incident(incident) => {
-            let proposal = propose(&state, incident);
+            let proposal = propose(&state, incident, Changes::default());
+            (state, vec![proposal])
+        }
+        PlanEvent::Changed(incident, changes) => {
+            let proposal = propose(&state, incident, changes);
             (state, vec![proposal])
         }
     }
 }
 
-fn propose(state: &PlanState, incident: Incident) -> Proposal {
+fn propose(state: &PlanState, incident: Incident, changes: Changes) -> Proposal {
     let mut proposal = Proposal {
         road_version: state.road.version,
         priority: 0,
@@ -205,6 +214,7 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
         active: state.active.clone(),
         blank: state.blank.clone(),
         incident,
+        changes,
     };
     let incident = &proposal.incident;
     let (Some(corridor), Some(response)) = (
@@ -227,6 +237,13 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
     if !incident.blocked_lanes.is_empty() {
         kmh = kmh.min(state.rules.blocked_lane_kmh);
     }
+    let changes = &proposal.changes;
+    let kmh = changes.incident_kmh.unwrap_or(kmh);
+    // Where the limit of the incident begins at the latest (spec 033, A3, and spec 034, A1).
+    let held = Some(incident.position_m.saturating_sub(changes.hold_m));
+    let held = held.filter(|_| changes.hold_m > 0);
+    let mut others = state.active.clone();
+    others.retain(|plan, _| changes.replaces.as_ref() != Some(plan));
     let way = Way {
         seen: vec![&incident.corridor],
         corridor,
@@ -240,18 +257,20 @@ fn propose(state: &PlanState, incident: Incident) -> Proposal {
     };
     let respond = Respond {
         road: &state.road,
-        active: &state.active,
+        active: &others,
         blank: &state.blank,
         text: &response.text,
         max_distance_m: corridor.max_distance_m,
         lanes: &lanes,
+        low_from_m: lanes.first_cross_m.into_iter().chain(held).min(),
     };
     respond.upstream(way, &mut draft);
     draft.warnings.append(&mut lanes.warnings);
 
     (proposal.devices, proposal.skipped) = (draft.devices, draft.skipped);
     (proposal.warnings, proposal.working) = (draft.warnings, draft.working);
-    proposal.conflicts = conflicts(state, &corridor.gantries, &proposal.devices);
+    by_hand(state, &mut proposal);
+    proposal.conflicts = conflicts(state, &proposal.devices);
     proposal
 }
 
@@ -321,6 +340,8 @@ struct Respond<'a> {
     text: &'a str,
     max_distance_m: Option<u32>,
     lanes: &'a Lanes<'a>,
+    /// The limit is that of the incident from here on, on its corridor. `None` for no longer than needed.
+    low_from_m: Option<u32>,
 }
 
 /// A way towards the incident, as far as it has been followed, against the direction of travel.
@@ -469,9 +490,8 @@ impl Respond<'_> {
             .copied()
             .filter(|sign| self.blank.contains(*sign) && !draft.unavailable.contains(*sign))
             .collect();
-        // The limit is that of the incident as far as the first cross (spec 033, A3).
-        let first_cross_m = self.lanes.first_cross_m.filter(|_| way.seen.len() == 1);
-        let rises = first_cross_m.is_none_or(|at| gantry.position_m <= at);
+        let low_from_m = self.low_from_m.filter(|_| way.seen.len() == 1);
+        let rises = low_from_m.is_none_or(|at| gantry.position_m <= at);
 
         let most = self.max_distance_m.filter(|_| !way.begun);
         if most.is_some_and(|most| place.distance_m > most) {
@@ -611,7 +631,7 @@ impl Draft<'_> {
 
 /// The arrow towards the nearest open lane, or the one on the left if two are as near.
 /// `None` if there is no open lane.
-fn way_out(lane: u8, lanes: u8, blocked: &BTreeSet<u8>) -> Option<LaneState> {
+pub(crate) fn way_out(lane: u8, lanes: u8, blocked: &BTreeSet<u8>) -> Option<LaneState> {
     let open = (1..=lanes).filter(|other| !blocked.contains(other));
     let nearest = open.min_by_key(|other| (other.abs_diff(lane), *other))?;
     Some(if nearest < lane {
@@ -638,13 +658,9 @@ struct LaneClaim<'a> {
     state: LaneState,
 }
 
-fn conflicts(
-    state: &PlanState,
-    gantries: &[Gantry],
-    proposed: &BTreeMap<DeviceId, Proposed>,
-) -> Vec<Conflict> {
+fn conflicts(state: &PlanState, proposed: &BTreeMap<DeviceId, Proposed>) -> Vec<Conflict> {
     let mut found = BTreeSet::new();
-    for gantry in gantries {
+    for gantry in state.road.corridors.values().flat_map(|c| &c.gantries) {
         let mut claims = Vec::new();
         for (lane, sign) in &gantry.lanes {
             let active = state.active.iter();

@@ -27,10 +27,10 @@ pub use gate::{
     road_number, silent,
 };
 pub use journal::incident_event;
-pub use live::{FORGET_AFTER, LiveState, STALE_AFTER};
+pub use live::{Cabinet, FORGET_AFTER, LiveState, STALE_AFTER};
 pub use log::{Extent, LogStore, LogStoreError, StoredLog};
 pub use projection::Projection;
-pub use replica::{Replica, ReplicaConfig};
+pub use replica::{Other, Replica, ReplicaConfig};
 pub use shadow::ShadowCounts;
 pub use site::{
     Alarm, ClearError, CommandError, ConfirmError, HandoverError, PLAN_TIMEOUT,

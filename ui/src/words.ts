@@ -11,20 +11,10 @@ export const KINDS: [IncidentKind, string][] = [
 
 export const kindName = (kind: IncidentKind) => KINDS.find(([k]) => k === kind)?.[1] ?? "Incident";
 
-/** Lane 1 is the leftmost. */
-export function laneName(lane: number, of: number): string {
-  if (of <= 1) return "Lane";
-  if (lane === 1) return "Left";
-  if (lane === of) return "Right";
-  return of === 3 ? "Middle" : `Lane ${lane}`;
-}
-
 export function lanesBlocked(lanes: number[], of: number): string {
   if (lanes.length === 0) return "no lane blocked";
   if (lanes.length === of) return of === 1 ? "lane blocked" : "all lanes blocked";
-  const names = lanes.map((lane) => laneName(lane, of).toLowerCase()).join(" and ");
-  if (names.includes("lane")) return `${names} blocked`;
-  return `${names} lane${lanes.length > 1 ? "s" : ""} blocked`;
+  return `lane${lanes.length > 1 ? "s" : ""} ${lanes.join(" and ")} blocked`;
 }
 
 export function distance(metres: number): string {
@@ -33,7 +23,6 @@ export function distance(metres: number): string {
 
 /** Why a sign shows what is proposed, or has no part in it (spec 032, A6). */
 export function why(sign: WorkedSign, value: OutputValue | undefined, on: Corridor | undefined): string {
-  const lane = laneName(sign.lane, on?.lanes ?? 3).toLowerCase();
   const kmh = value?.speedKmh;
   switch (sign.reason) {
     case "at_incident":
@@ -45,15 +34,19 @@ export function why(sign: WorkedSign, value: OutputValue | undefined, on: Corrid
     case "held_low":
       return "Kept low, because another plan has a low limit further on";
     case "closes_lane":
-      return `Closes the ${lane} lane`;
+      return `Closes lane ${sign.lane}`;
     case "leaves_lane":
-      return `Moves traffic out of the ${lane} lane`;
+      return `Moves traffic out of lane ${sign.lane}`;
     case "words":
       return "Tells drivers what is ahead";
     case "out_of_use":
       return "Does not work, so it is passed over";
     case "too_far":
       return `Further than ${distance(on?.maxDistanceM ?? 0)}, so not used`;
+    case "by_hand":
+      return "Set by you";
+    case "left_out":
+      return "Left out by you";
     case "normal":
       return kmh === undefined
         ? `Keeps its usual limit of ${sign.kmh}: traffic slows down after it`
@@ -85,3 +78,27 @@ export function normalAt(corridor: Corridor, positionM: number): number {
 
 export const signsOf = (gantry: Gantry): string[] =>
   [gantry.speed, gantry.message, ...gantry.lanes.map((lane) => lane.deviceId)].filter((id) => id !== "");
+
+export function said(value: OutputValue | null | undefined): string {
+  if (value?.speedKmh !== undefined) return `${value.speedKmh} km/h`;
+  switch (value?.lane) {
+    case "LANE_STATE_CLOSED":
+      return "Closed (X)";
+    case "LANE_STATE_MERGE_LEFT":
+      return "Merge left";
+    case "LANE_STATE_MERGE_RIGHT":
+      return "Merge right";
+    case "LANE_STATE_OPEN":
+      return "Open";
+  }
+  return value?.text?.replaceAll("\n", " / ") || "Blank";
+}
+
+/** A length of time, roughly. */
+export function lasting(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1_000));
+  if (s < 2) return "now";
+  if (s < 90) return `${s} s ago`;
+  if (s < 5_400) return `${Math.round(s / 60)} min ago`;
+  return `${Math.round(s / 3_600)} h ago`;
+}

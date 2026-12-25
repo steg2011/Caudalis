@@ -1,14 +1,16 @@
 // What signs look like.
 
 import type { Gantry, LaneState, OutputValue } from "./api";
+import type { Kind } from "./signs";
+import { said } from "./words";
 
 /** What there is to know about each sign. */
 export interface Shown {
-  value?: OutputValue;
+  value?: OutputValue | null;
   /** It does not work, or nothing is heard of it. */
   dark: boolean;
-  /** `proposed` if it would show this, `plan` if a plan makes it show this. */
-  by?: "proposed" | "plan";
+  /** `proposed` if it would show this, `plan` if a plan makes it show this, `hand` if a person does. */
+  by?: "proposed" | "plan" | "hand";
 }
 
 export type Signs = (id: string) => Shown;
@@ -28,13 +30,7 @@ function Lane({ state }: { state?: LaneState }) {
   );
 }
 
-function said(value: OutputValue | undefined): string {
-  if (value?.speedKmh !== undefined) return `${value.speedKmh} km/h`;
-  if (value?.lane) return value.lane.replace("LANE_STATE_", "").replace("_", " ").toLowerCase();
-  return value?.text || "blank";
-}
-
-export function Face({ id, kind, shown }: { id: string; kind: "speed" | "lane" | "message"; shown: Shown }) {
+export function Face({ id, kind, shown }: { id: string; kind: Kind; shown: Shown }) {
   const { value, dark, by } = shown;
   const says = dark ? "does not work" : said(value);
   return (

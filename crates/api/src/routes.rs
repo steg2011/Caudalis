@@ -11,7 +11,7 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, MethodRouter, on};
-use caudalis_control::{Conflict, ConflictingSigns, Incident, IncidentKind, Proposal};
+use caudalis_control::{Changes, Conflict, ConflictingSigns, Incident, IncidentKind, Proposal};
 use caudalis_core::{
     ClearError, CommandError, CommandId, CommandStatus, ConfirmError, Dispatch, HandoverError,
     LogStore, NotInControl, ProbeError, ProposalId, ProposeError, SiteCore, incident_event,
@@ -20,7 +20,7 @@ use caudalis_host::{random, token};
 use caudalis_node::NodeEvent;
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::log::Overridden;
-use caudalis_proto::{DeviceId, IncidentId, Now, PlanId, SiteId, api, log};
+use caudalis_proto::{DeviceId, FNV_OFFSET, IncidentId, Now, PlanId, SiteId, api, fnv, log};
 use prost::{Message, Name};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -119,6 +119,30 @@ fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
             on(MethodFilter::GET, working),
         ),
         (Method::GET, "/v1/road", Viewer, on(MethodFilter::GET, road)),
+        (
+            Method::GET,
+            "/v1/cabinets",
+            Viewer,
+            on(MethodFilter::GET, cabinets),
+        ),
+        (
+            Method::GET,
+            "/v1/nodes",
+            Viewer,
+            on(MethodFilter::GET, nodes),
+        ),
+        (
+            Method::POST,
+            "/v1/adjustments",
+            Operator,
+            on(MethodFilter::POST, adjust),
+        ),
+        (
+            Method::GET,
+            "/v1/plans/{plan}/adjustments",
+            Viewer,
+            on(MethodFilter::GET, adjustments),
+        ),
         (
             Method::DELETE,
             "/v1/plans/{plan}",
@@ -402,6 +426,12 @@ async fn report_incident<S: Site>(
     State(shared): State<Shared<S>>,
     Asked(operator, asked): Asked<api::ReportIncident>,
 ) -> Answer<api::Proposal> {
+    let incident = incident_of(asked)?;
+    work_out(&shared, &operator, incident, None).await
+}
+
+/// What an operator reports. The corridor and its lanes are looked up later.
+fn incident_of(asked: api::ReportIncident) -> Result<Incident, Failure> {
     let kind = match asked.kind() {
         log::IncidentKind::Accident => IncidentKind::Accident,
         log::IncidentKind::Breakdown => IncidentKind::Breakdown,
@@ -422,15 +452,65 @@ async fn report_incident<S: Site>(
         .iter()
         .map(|l| (*l).try_into())
         .collect();
-    let incident = Incident {
+    Ok(Incident {
         id: IncidentId::new(id),
         kind,
         corridor: asked.corridor.as_str().into(),
         position_m: asked.position_m,
         blocked_lanes: lanes.map_err(|_| Failure::invalid("no such lane"))?,
+    })
+}
+
+/// The longest stretch before an incident that an operator can ask to be slowed down.
+const LONGEST_HOLD_M: u32 = 50_000;
+
+async fn adjust<S: Site>(
+    State(shared): State<Shared<S>>,
+    Asked(operator, asked): Asked<api::AdjustIncident>,
+) -> Answer<api::Proposal> {
+    let incident = asked
+        .incident
+        .ok_or_else(|| Failure::invalid("what has happened?"))?;
+    let incident = incident_of(incident)?;
+    if asked
+        .incident_kmh
+        .is_some_and(|kmh| !(10..=130).contains(&kmh))
+    {
+        return Err(Failure::invalid("incident_kmh: from 10 to 130"));
+    }
+    if asked.hold_m > LONGEST_HOLD_M {
+        let message = format!("hold_m: up to {LONGEST_HOLD_M}");
+        return Err(Failure::invalid(message));
+    }
+    let signs = asked.signs.into_iter();
+    let signs = signs.map(|sign| {
+        // A value of a kind that this release does not know must not leave the sign out.
+        let unclear = sign
+            .value
+            .as_ref()
+            .is_some_and(|value| value.value.is_none());
+        let value = (!unclear).then_some(sign.value);
+        let unclear = || Failure::invalid(format!("what should {} show?", sign.device_id));
+        Ok((DeviceId::new(&sign.device_id), value.ok_or_else(unclear)?))
+    });
+    let replaces = Some(asked.replaces).filter(|plan| !plan.is_empty());
+    let changes = Changes {
+        incident_kmh: asked.incident_kmh,
+        hold_m: asked.hold_m,
+        signs: signs.collect::<Result<_, Failure>>()?,
+        replaces: replaces.map(PlanId::new),
     };
+    work_out(&shared, &operator, incident, Some(changes)).await
+}
+
+async fn work_out<S: Site>(
+    shared: &Shared<S>,
+    operator: &Operator,
+    incident: Incident,
+    changes: Option<Changes>,
+) -> Answer<api::Proposal> {
     let start = shared.app.start;
-    let proposal = act(&shared, &operator, move |core, now| {
+    let proposal = act(shared, operator, move |core, now| {
         let corridor = core.road().corridors.get(&incident.corridor);
         let corridor = corridor.ok_or_else(|| Failure::invalid("no such corridor"))?;
         let known = 1..=corridor.lanes;
@@ -441,8 +521,20 @@ async fn report_incident<S: Site>(
         {
             return Err(Failure::invalid("no such lane"));
         }
-        match core.propose(now, incident) {
+        let changes = changes.unwrap_or_default();
+        for (sign, value) in &changes.signs {
+            if !core.road().signs().any(|known| known == sign) {
+                return Err(Failure::invalid(format!("no such sign: {sign}")));
+            }
+            let can_show = |value| core.road().can_show(sign, value);
+            if !value.as_ref().is_none_or(can_show) {
+                return Err(Failure::invalid(format!("{sign} cannot show that")));
+            }
+        }
+        let start = start_of(start, core);
+        match core.propose_changed(now, incident, changes) {
             Ok((id, proposal)) => Ok((show(start, id, proposal), Vec::new())),
+            Err(error @ ProposeError::NoSuchPlan) => Err(Failure::not_found(error)),
             Err(error @ ProposeError::Closed) => Err(Failure::conflict("closed", error)),
             Err(error @ ProposeError::NotReady) => Err(Failure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -457,6 +549,15 @@ async fn report_incident<S: Site>(
 fn is_id(id: &str) -> bool {
     let fits = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
     id.len() <= 64 && id.chars().all(fits)
+}
+
+/// Tells the proposals of one start of a node from those of another, also if the site behind this API
+/// goes on to another node (spec 034, A11).
+fn start_of<L: LogStore>(start: u64, core: &SiteCore<L>) -> u64 {
+    let replica = core.replica();
+    let since = replica.started_at().as_millis().to_le_bytes();
+    let node = fnv(FNV_OFFSET, replica.node().as_str().as_bytes());
+    start ^ fnv(node, &since)
 }
 
 fn proposal_id(start: u64, id: ProposalId) -> String {
@@ -513,9 +614,12 @@ fn proposal_of(start: u64, text: &str) -> Result<ProposalId, Failure> {
 /// Asks the core of a node, whether it is in control or not. Changes nothing.
 async fn look<S: Site, T: Send + 'static>(
     shared: &Shared<S>,
-    look: impl FnOnce(&SiteCore<S::Log>) -> T + Send + 'static,
+    look: impl FnOnce(&SiteCore<S::Log>, Now) -> T + Send + 'static,
 ) -> Result<T, Failure> {
-    let asked = shared.app.site.act(move |core, _| (look(core), Vec::new()));
+    let asked = shared
+        .app
+        .site
+        .act(move |core, now| (look(core, now), Vec::new()));
     asked.await.map_err(|_| Failure::timeout())
 }
 
@@ -523,14 +627,39 @@ async fn working<S: Site>(
     State(shared): State<Shared<S>>,
     Path(proposal): Path<String>,
 ) -> Answer<api::Working> {
-    let id = proposal_of(shared.app.start, &proposal)?;
-    let working = look(&shared, move |core| core.proposal(id).map(show::working)).await?;
-    let unknown = || Failure::not_found(ConfirmError::Unknown);
-    working.map(Json).ok_or_else(unknown)
+    let start = shared.app.start;
+    let working = look(&shared, move |core, _| {
+        let id = proposal_of(start_of(start, core), &proposal)?;
+        let unknown = || Failure::not_found(ConfirmError::Unknown);
+        core.proposal(id).map(show::working).ok_or_else(unknown)
+    });
+    working.await?.map(Json)
+}
+
+async fn cabinets<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Cabinets> {
+    let cabinets = look(&shared, show::cabinets).await?;
+    Ok(Json(cabinets))
+}
+
+async fn nodes<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Nodes> {
+    let nodes = look(&shared, show::nodes).await?;
+    Ok(Json(nodes))
+}
+
+async fn adjustments<S: Site>(
+    State(shared): State<Shared<S>>,
+    Path(plan): Path<String>,
+) -> Answer<api::AdjustIncident> {
+    let plan = PlanId::new(plan);
+    let known = look(&shared, move |core, _| {
+        core.changes_of(&plan).map(show::adjustments)
+    });
+    let unknown = || Failure::not_found("this node has not confirmed that plan");
+    known.await?.map(Json).ok_or_else(unknown)
 }
 
 async fn road<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Road> {
-    let road = look(&shared, |core| show::road(core.road())).await?;
+    let road = look(&shared, |core, _| show::road(core.road())).await?;
     Ok(Json(road))
 }
 
@@ -563,8 +692,9 @@ async fn put_in_force<S: Site>(
     accept_conflicts: bool,
     override_reason: Option<String>,
 ) -> Answer<api::Confirmed> {
-    let id = proposal_of(shared.app.start, proposal)?;
+    let (start, proposal) = (shared.app.start, proposal.to_owned());
     let plan = act(shared, operator, move |core, now| {
+        let id = proposal_of(start_of(start, core), &proposal)?;
         let confirmed = match override_reason {
             Some(reason) => core.confirm_anyway(now, id, accept_conflicts, &reason),
             None => core.confirm(now, id, accept_conflicts),

@@ -11,10 +11,11 @@ interface Props {
   names: (corridor: string) => string;
   at: { corridor: string; positionM: number };
   signs: Signs;
+  selected?: string;
   onSelect: (corridor: string, positionM: number) => void;
 }
 
-export function Strip({ working, proposal, corridors, names, at, signs, onSelect }: Props) {
+export function Strip({ working, proposal, corridors, names, at, signs, selected, onSelect }: Props) {
   const values = new Map(proposal.signs.map((sign) => [sign.deviceId, sign.value]));
   const ways = new Map<string, Map<number, WorkedSign[]>>([[at.corridor, new Map()]]);
   for (const sign of working.signs) {
@@ -30,7 +31,7 @@ export function Strip({ working, proposal, corridors, names, at, signs, onSelect
         return (
           <div key={id} className="way">
             <h3>
-              {names(id)} <small>direction of travel →</small>
+              {names(id)} <small>direction of travel →. Click on a sign to change what the plan does with it.</small>
             </h3>
             <ol>
               {places.map(([positionM, worked]) => {
@@ -41,7 +42,7 @@ export function Strip({ working, proposal, corridors, names, at, signs, onSelect
                 const whys = new Set(worked.map((sign) => why(sign, values.get(sign.deviceId), corridor)));
                 const unused = worked.every((w) => !values.has(w.deviceId));
                 return (
-                  <li key={positionM} className={unused ? "unused" : ""}>
+                  <li key={positionM} className={`${unused ? "unused" : ""} ${selected === `${id}@${positionM}` ? "selected" : ""}`}>
                     <button type="button" onClick={() => onSelect(id, positionM)}>
                       <span className="faces">
                         {lanes.some((lane) => has(lane.deviceId)) && (

@@ -5,13 +5,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use caudalis_api::{Api, ApiConfig, Client, ClientError, Operator, Operators, Role, token_hash};
+use caudalis_api::{
+    Api, ApiConfig, Client, ClientError, Operator, Operators, Role, from_json, token_hash,
+};
 use caudalis_demo::{Demo, pages};
 use caudalis_host::SystemClock;
 use caudalis_proto::api::{
-    Confirm, Confirmed, Done, OverrideWarnings, PlanProgress, Proposal, ReportIncident, Road, View,
-    Working,
+    AdjustIncident, Confirm, Confirmed, Done, OverrideWarnings, PlanProgress, Proposal,
+    ReportIncident, Road, View, Working,
 };
+use caudalis_proto::demo::Simulation;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::log::IncidentKind;
@@ -36,15 +39,15 @@ async fn shown(client: &Client) -> BTreeMap<String, OutputValue> {
         .collect()
 }
 
-/// Waits until the signs show something.
+/// Waits until the signs show something. Without a node there is no answer for a while.
 async fn wait(client: &Client, what: &str, done: impl Fn(&View) -> bool) {
-    for _ in 0..50 {
-        if done(&client.get("/v1/view").await.unwrap()) {
+    for _ in 0..400 {
+        if client.get("/v1/view").await.is_ok_and(|view| done(&view)) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("not within 5 s: {what}");
+    panic!("not within 40 s: {what}");
 }
 
 fn speeds(proposal: &Proposal) -> Vec<(&str, u32)> {
@@ -59,9 +62,10 @@ fn speeds(proposal: &Proposal) -> Vec<(&str, u32)> {
     speed.flatten().collect()
 }
 
-#[tokio::test]
-async fn inv_18_32_somebody_tries_the_demonstration() {
-    let interface = std::env::temp_dir().join(format!("caudalis-demo-{}", std::process::id()));
+/// Starts the demonstration with its interface. Returns the address and an operator.
+async fn start(name: &str) -> (Api, String, Client) {
+    let interface = format!("caudalis-demo-{name}-{}", std::process::id());
+    let interface = std::env::temp_dir().join(interface);
     std::fs::create_dir_all(interface.join("assets")).unwrap();
     std::fs::write(interface.join("index.html"), "<p>the page").unwrap();
     std::fs::write(interface.join("assets/a.js"), "0").unwrap();
@@ -84,13 +88,19 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
     std::fs::remove_dir_all(&interface).unwrap();
     let address = api.address().to_string();
     let kim = Client::new(&address, "token");
-    let ready = |view: &View| {
-        view.status
-            .as_ref()
-            .is_some_and(|s| s.ready && s.in_control)
-    };
     tokio::time::sleep(Duration::from_millis(500)).await;
     wait(&kim, "it is in control", ready).await;
+    (api, address, kim)
+}
+
+fn ready(view: &View) -> bool {
+    let status = view.status.as_ref();
+    status.is_some_and(|s| s.ready && s.in_control)
+}
+
+#[tokio::test]
+async fn inv_18_32_somebody_tries_the_demonstration() {
+    let (_api, address, kim) = start("tries").await;
 
     // AC4.
     let page = stranger(&address, "GET", "/").await;
@@ -163,11 +173,11 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
     assert_eq!(shown(&kim).await, before);
 
     // AC3: the ramp from Crafers has one sign, which is not enough.
-    let failed = "/demo/failed/VSS-177-178";
-    assert_eq!(
-        stranger(&address, "PUT", "/demo/failed/nothing").await.0,
-        404
-    );
+    let failed = "/demo/faults/VSS-177-178/dark";
+    for unknown in ["nothing/dark", "VSS-177-178/cut", "VSS-177-178/nothing"] {
+        let path = format!("/demo/faults/{unknown}");
+        assert_eq!(stranger(&address, "PUT", &path).await.0, 404, "{path}");
+    }
     assert_eq!(stranger(&address, "PUT", failed).await.0, 204);
     let dark = |view: &View| {
         let faulty =
@@ -206,4 +216,120 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
     assert_eq!(proposal.skipped, ["VSS-177-178"]);
     // The step moves to the next sign that works.
     assert_eq!(speeds(&proposal)[4], ("VSS-175-176", 80));
+}
+
+async fn simulation(address: &str) -> Simulation {
+    let answer = stranger(address, "GET", "/demo/simulation").await.1;
+    let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+    // The answer may come in chunks.
+    let body = &body[body.find('{').unwrap()..=body.rfind('}').unwrap()];
+    from_json(body.as_bytes()).unwrap()
+}
+
+fn active(simulation: &Simulation) -> Vec<(String, String)> {
+    let parts = simulation.parts.iter();
+    let faults = parts.flat_map(|part| part.faults.iter().map(move |fault| (part, fault)));
+    let active = faults.filter(|(_, fault)| fault.active);
+    active
+        .map(|(part, fault)| (part.name.clone(), fault.name.clone()))
+        .collect()
+}
+
+/// Spec 034, AC7: the interface goes on to the next node in control.
+#[tokio::test]
+async fn inv_01_an_operator_goes_on_when_the_node_in_control_is_off() {
+    let (_api, address, kim) = start("goes-on").await;
+    let first = simulation(&address).await.connected_to;
+    let proposal: Proposal = kim
+        .post(
+            "/v1/incidents",
+            &ReportIncident {
+                incident_id: "i1".into(),
+                corridor: "sef-inbound".into(),
+                kind: IncidentKind::Accident.into(),
+                position_m: 68_740,
+                blocked_lanes: vec![1],
+            },
+        )
+        .await
+        .unwrap();
+    let off = format!("/demo/faults/{first}/off");
+    assert_eq!(stranger(&address, "PUT", &off).await.0, 204);
+    let mut second = first.clone();
+    while second == first {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        second = simulation(&address).await.connected_to;
+    }
+    // The copy follows within half a second.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    wait(&kim, "another node is in control", ready).await;
+    // What the first proposed means nothing to the second.
+    let path = format!("/v1/proposals/{}/confirm", proposal.proposal_id);
+    let refused = kim.post::<Confirmed>(&path, &Confirm::default()).await;
+    assert!(
+        matches!(refused, Err(ClientError::Refused(404, _))),
+        "{refused:?}"
+    );
+    let change = AdjustIncident {
+        incident: Some(ReportIncident {
+            corridor: "sef-inbound".into(),
+            kind: IncidentKind::Accident.into(),
+            position_m: 68_740,
+            blocked_lanes: vec![1],
+            ..ReportIncident::default()
+        }),
+        incident_kmh: Some(60),
+        ..AdjustIncident::default()
+    };
+    let proposal: Proposal = kim.post("/v1/adjustments", &change).await.unwrap();
+    assert_eq!(speeds(&proposal)[0], ("LUMS-6409-2", 60));
+    let path = format!("/v1/proposals/{}/confirm", proposal.proposal_id);
+    let _: Confirmed = kim.post(&path, &Confirm::default()).await.unwrap();
+    let applied = |view: &View| {
+        let mut plans = view.plans.iter();
+        plans.any(|p| p.progress() == PlanProgress::Applied)
+    };
+    wait(&kim, "the plan is applied", applied).await;
+    assert_eq!(
+        active(&simulation(&address).await),
+        [(first, "off".to_owned())]
+    );
+}
+
+/// Spec 034, AC7: every part can fail and be repaired.
+#[tokio::test]
+async fn every_fault_can_be_repaired() {
+    let (_api, address, kim) = start("repaired").await;
+    let Simulation { parts, .. } = simulation(&address).await;
+    let mut tried = std::collections::BTreeSet::new();
+    let mut broken = Vec::new();
+    // The first part of each kind that can fail so. Nobody can set a sign at a cabinet that is off.
+    for part in &parts {
+        for fault in &part.faults {
+            let at_a_cabinet_that_is_off = broken.contains(&(part.place.clone(), "off".to_owned()));
+            if fault.name == "local" && at_a_cabinet_that_is_off {
+                continue;
+            }
+            if tried.insert((part.kind.clone(), fault.name.clone())) {
+                let path = format!("/demo/faults/{}/{}", part.name, fault.name);
+                let status = stranger(&address, "PUT", &path).await.0;
+                assert_eq!(status, 204, "{path}");
+                broken.push((part.name.clone(), fault.name.clone()));
+            }
+        }
+    }
+    let kinds: std::collections::BTreeSet<_> = tried.iter().map(|(kind, _)| kind).collect();
+    assert_eq!(kinds.len(), 4, "{kinds:?}");
+    let mut now = active(&simulation(&address).await);
+    now.sort();
+    broken.sort();
+    assert_eq!(now, broken);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(stranger(&address, "DELETE", "/demo/faults").await.0, 204);
+    assert_eq!(active(&simulation(&address).await), []);
+    let well = |view: &View| {
+        let mut reports = view.devices.iter().map(|d| d.report.as_ref());
+        ready(view) && reports.all(|r| r.is_some_and(|r| !r.faulty))
+    };
+    wait(&kim, "everything works again", well).await;
 }

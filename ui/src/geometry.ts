@@ -39,9 +39,10 @@ function metres(from: LngLat, to: LngLat): [number, number] {
   return [(to[0] - from[0]) * METRES_PER_DEGREE * shrink, (to[1] - from[1]) * METRES_PER_DEGREE];
 }
 
-/** Where a corridor is nearest to a point: the running distance there, and how far away it is. */
-export function nearest(line: Line, to: LngLat): { positionM: number; awayM: number } {
-  let best = { positionM: line.positions[0] ?? 0, awayM: Infinity };
+/** Where a corridor is nearest to a point: the running distance there, how far away it is, and how far to
+ * the right of the line in the direction of travel, or less than zero for the left. */
+export function nearest(line: Line, to: LngLat): { positionM: number; awayM: number; rightM: number } {
+  let best = { positionM: line.positions[0] ?? 0, awayM: Infinity, rightM: 0 };
   for (let i = 1; i < line.points.length; i++) {
     const a = metres(to, line.points[i - 1]!);
     const b = metres(to, line.points[i]!);
@@ -52,7 +53,8 @@ export function nearest(line: Line, to: LngLat): { positionM: number; awayM: num
     const awayM = Math.hypot(a[0] + t * along[0], a[1] + t * along[1]);
     if (awayM < best.awayM) {
       const from = line.positions[i - 1]!;
-      best = { positionM: Math.round(from + t * (line.positions[i]! - from)), awayM };
+      const right = a[0] * along[1] - a[1] * along[0] > 0 ? -1 : 1;
+      best = { positionM: Math.round(from + t * (line.positions[i]! - from)), awayM, rightM: right * awayM };
     }
   }
   return best;
@@ -81,3 +83,21 @@ export function between(line: Line, fromM: number, toM: number): LngLat[] {
   const inside = line.points.filter((_, i) => line.positions[i]! > fromM && line.positions[i]! < toM);
   return [at(line, fromM).point, ...inside, at(line, toM).point];
 }
+
+export const LANE_M = 3.5;
+
+/** The lane so far to the right of the middle of the road, or none if that is beside the road. Lane 1 is
+ * the leftmost. */
+export function laneAt(rightM: number, lanes: number): number | undefined {
+  const lane = Math.floor(rightM / LANE_M + lanes / 2) + 1;
+  // Half a lane beside the road is near enough.
+  const near = Math.abs(rightM) <= ((lanes + 1) * LANE_M) / 2;
+  return near ? Math.min(lanes, Math.max(1, lane)) : undefined;
+}
+
+/** How many lanes to the right of the middle of the road the middle of a lane is. */
+export const laneOffset = (lane: number, lanes: number) => lane - (lanes + 1) / 2;
+
+/** How wide a lane is on the map, in pixels. */
+export const lanePixels = (zoom: number, latitude: number) =>
+  (LANE_M * 2 ** zoom) / (78_271.517 * Math.cos((latitude * Math.PI) / 180));

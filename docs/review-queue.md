@@ -525,3 +525,18 @@ value it takes one from the configuration.
   exactly that. What commands are accepted has not changed.
 - **Changed in the checker of the simulator:** a command that may have been carried out before a crash is settled by what
   the field processor reports, also if another plan has set the sign since.
+
+## Plans and signs changed by hand, and management pages, spec 034: pull request 44
+
+- **Added:** an operator changes a plan before it is confirmed or while it is in force: other lanes, the limit at the incident,
+  where it begins, and each sign. The new plan is sent whole, and the one before it is cleared only when every sign has
+  confirmed. Two alarms belong to it: `plan_replaced` and `change_incomplete`.
+- **Added:** `POST /v1/adjustments`, `GET /v1/plans/{plan}/adjustments`, `GET /v1/cabinets` and `GET /v1/nodes`. No existing message
+  changed.
+- **Confirm:** an operator may go past a drop of 20 km/h (INV-13) by hand. The proposal warns of it, and takes a reason that goes to the
+  audit log.
+- **Confirm:** an operator's override outranks every plan and algorithm, but not somebody who works at the cabinet (INV-10).
+- **Confirm:** if a sign does not confirm the change in time, both plans stay in force, with an alarm. The stricter one
+  shows. The operator ends one of them.
+- **The demonstration only:** its operator is a supervisor, so that the handover can be tried, and its switches take no token.
+- **Read first:** `crates/core/src/site/change.rs`, then `crates/control/src/adjust.rs` and `ui/src/Operations.tsx`.

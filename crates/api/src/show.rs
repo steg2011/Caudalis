@@ -1,12 +1,15 @@
 //! The road and the working of a proposal, as the API shows them (spec 032).
 
-use caudalis_control::{Corridor, Gantry, Plate, Proposal, Reason, RoadModel, Warning};
+use caudalis_control::{
+    Changes, Corridor, Gantry, Incident, Plate, Proposal, Reason, RoadModel, Warning,
+};
+use caudalis_core::{LogStore, STALE_AFTER, SiteCore, incident_event};
 use caudalis_proto::DeviceId;
 use caudalis_proto::api::{
-    Road, RoadCorridor, RoadGantry, RoadJoin, RoadLaneSign, RoadLimit, RoadPlate, WorkedSign,
-    Working, road_plate,
+    AdjustIncident, AdjustedSign, Cabinets, Node, Nodes, ReportIncident, Road, RoadCorridor,
+    RoadGantry, RoadJoin, RoadLaneSign, RoadLimit, RoadPlate, WorkedSign, Working, road_plate,
 };
-use caudalis_proto::{CorridorId, api};
+use caudalis_proto::{CorridorId, Now, api};
 
 pub(crate) fn road(road: &RoadModel) -> Road {
     let corridors = road.corridors.iter();
@@ -74,6 +77,8 @@ pub(crate) fn working(proposal: &Proposal) -> Working {
             Reason::ClosesLane(lane) => ("closes_lane", 0, lane),
             Reason::LeavesLane(lane) => ("leaves_lane", 0, lane),
             Reason::Words => ("words", 0, 0),
+            Reason::ByHand => ("by_hand", 0, 0),
+            Reason::LeftOut => ("left_out", 0, 0),
             Reason::OutOfUse => ("out_of_use", 0, 0),
             Reason::TooFar => ("too_far", 0, 0),
             Reason::Normal(kmh) => ("normal", kmh, 0),
@@ -117,9 +122,97 @@ fn warning(warning: &Warning) -> api::Warning {
             (shown.kmh, shown.normal_kmh) = (*kmh, *normal_kmh);
             sign.as_str().clone_into(&mut shown.sign);
         }
-        Warning::LaneNotClosed { lane, .. } | Warning::NoMergeArrow { lane, .. } => {
+        Warning::BigDrop {
+            sign,
+            kmh,
+            before_kmh,
+            ..
+        } => {
+            (shown.kmh, shown.normal_kmh) = (*kmh, *before_kmh);
+            sign.as_str().clone_into(&mut shown.sign);
+        }
+        Warning::LaneLeftOpen { lane, .. }
+        | Warning::LaneNotClosed { lane, .. }
+        | Warning::NoMergeArrow { lane, .. } => {
             shown.lane = (*lane).into();
         }
     }
     shown
+}
+
+/// Every field processor that a node has heard (spec 034, A10).
+pub(crate) fn cabinets<S: LogStore>(core: &SiteCore<S>, now: Now) -> Cabinets {
+    let cabinets = core.live().cabinets().into_iter().map(|(id, cabinet)| {
+        let ago = now.uptime.since(cabinet.heard_at);
+        let devices = cabinet.devices.iter();
+        api::Cabinet {
+            field_processor_id: id.as_str().to_owned(),
+            devices: devices.map(|d| d.as_str().to_owned()).collect(),
+            heard_ms_ago: ago.as_millis() as u64,
+            silent: ago >= STALE_AFTER,
+            started_at_ms: cabinet.started_at_ms,
+            unsaved: cabinet.unsaved,
+            revision: cabinet.revision,
+        }
+    });
+    Cabinets {
+        cabinets: cabinets.collect(),
+    }
+}
+
+/// This node, and what it knows of the others (spec 034, A10).
+pub(crate) fn nodes<S: LogStore>(core: &SiteCore<S>, now: Now) -> Nodes {
+    let missed = core.road_source().missed.as_ref();
+    let this = Node {
+        node_id: core.replica().node().as_str().to_owned(),
+        site_id: core.commander().lease().site().as_str().to_owned(),
+        answers: true,
+        heard_ms_ago: Some(0),
+        ready: core.serves(now.uptime),
+        complete: true,
+        release: core.release().to_owned(),
+        road_version: core.road().version,
+        road_problem: missed.map(|(_, why)| why.clone()).unwrap_or_default(),
+    };
+    let others = core.replica().others().map(|other| {
+        let standing = other.standing.cloned().unwrap_or_default();
+        let road = standing.road.unwrap_or_default();
+        let ago = |at| now.uptime.since(at).as_millis() as u64;
+        Node {
+            node_id: other.node.as_str().to_owned(),
+            site_id: other.site.as_str().to_owned(),
+            answers: false,
+            heard_ms_ago: other.heard_at.map(ago),
+            ready: other.ready,
+            complete: other.complete,
+            release: standing.release,
+            road_version: road.version,
+            road_problem: road.problem,
+        }
+    });
+    let mut nodes: Vec<_> = [this].into_iter().chain(others).collect();
+    nodes.sort_by(|a, b| (&a.site_id, &a.node_id).cmp(&(&b.site_id, &b.node_id)));
+    Nodes { nodes }
+}
+
+/// How a plan came about, to change it again.
+pub(crate) fn adjustments((incident, changes): &(Incident, Changes)) -> AdjustIncident {
+    let event = incident_event(incident);
+    let signs = changes.signs.iter().map(|(sign, value)| AdjustedSign {
+        device_id: sign.as_str().to_owned(),
+        value: value.clone(),
+    });
+    AdjustIncident {
+        incident: Some(ReportIncident {
+            incident_id: event.incident_id,
+            corridor: incident.corridor.as_str().to_owned(),
+            kind: event.kind,
+            position_m: event.position_m,
+            blocked_lanes: event.blocked_lanes,
+        }),
+        incident_kmh: changes.incident_kmh,
+        hold_m: changes.hold_m,
+        signs: signs.collect(),
+        replaces: String::new(),
+    }
 }

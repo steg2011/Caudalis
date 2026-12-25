@@ -1,0 +1,149 @@
+// What fails in the demonstration. The platform has no part in this page, so it works when no server does.
+
+import { useCallback, useState } from "react";
+import { useEvery } from "./App";
+import { type Part, type Simulation, repairAll, setFault, simulation } from "./api";
+
+const FAULTS: Record<string, string> = {
+  off: "Off",
+  bus: "Message bus stopped",
+  disk: "Disk full",
+  cut: "Cut",
+  dark: "Dark",
+  refuses: "Refuses changes",
+  local: "Set at the cabinet",
+};
+
+const GROUPS: [Part["kind"], string, string][] = [
+  ["server", "Servers", "Two at each site, and a witness that breaks a tie between the sites."],
+  ["link", "Network links", "Between the sites, to the witness, and from each site to each field processor."],
+  ["cabinet", "Field processors", "Each drives the signs near it. Signs keep what they show while one is off."],
+  ["sign", "Signs", "A fault of the sign itself, or somebody who works at it."],
+];
+
+export function Simulator() {
+  const [now, setNow] = useState<Simulation>();
+  const [note, setNote] = useState("");
+  const [find, setFind] = useState("");
+  const look = useCallback(async () => {
+    try {
+      setNow(await simulation());
+    } catch (error) {
+      setNote((error as Error).message);
+    }
+  }, []);
+  useEvery(look);
+  const act = async (action: () => Promise<void>) => {
+    setNote("");
+    try {
+      await action();
+    } catch (error) {
+      setNote((error as Error).message);
+    }
+    await look();
+  };
+
+  if (!now) return <p className="empty">{note || "Loading…"}</p>;
+  const broken = now.parts.flatMap((part) => part.faults.filter((f) => f.active).map((f) => ({ part, fault: f.name })));
+  const searched = find.trim().toLowerCase();
+  const matches = (part: Part) => `${part.name} ${part.place}`.toLowerCase().includes(searched);
+  return (
+    <div className="content">
+      <p className="lead">
+        Break parts of the simulation and watch what the platform does.{" "}
+        {now.connectedTo
+          ? `This interface talks to server ${now.connectedTo}, and goes on to another if that one fails.`
+          : "No server runs, so nobody answers this interface."}
+      </p>
+      <section className="card">
+        <h3>
+          {broken.length === 0 ? "Everything works" : `Broken now: ${broken.length}`}
+          <button type="button" className="main" disabled={broken.length === 0} onClick={() => void act(repairAll)}>
+            Repair everything
+          </button>
+        </h3>
+        {broken.length > 0 && (
+          <div className="chips">
+            {broken.map(({ part, fault }) => (
+              <button
+                key={`${part.name} ${fault}`}
+                type="button"
+                title="Repair"
+                onClick={() => void act(() => setFault(part.name, fault, false))}
+              >
+                {part.name}: {FAULTS[fault] ?? fault} ×
+              </button>
+            ))}
+          </div>
+        )}
+        {note && (
+          <p className="error" role="alert">
+            {note}
+          </p>
+        )}
+      </section>
+      {GROUPS.map(([kind, title, about]) => {
+        const parts = now.parts.filter((part) => part.kind === kind);
+        const shown = kind === "sign" ? parts.filter(matches) : parts;
+        return (
+          <section key={kind} className="card">
+            <h3>
+              {title}
+              {kind === "sign" && (
+                <input
+                  type="search"
+                  placeholder="Find a sign or a field processor"
+                  aria-label="Find a sign"
+                  value={find}
+                  onChange={(event) => setFind(event.target.value)}
+                />
+              )}
+            </h3>
+            <p>{about}</p>
+            <div className={kind === "sign" ? "scroll tall" : "scroll"}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>{kind === "link" ? "Connects" : kind === "sign" ? "Field processor" : "Where"}</th>
+                    <th>State</th>
+                    <th className="end">Break it</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((part) => {
+                    const bad = part.faults.some((fault) => fault.active);
+                    return (
+                      <tr key={part.name}>
+                        <td>
+                          <b>{part.name}</b>
+                        </td>
+                        <td>{part.place}</td>
+                        <td>
+                          <span className={bad ? "chip bad" : "chip ok"}>{bad ? "Broken" : "Works"}</span>
+                        </td>
+                        <td className="actions">
+                          {part.faults.map((fault) => (
+                            <button
+                              key={fault.name}
+                              type="button"
+                              className="fault"
+                              aria-pressed={fault.active}
+                              onClick={() => void act(() => setFault(part.name, fault.name, !fault.active))}
+                            >
+                              {FAULTS[fault.name] ?? fault.name}
+                            </button>
+                          ))}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}

@@ -1,13 +1,13 @@
 // The map: the road, its signs, and the place of the incident.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { type GeoJSONSource, LngLatBounds, Map as MapLibre, NavigationControl, ScaleControl, setWorkerUrl } from "maplibre-gl";
+import { type ExpressionSpecification, type GeoJSONSource, LngLatBounds, Map as MapLibre, NavigationControl, ScaleControl, setWorkerUrl } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { Gantry, Road } from "./api";
 import { GantryFace, type Signs } from "./faces";
-import { type Line, type LngLat, at, between } from "./geometry";
-import { signsOf } from "./words";
+import { type Line, type LngLat, at, between, laneAt, laneOffset, lanePixels, nearest } from "./geometry";
+import { distance, signsOf } from "./words";
 
 setWorkerUrl(workerUrl);
 
@@ -19,28 +19,41 @@ export interface Place {
 /** From here on every gantry is drawn. Further out, only those that a plan or a proposal uses. */
 const ALL_FROM = 13.5;
 const USED_FROM = 10.5;
+/** From here on there are lanes to see and to click on. */
+export const LANES_FROM = 17.5;
+/** How long a closed lane is drawn, to each side of the incident. */
+const CLOSED_M = 40;
 
 interface Props {
   road: Road;
   map: Map<string, Line>;
   signs: Signs;
   /** Where something has happened. */
-  incidents: Place[];
-  draft?: Place;
+  incidents: (Place & { blockedLanes: number[] })[];
+  draft?: Place & { blockedLanes: number[] };
   /** The signs of the proposal, to bring into view. */
   focus?: { key: string; places: Place[] };
   selected?: string;
   streets: boolean;
-  /** `nearM` is how far a click may be from the road at this zoom. */
-  onPick: (point: LngLat, nearM: number) => void;
+  /** Another number brings the whole plan into view. */
+  whole: number;
+  /** `nearM` is how far a click may be from the road at this zoom. There is a lane if it was one that was
+   * clicked on. */
+  onPick: (point: LngLat, nearM: number, on?: Place & { lane: number }) => void;
   onSelect: (gantry: string) => void;
 }
 
-const collection = (parts: LngLat[][]) => ({
+interface Part {
+  coordinates: LngLat[];
+  /** How many lanes to the right of the middle. */
+  offset?: number;
+}
+
+const collection = (parts: Part[]) => ({
   type: "FeatureCollection" as const,
-  features: parts.map((coordinates) => ({
+  features: parts.map(({ coordinates, offset = 0 }) => ({
     type: "Feature" as const,
-    properties: {},
+    properties: { offset },
     geometry: { type: "LineString" as const, coordinates },
   })),
 });
@@ -48,13 +61,15 @@ const collection = (parts: LngLat[][]) => ({
 export const gantryKey = (corridor: string, gantry: Gantry) => `${corridor}@${gantry.positionM}`;
 
 export function RoadMap(props: Props) {
-  const { road, map: linesOf, signs, incidents, draft, focus, selected, streets } = props;
+  const { road, map: linesOf, signs, incidents, draft, focus, selected, streets, whole } = props;
   const box = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<MapLibre>();
   // Grows with each frame in which the map moved, so that the signs move with it.
   const [, moved] = useState(0);
   const pick = useRef(props.onPick);
   pick.current = props.onPick;
+  const [hover, setHover] = useState<{ x: number; y: number; text: string }>();
+  const lanesOf = useMemo(() => new Map(road.corridors.map((c) => [c.id, c.lanes])), [road]);
 
   useEffect(() => {
     const all = [...linesOf.values()];
@@ -63,13 +78,34 @@ export function RoadMap(props: Props) {
     for (const line of all) {
       line.points.forEach((point) => point[0] < 138.76 && bounds.extend(point));
     }
+    const lanes = all.flatMap((line) => {
+      const count = lanesOf.get(line.corridor) ?? 1;
+      return Array.from({ length: count }, (_, i) => ({
+        coordinates: line.points,
+        offset: laneOffset(i + 1, count),
+      }));
+    });
+    const middle = all[0]?.points[0]?.[1] ?? 0;
+    const wide = (zoom: number) => lanePixels(zoom, middle);
+    // A lane is as wide as on the ground, so it doubles with each step of the zoom.
+    const width = (part: number) =>
+      ["interpolate", ["exponential", 2], ["zoom"], 15, part * wide(15), 21, part * wide(21)] as ExpressionSpecification;
+    const offset = [
+      "interpolate",
+      ["exponential", 2],
+      ["zoom"],
+      15,
+      ["*", ["get", "offset"], wide(15)],
+      21,
+      ["*", ["get", "offset"], wide(21)],
+    ] as ExpressionSpecification;
     const map = new MapLibre({
       container: box.current!,
       bounds,
       fitBoundsOptions: { padding: 50 },
       dragRotate: false,
       pitchWithRotate: false,
-      maxZoom: 18,
+      maxZoom: 20.5,
       attributionControl: { compact: false },
       style: {
         version: 8,
@@ -83,39 +119,60 @@ export function RoadMap(props: Props) {
           },
           road: {
             type: "geojson",
-            data: collection(all.map((line) => line.points)),
+            data: collection(all.map((line) => ({ coordinates: line.points }))),
             attribution: "Road: Government of South Australia, CC BY",
           },
           slowed: { type: "geojson", data: collection([]) },
+          lanes: { type: "geojson", data: collection(lanes) },
+          closed: { type: "geojson", data: collection([]) },
         },
         layers: [
-          { id: "ground", type: "background", paint: { "background-color": "#171c22" } },
+          { id: "ground", type: "background", paint: { "background-color": "#eef1f4" } },
           {
             id: "streets",
             type: "raster",
             source: "streets",
-            paint: { "raster-saturation": -0.85, "raster-brightness-max": 0.45, "raster-contrast": 0.1 },
+            paint: { "raster-saturation": -0.75, "raster-opacity": 0.65 },
           },
           {
             id: "edge",
             type: "line",
             source: "road",
             layout: { "line-cap": "round", "line-join": "round" },
-            paint: { "line-color": "#0b0e12", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 4, 16, 14] },
+            maxzoom: LANES_FROM,
+            paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 4, 16, 14] },
           },
           {
             id: "road",
             type: "line",
             source: "road",
             layout: { "line-cap": "round", "line-join": "round" },
-            paint: { "line-color": "#8fa3b8", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2, 16, 9] },
+            maxzoom: LANES_FROM,
+            paint: { "line-color": "#5c6670", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2, 16, 9] },
           },
           {
             id: "slowed",
             type: "line",
             source: "slowed",
             layout: { "line-cap": "round", "line-join": "round" },
-            paint: { "line-color": "#f2a33a", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 3, 16, 9] },
+            maxzoom: LANES_FROM,
+            paint: { "line-color": "#fcaf17", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 3, 16, 9] },
+          },
+          {
+            id: "lanes",
+            type: "line",
+            source: "lanes",
+            minzoom: LANES_FROM,
+            layout: { "line-join": "round" },
+            paint: { "line-color": "#5c6670", "line-width": width(0.92), "line-offset": offset },
+          },
+          {
+            id: "closed",
+            type: "line",
+            source: "closed",
+            minzoom: LANES_FROM,
+            layout: { "line-join": "round" },
+            paint: { "line-color": "#ed174c", "line-width": width(0.92), "line-offset": offset },
           },
         ],
       },
@@ -123,10 +180,24 @@ export function RoadMap(props: Props) {
     map.touchZoomRotate.disableRotation();
     map.addControl(new NavigationControl({ showCompass: false }), "top-right");
     map.addControl(new ScaleControl(), "bottom-left");
+    /** The lane under the pointer, once the map is near enough to tell. */
+    const laneUnder = (to: LngLat) => {
+      if (map.getZoom() < LANES_FROM) return undefined;
+      const found = all.map((line) => ({ line, ...nearest(line, to) })).sort((a, b) => a.awayM - b.awayM)[0];
+      const lane = found && laneAt(found.rightM, lanesOf.get(found.line.corridor) ?? 1);
+      return lane ? { corridor: found.line.corridor, name: found.line.name, positionM: found.positionM, lane } : undefined;
+    };
     map.on("click", ({ point, lngLat }) => {
       const near = map.unproject([point.x + 25, point.y]).distanceTo(lngLat);
-      pick.current([lngLat.lng, lngLat.lat], Math.max(near, 100));
+      const to: LngLat = [lngLat.lng, lngLat.lat];
+      pick.current(to, Math.max(near, map.getZoom() < LANES_FROM ? 100 : 25), laneUnder(to));
     });
+    map.on("mousemove", ({ point, lngLat }) => {
+      const on = laneUnder([lngLat.lng, lngLat.lat]);
+      setHover(on && { x: point.x, y: point.y, text: `Lane ${on.lane}, ${distance(on.positionM)}, ${on.name}` });
+    });
+    map.on("mouseout", () => setHover(undefined));
+    map.on("movestart", () => setHover(undefined));
     const frame = () => moved((n) => n + 1);
     map.on("move", frame);
     map.on("resize", frame);
@@ -135,7 +206,7 @@ export function RoadMap(props: Props) {
       setMap(undefined);
       map.remove();
     };
-  }, [linesOf]);
+  }, [linesOf, lanesOf]);
 
   useEffect(() => {
     map?.setLayoutProperty("streets", "visibility", streets ? "visible" : "none");
@@ -144,7 +215,7 @@ export function RoadMap(props: Props) {
   // The road between the first sign of the proposal and the incident.
   useEffect(() => {
     if (!map) return;
-    const parts: LngLat[][] = [];
+    const parts: Part[] = [];
     const first = new Map<string, number>();
     for (const { corridor, positionM } of focus?.places ?? []) {
       first.set(corridor, Math.min(positionM, first.get(corridor) ?? Infinity));
@@ -153,14 +224,32 @@ export function RoadMap(props: Props) {
       const line = linesOf.get(corridor);
       const joins = road.corridors.find((c) => c.id === corridor)?.joins;
       const end = corridor === draft?.corridor ? draft.positionM : joins?.lengthM;
-      if (line && end !== undefined && end > from) parts.push(between(line, from, end));
+      if (line && end !== undefined && end > from) parts.push({ coordinates: between(line, from, end) });
     }
     map.getSource<GeoJSONSource>("slowed")?.setData(collection(parts));
   }, [map, focus, draft, linesOf, road]);
 
+  // The lanes that are blocked.
+  const blocked = JSON.stringify(draft ? [...incidents, draft] : incidents);
+  useEffect(() => {
+    if (!map) return;
+    const parts = (JSON.parse(blocked) as Props["incidents"]).flatMap(({ corridor, positionM, blockedLanes }) => {
+      const line = linesOf.get(corridor);
+      const count = lanesOf.get(corridor) ?? 1;
+      if (!line) return [];
+      const coordinates = between(line, Math.max(0, positionM - CLOSED_M), positionM + CLOSED_M);
+      return blockedLanes.map((lane) => ({ coordinates, offset: laneOffset(lane, count) }));
+    });
+    map.getSource<GeoJSONSource>("closed")?.setData(collection(parts));
+  }, [map, blocked, linesOf, lanesOf]);
+
   const wanted = focus?.key;
+  const seenWhole = useRef(whole);
   useEffect(() => {
     if (!map || !focus || focus.places.length === 0) return;
+    // Somebody who picks lanes wants to go on with that.
+    if (whole === seenWhole.current && map.getZoom() >= LANES_FROM) return;
+    seenWhole.current = whole;
     const bounds = new LngLatBounds();
     for (const place of focus.places) {
       const line = linesOf.get(place.corridor);
@@ -168,7 +257,7 @@ export function RoadMap(props: Props) {
     }
     map.fitBounds(bounds, { padding: 90, maxZoom: 14.5, duration: 700 });
     // Only for another incident, not whenever its signs change.
-  }, [map, wanted]);
+  }, [map, wanted, whole]);
 
   const gantries = useMemo(
     () =>
@@ -177,6 +266,7 @@ export function RoadMap(props: Props) {
         if (!line) return [];
         return corridor.gantries.map((gantry) => ({
           key: gantryKey(corridor.id, gantry),
+          lanes: corridor.lanes,
           gantry,
           ids: signsOf(gantry),
           ...at(line, gantry.positionM),
@@ -189,7 +279,7 @@ export function RoadMap(props: Props) {
     if (!map) return null;
     const zoom = map.getZoom();
     const { clientWidth: width, clientHeight: height } = map.getContainer();
-    return gantries.map(({ key, gantry, ids, point, heading }) => {
+    return gantries.map(({ key, lanes, gantry, ids, point, heading }) => {
       const { x, y } = map.project(point);
       if (x < -80 || y < -80 || x > width + 80 || y > height + 80) return null;
       const states = ids.map(signs);
@@ -197,7 +287,8 @@ export function RoadMap(props: Props) {
       const full = zoom >= ALL_FROM || (used && zoom >= USED_FROM);
       // Signs stand on the left of their carriageway, so that both directions can be read.
       const turn = (heading * Math.PI) / 180;
-      const away = full ? 20 + gantry.lanes.length * 7 * Math.abs(Math.cos(turn)) : 5;
+      const wide = zoom < LANES_FROM ? 0 : (lanePixels(zoom, point[1]) * lanes) / 2;
+      const away = full ? 20 + wide + gantry.lanes.length * 7 * Math.abs(Math.cos(turn)) : 5;
       const left = [x - Math.cos(turn) * away, y - Math.sin(turn) * away] as const;
       const state = states.some((s) => s.dark) ? "dark" : (states.find((s) => s.by)?.by ?? "");
       return (
@@ -216,6 +307,31 @@ export function RoadMap(props: Props) {
     });
   };
 
+  /** The number of each lane in the middle of the map, and which way it goes. */
+  const numbers = () => {
+    if (!map || map.getZoom() < LANES_FROM) return null;
+    const { lng, lat } = map.getCenter();
+    const wide = lanePixels(map.getZoom(), lat);
+    return [...linesOf.values()].flatMap((line) => {
+      const { awayM, positionM } = nearest(line, [lng, lat]);
+      if (awayM > 200) return [];
+      const { point, heading } = at(line, positionM);
+      const { x, y } = map.project(point);
+      const turn = (heading * Math.PI) / 180;
+      const count = lanesOf.get(line.corridor) ?? 1;
+      return Array.from({ length: count }, (_, i) => {
+        const right = laneOffset(i + 1, count) * wide;
+        const place = { left: x + Math.cos(turn) * right, top: y + Math.sin(turn) * right };
+        return (
+          <span key={`${line.corridor} ${i}`} className="lane-number" style={place}>
+            <i style={{ transform: `rotate(${heading}deg)` }}>↑</i>
+            {i + 1}
+          </span>
+        );
+      });
+    });
+  };
+
   const pin = (place: Place, kind: string, key: string) => {
     const line = linesOf.get(place.corridor);
     if (!map || !line) return null;
@@ -231,9 +347,15 @@ export function RoadMap(props: Props) {
     <div className="map">
       <div ref={box} className="canvas" />
       <div className="over">
+        {numbers()}
         {drawn()}
         {incidents.map((place, i) => pin(place, "known", `known${i}`))}
         {draft && pin(draft, "draft", "draft")}
+        {hover && (
+          <span className="hint" style={{ left: Math.max(hover.x, 170), top: hover.y - 24 }}>
+            {hover.text}
+          </span>
+        )}
       </div>
     </div>
   );

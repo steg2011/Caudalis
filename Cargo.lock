@@ -301,6 +301,7 @@ dependencies = [
  "bytes",
  "caudalis-api",
  "caudalis-core",
+ "caudalis-fp-agent",
  "caudalis-host",
  "caudalis-node",
  "caudalis-proto",

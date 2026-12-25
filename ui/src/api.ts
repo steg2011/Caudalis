@@ -24,13 +24,39 @@ export type IncidentKind =
 
 export interface NodeStatus {
   nodeId: string;
+  siteId: string;
+  release: string;
   ready: boolean;
   inControl: boolean;
   siteInControl: string;
+  road?: { version: string; wanted: string; problem: string; file: boolean };
+}
+
+export interface PlanValue {
+  claim?: { planId: string; priority: number; distanceM: number };
+  value?: OutputValue;
+}
+
+/** What each source wants of a sign, the strongest first. */
+export interface Slots {
+  localMaintenance?: OutputValue | null;
+  operator?: OutputValue | null;
+  plans: PlanValue[];
+  algorithm?: OutputValue | null;
+  localFallback?: OutputValue | null;
+  unknown: boolean;
+}
+
+export interface DeviceReport {
+  deviceId: string;
+  output?: OutputValue | null;
+  slots?: Slots | null;
+  faulty: boolean;
+  refusal?: { value?: OutputValue; reason: string } | null;
 }
 
 export interface Device {
-  report?: { deviceId: string; output?: OutputValue; faulty: boolean };
+  report?: DeviceReport;
   silent: boolean;
 }
 
@@ -45,7 +71,7 @@ export interface Incident {
 }
 
 export interface Plan {
-  plan?: { planId: string; incidentId: string; signs: { deviceId: string }[] };
+  plan?: { planId: string; incidentId: string; signs: { deviceId: string; claim?: PlanValue }[] };
   progress: string;
   missing: string[];
 }
@@ -132,6 +158,54 @@ export interface ReportIncident {
   blockedLanes: number[];
 }
 
+/** How an operator wants the plan of an incident (spec 034). */
+export interface Adjusted {
+  incident: ReportIncident;
+  /** The limit at the incident, if it is not the one that belongs to its kind. */
+  incidentKmh?: number;
+  /** The limit begins at least so many metres before the incident. */
+  holdM: number;
+  /** Set by hand. Without a value the sign is left out. */
+  signs: { deviceId: string; value?: OutputValue }[];
+  /** The plan in force that this is to replace. */
+  replaces: string;
+}
+
+export interface Cabinet {
+  fieldProcessorId: string;
+  devices: string[];
+  heardMsAgo: string;
+  silent: boolean;
+  startedAtMs: string;
+  unsaved: boolean;
+  revision: string;
+}
+
+export interface SiteNode {
+  nodeId: string;
+  siteId: string;
+  answers: boolean;
+  heardMsAgo?: string;
+  ready: boolean;
+  complete: boolean;
+  release: string;
+  roadVersion: string;
+  roadProblem: string;
+}
+
+/** What the demonstration can break. */
+export interface Simulation {
+  parts: Part[];
+  connectedTo: string;
+}
+
+export interface Part {
+  name: string;
+  kind: "server" | "cabinet" | "link" | "sign";
+  place: string;
+  faults: { name: string; active: boolean }[];
+}
+
 /** The platform refused, or could not be reached. */
 export class Refused extends Error {
   constructor(
@@ -171,7 +245,15 @@ export class Api {
 
   view = () => this.ask<View>("GET", "/v1/view");
   road = () => this.ask<Road>("GET", "/v1/road");
-  propose = (incident: ReportIncident) => this.ask<Proposal>("POST", "/v1/incidents", incident);
+  cabinets = () => this.ask<{ cabinets: Cabinet[] }>("GET", "/v1/cabinets");
+  nodes = () => this.ask<{ nodes: SiteNode[] }>("GET", "/v1/nodes");
+  propose = (wanted: Adjusted) => this.ask<Proposal>("POST", "/v1/adjustments", wanted);
+  adjustments = (plan: string) => this.ask<Adjusted>("GET", `/v1/plans/${part(plan)}/adjustments`);
+  setSign = (sign: string, value: OutputValue) =>
+    this.ask<object>("PUT", `/v1/devices/${part(sign)}/override`, { value });
+  releaseSign = (sign: string) => this.ask<object>("DELETE", `/v1/devices/${part(sign)}/override`);
+  handOver = (toSite: string, overrideReason: string) =>
+    this.ask<object>("POST", "/v1/handover", { toSite, overrideReason });
   working = (proposal: string) => this.ask<Working>("GET", `/v1/proposals/${part(proposal)}/working`);
   confirm = (proposal: string, acceptConflicts: boolean) =>
     this.ask<{ planId: string }>("POST", `/v1/proposals/${part(proposal)}/confirm`, { acceptConflicts });
@@ -191,7 +273,19 @@ export async function isDemo(): Promise<boolean> {
   return (await fetch("/demo")).ok;
 }
 
-export async function setFailed(sign: string, failed: boolean): Promise<void> {
-  const answer = await fetch(`/demo/failed/${part(sign)}`, { method: failed ? "PUT" : "DELETE" });
-  if (!answer.ok) throw new Refused(answer.status, "", "The demonstration does not know that sign.");
+export async function simulation(): Promise<Simulation> {
+  const answer = await fetch("/demo/simulation", { signal: AbortSignal.timeout(5_000) });
+  if (!answer.ok) throw new Refused(answer.status, "", "The demonstration does not answer.");
+  return (await answer.json()) as Simulation;
+}
+
+export async function setFault(name: string, fault: string, broken: boolean): Promise<void> {
+  const answer = await fetch(`/demo/faults/${part(name)}/${part(fault)}`, { method: broken ? "PUT" : "DELETE" });
+  if (answer.status === 409) throw new Refused(409, "", "The field processor of that sign is off, so nobody can set it there.");
+  if (!answer.ok) throw new Refused(answer.status, "", "The demonstration cannot do that.");
+}
+
+export async function repairAll(): Promise<void> {
+  const answer = await fetch("/demo/faults", { method: "DELETE" });
+  if (!answer.ok) throw new Refused(answer.status, "", "The demonstration cannot do that.");
 }
