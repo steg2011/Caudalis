@@ -17,7 +17,7 @@ that this is wrong. Each sign is now commanded, watched, overridden, failed and 
 ## Assumptions
 
 - **A1** This replaces 030 A4. The published number is the name of the device: `VSS-195` and `VSS-196`. No name of the old kind stays.
-- **A2** Two that stand side by side are at one place on the road, that of the left one, though they are up to 73 m apart in the
+- **A2** (Replaced by spec 036, A5 to A7.) Two that stand side by side are at one place on the road, that of the left one, though they are up to 73 m apart in the
   dataset (VSS 193 and 194, the next being 50 m). So a plan gives them the same limit, and they are one step of the taper
   together, not two. As with lane-use signs (033 A1), a place where one of them does not work is no step.
 - **A3** `gantry` in `road.conf` takes `speed ID` more than once, from left to right as traffic sees them. A release before this

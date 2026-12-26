@@ -548,3 +548,18 @@ value it takes one from the configuration.
 - **Confirm:** 035 A2. A plan still gives both the same limit, and if one is dark the step moves on, as with lane-use signs.
 - **Confirm:** 035 A5. An operator may set them to different limits. The interface says so and does not refuse it.
 - **Read first:** `crates/control/tests/side_by_side.rs`, then `Gantry` in `crates/control/src/road.rs`.
+
+## Lanes by place, groups of speed signs and segments, spec 036: pull request 46
+
+- **Changed:** the freeway had three lanes everywhere. It now has the lanes of each place, from one to three, and a plan follows a lane
+  where others begin or end beside it.
+- **Confirm, provisional:** 036 A3. No dataset of the State gives lanes by place. Outbound, the third lane ends somewhere between
+  7.52 and 8.37 km, before Crafers. The road says 7.945 km, on the left.
+- **Changed:** speed signs of one carriageway within 100 m act together, as the owner asked, also if they are not at the same place. Each is
+  still a device of its own. An administrator can choose other groups (036 A5 to A7).
+- **Added:** the role `administrator`, `GET /v1/layout` and `PUT /v1/groups`. No existing message changed. Only the demonstration
+  changes a group at once. A site node answers `not_here`, because its database user may not write versions, and
+  `caudalis config group` makes the version instead.
+- **Upgrade first:** an older release refuses a road with the new lines `lanes`, `group-within` and `group` (036 A11).
+- **Changed:** signs and pages say collision and congestion. The names in the protocol and the event log are as before.
+- **Read first:** `crates/control/src/lanes.rs`, then `crates/noded/src/groups.rs` and `LANES` in `data/sef/build.py`.

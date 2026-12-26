@@ -58,7 +58,8 @@ The owner tried the interface again on 26 December 2026 and asked for:
   exactly the same place cannot be kept apart, because the same drivers read both at once.
 - **A7** A group acts as one place, as in spec 035 (A2): the same limit in a plan and in congestion protection, and one step. Its place
   is that of the first of its signs that traffic meets, or of the first one with the lowest usual limit, so that no sign shows
-  more than is allowed where it stands. This replaces 035 A2, where the left one gave the place. An operator may still set one of them alone.
+  more than is allowed where it stands. This replaces 035 A2, where the left one gave the place. An operator may still set one of them alone. Where a pair is put apart, the value its cabinet shows with no contact stays the
+  lower limit of the two, until somebody changes the road file.
 - **A8** `PUT /v1/groups` changes a group, and needs the new role `administrator`, which may do everything. The demonstration does it at
   once, at both sites. A site node cannot: its database user may not write versions, and a new version goes to one site after the
   other (ADR 0011). It says so, and `caudalis config group` makes the version, which is then staged as any other.
@@ -81,18 +82,21 @@ The owner tried the interface again on 26 December 2026 and asked for:
 
 ## Acceptance criteria
 
-- [ ] AC1: Lanes are closed along the way that traffic takes where lanes begin and end. The same events give the same bytes.
+- [x] AC1: Lanes are closed along the way that traffic takes where lanes begin and end. The same events give the same bytes.
   `crates/control/tests/lanes_by_place.rs`, INV-13, INV-30.
-- [ ] AC2: On the freeway the lanes are those of A3, and every lane sign is over a lane that is there. `crates/noded/tests/sef.rs`.
-- [ ] AC3: Signs within 100 m are a group, others are not, and a group by hand counts before that rule. Bad groups are refused with a
+- [x] AC2: On the freeway the lanes are those of A3, and every lane sign is over a lane that is there. `crates/noded/tests/sef.rs`.
+- [x] AC3: Signs within 100 m are a group, others are not, and a group by hand counts before that rule. Bad groups are refused with a
   reason. `crates/noded/src/groups.rs`.
-- [ ] AC4: An administrator changes a group, and nobody else can. A plan in force stays as it is. `crates/api`, `crates/demo`, INV-18.
-- [ ] AC5: `just sim` with the new road, INV-10, INV-13, INV-20.
-- [ ] AC6: No page and no sign says accident or queue. The panels fold, and open by themselves. Ending goes to the map. The Road page has
+- [x] AC4: An administrator changes a group, and nobody else can. A plan in force stays as it is. `crates/api`, `crates/demo`, INV-18.
+- [x] AC5: `just sim` with the new road, INV-10, INV-13, INV-20.
+- [x] AC6: No page and no sign says accident or queue. The panels fold, and open by themselves. Ending goes to the map. The Road page has
   three levels. Somebody has tried it in a browser.
 
 ## Handoff
 
-- **Done:** nothing yet.
-- **Next:** AC1.
+- **Done:** all criteria. AC6 was tried in headless Chrome on the demonstration: a collision planned, ended from the Incidents page,
+  signs grouped, put apart and refused, the Road page, and each panel folded.
+- **Next:** nothing in this spec.
+- **Not done:** a site node cannot change a group itself (A8). That needs the right to write versions, and a way to stage them from the
+  interface.
 - **For people to decide:** where exactly the third lane ends before Crafers outbound, and on which side (A3).
