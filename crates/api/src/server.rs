@@ -8,8 +8,8 @@ use axum::{Extension, Router};
 use caudalis_core::{Dispatch, LogStore, SiteCore};
 use caudalis_host::{random, server_with};
 use caudalis_node::{Core, LogFile, NodeEvent, NodeHandle, Stopped};
-use caudalis_proto::Now;
 use caudalis_proto::api::HistoryStatus;
+use caudalis_proto::{DeviceId, Now};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
@@ -65,6 +65,32 @@ pub trait Site: Send + Sync + 'static {
 
     /// Lets those who listen know of something.
     fn tell(&self, event: NodeEvent);
+
+    /// Whether [`change_group`](Self::change_group) works. A node of an installation cannot: it only reads
+    /// versions of the road (spec 036, A8).
+    fn can_change_groups(&self) -> bool {
+        false
+    }
+
+    /// Has these speed signs act together, or leaves it to the distance.
+    fn change_group(
+        &self,
+        _signs: Vec<DeviceId>,
+        _by_distance: bool,
+    ) -> impl Future<Output = Result<GroupChange, Stopped>> + Send {
+        std::future::ready(Ok(GroupChange::NotHere))
+    }
+}
+
+/// What came of a change of a group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupChange {
+    /// This version of the road has it.
+    Done(u64),
+    /// It makes no sense, and this is why.
+    Refused(String),
+    /// This node may not write versions of the road.
+    NotHere,
 }
 
 impl Site for NodeHandle {

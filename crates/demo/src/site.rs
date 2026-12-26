@@ -2,13 +2,16 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
-use caudalis_api::Site;
+use caudalis_api::{GroupChange, Site};
 use caudalis_core::{Dispatch, SiteCore};
 use caudalis_host::{Clock, random};
 use caudalis_node::{NodeEvent, Stopped};
-use caudalis_proto::Now;
+use caudalis_noded::regroup;
 use caudalis_proto::demo::Simulation;
-use caudalis_sim::{Endpoint, Event, LinkProfile, SimLogDisk, World, WorldConfig, busy_hour};
+use caudalis_proto::{DeviceId, Now};
+use caudalis_sim::{
+    Endpoint, Event, LinkProfile, SEF_ROAD, SimLogDisk, World, WorldConfig, busy_hour,
+};
 use tokio::sync::{broadcast, oneshot};
 
 use crate::faults::{Faults, NotDone};
@@ -28,6 +31,8 @@ type Action = Box<dyn FnOnce(&mut Stage) + Send>;
 struct Stage {
     world: World,
     faults: Faults,
+    /// The road, as a file, and its version.
+    road: (String, u64),
     /// The node whose operator API is served.
     node: Option<Endpoint>,
 }
@@ -41,6 +46,21 @@ impl Stage {
         let any = || NODES.map(Endpoint::new).into_iter().find(runs);
         self.node = self.world.controller().or_else(stays).or_else(any);
         self.node.as_ref()
+    }
+
+    /// Gives both sites a road with another group. An installation has a new version for that, which goes to one
+    /// site after the other (spec 036, A8).
+    fn change_group(&mut self, signs: &[DeviceId], by_distance: bool) -> GroupChange {
+        let (text, version) = &self.road;
+        match regroup(text, signs, by_distance) {
+            Ok((text, mut road, _)) => {
+                road.version = version + 1;
+                self.road = (text, road.version);
+                self.world.load_road(road);
+                GroupChange::Done(self.road.1)
+            }
+            Err(error) => GroupChange::Refused(error.problem),
+        }
     }
 }
 
@@ -66,6 +86,7 @@ impl Demo {
         thread.spawn(move || {
             let mut config = WorldConfig::sef(LinkProfile::steady(10));
             config.start = clock.now().wall;
+            let version = config.road.version;
             let mut world = World::new(config.clone(), random());
             let faults = Faults::new(&config, &world);
             for station in world.stations() {
@@ -80,6 +101,7 @@ impl Demo {
             let mut stage = Stage {
                 world,
                 faults,
+                road: (SEF_ROAD.to_owned(), version),
                 node: None,
             };
             stage.connect();
@@ -191,5 +213,18 @@ impl Site for Demo {
         if let Some(events) = self.events.upgrade() {
             let _ = events.send(event);
         }
+    }
+
+    fn can_change_groups(&self) -> bool {
+        true
+    }
+
+    async fn change_group(
+        &self,
+        signs: Vec<DeviceId>,
+        by_distance: bool,
+    ) -> Result<GroupChange, Stopped> {
+        self.on(move |stage| stage.change_group(&signs, by_distance))
+            .await
     }
 }

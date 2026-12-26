@@ -45,10 +45,10 @@ fn nodes() -> Vec<Endpoint> {
     NODES.map(Endpoint::new).to_vec()
 }
 
-fn accident(id: &str, lane: u8) -> Incident {
+fn collision(id: &str, lane: u8) -> Incident {
     Incident {
         id: id.into(),
-        kind: IncidentKind::Accident,
+        kind: IncidentKind::Collision,
         corridor: fixture::CORRIDOR.into(),
         position_m: 4_200,
         blocked_lanes: [lane].into(),
@@ -58,7 +58,7 @@ fn accident(id: &str, lane: u8) -> Incident {
 /// An operator accepts what is proposed for an incident.
 fn respond(world: &mut World, id: &str) -> PlanId {
     let node = world.controller().unwrap();
-    let (proposal, _) = world.propose(&node, accident(id, 3)).unwrap();
+    let (proposal, _) = world.propose(&node, collision(id, 3)).unwrap();
     world.confirm(&node, proposal, false).unwrap()
 }
 
@@ -91,7 +91,7 @@ fn finish(mut world: World) {
 fn inv_22_a_closed_incident_does_not_come_back_after_a_partition() {
     let mut world = world();
     let active = world.controller().unwrap();
-    world.propose(&active, accident("i1", 3)).unwrap();
+    world.propose(&active, collision("i1", 3)).unwrap();
     world.run_for(seconds(1));
     world.set_cut(&site("a"), &site("b"), true);
     world.close_incident(&active, &"i1".into()).unwrap();
@@ -102,14 +102,14 @@ fn inv_22_a_closed_incident_does_not_come_back_after_a_partition() {
     world.run_for(seconds(6));
     let successor = world.controller().unwrap();
     assert!(successor.as_str().starts_with('b'));
-    world.propose(&successor, accident("i1", 2)).unwrap();
+    world.propose(&successor, collision("i1", 2)).unwrap();
     world.run_for(seconds(1));
     world.set_cut(&site("a"), &[site("b"), vec!["w".into()]].concat(), false);
     world.run_for(seconds(2));
     for node in NODES {
         assert!(!has(&world, node, "incident/i1"), "{node}");
     }
-    let again = world.propose(&successor, accident("i1", 2));
+    let again = world.propose(&successor, collision("i1", 2));
     assert_eq!(again, Err(ProposeError::Closed));
     world.run_for(seconds(25));
     finish(world);
@@ -148,7 +148,7 @@ fn inv_24_a_returning_node_catches_up_first() {
     }
     world.start_node(&"b1".into());
     // It has nothing to say to an operator yet.
-    let answer = world.propose(&"b1".into(), accident("i1", 3));
+    let answer = world.propose(&"b1".into(), collision("i1", 3));
     assert_eq!(answer, Err(ProposeError::NotReady));
     let active = world.controller().unwrap();
     while !ready(&world, "b1") {
@@ -156,7 +156,7 @@ fn inv_24_a_returning_node_catches_up_first() {
     }
     let extent = |node: &Endpoint| world.core(node).unwrap().replica().extent().clone();
     assert!(extent(&"b1".into()).covers(&extent(&active)));
-    assert!(world.propose(&"b1".into(), accident("i1", 3)).is_ok());
+    assert!(world.propose(&"b1".into(), collision("i1", 3)).is_ok());
     world.run_for(seconds(25));
     finish(world);
 }

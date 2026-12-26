@@ -4,10 +4,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { type ExpressionSpecification, type GeoJSONSource, LngLatBounds, Map as MapLibre, NavigationControl, ScaleControl, setWorkerUrl } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
-import type { Gantry, Road } from "./api";
+import type { Corridor, Gantry, IncidentKind, Road } from "./api";
 import { GantryFace, type Signs } from "./faces";
 import { type Line, type LngLat, at, between, laneAt, laneOffset, lanePixels, nearest } from "./geometry";
-import { distance, signsOf } from "./words";
+import { lanesAt, stretches } from "./road";
+import { distance, kindName, signsOf } from "./words";
 
 setWorkerUrl(workerUrl);
 
@@ -29,7 +30,9 @@ interface Props {
   map: Map<string, Line>;
   signs: Signs;
   /** Where something has happened. */
-  incidents: (Place & { blockedLanes: number[] })[];
+  incidents: (Place & { incidentId: string; kind: IncidentKind; blockedLanes: number[] })[];
+  /** The one that somebody looks at. */
+  chosen?: string;
   draft?: Place & { blockedLanes: number[] };
   /** The signs of the proposal, to bring into view. */
   focus?: { key: string; places: Place[] };
@@ -41,6 +44,7 @@ interface Props {
    * clicked on. */
   onPick: (point: LngLat, nearM: number, on?: Place & { lane: number }) => void;
   onSelect: (gantry: string) => void;
+  onIncident: (incident: string) => void;
 }
 
 interface Part {
@@ -61,15 +65,15 @@ const collection = (parts: Part[]) => ({
 type Box = { x: number; y: number; wide: number; high: number };
 
 /** About how much room the signs of a place take on the map, in pixels. */
-function boxOf({ speed, message, lanes }: Gantry, [x, y]: readonly [number, number]): Box {
-  const wide = Math.max(lanes.length * 23 + 4, speed ? 40 : 0, message ? 60 : 0);
-  return { x, y, wide, high: (lanes.length > 0 ? 26 : 0) + (speed ? 40 : 0) + (message ? 20 : 0) };
+function boxOf({ speeds, message, lanes }: Gantry, [x, y]: readonly [number, number]): Box {
+  const wide = Math.max(lanes.length * 23 + 4, speeds.length * 40, message ? 60 : 0);
+  return { x, y, wide, high: (lanes.length > 0 ? 26 : 0) + (speeds.length > 0 ? 40 : 0) + (message ? 20 : 0) };
 }
 
 const overlap = (a: Box, b: Box) =>
   Math.abs(a.x - b.x) < (a.wide + b.wide) / 2 && Math.abs(a.y - b.y) < (a.high + b.high) / 2;
 
-/** Speed signs that stand side by side are entries of their own at one position, so a sign has to tell them apart. */
+/** An administrator can keep signs apart that stand near each other, so a sign has to tell places apart. */
 export const gantryKey = (corridor: string, gantry: Gantry) => `${corridor}@${gantry.positionM}@${signsOf(gantry)[0] ?? ""}`;
 
 export function RoadMap(props: Props) {
@@ -81,7 +85,15 @@ export function RoadMap(props: Props) {
   const pick = useRef(props.onPick);
   pick.current = props.onPick;
   const [hover, setHover] = useState<{ x: number; y: number; text: string }>();
-  const lanesOf = useMemo(() => new Map(road.corridors.map((c) => [c.id, c.lanes])), [road]);
+  // The map is drawn anew only for other lanes, and not for another group of signs.
+  const layout = JSON.stringify(road.corridors.map(({ id, lanes, laneChanges }) => ({ id, lanes, laneChanges })));
+  const lanesOf = useMemo(() => {
+    const known = new Map((JSON.parse(layout) as Corridor[]).map((c) => [c.id, c]));
+    return (corridor: string, positionM: number) => {
+      const found = known.get(corridor);
+      return found ? lanesAt(found, positionM) : 1;
+    };
+  }, [layout]);
 
   useEffect(() => {
     const all = [...linesOf.values()];
@@ -91,11 +103,13 @@ export function RoadMap(props: Props) {
       line.points.forEach((point) => point[0] < 138.76 && bounds.extend(point));
     }
     const lanes = all.flatMap((line) => {
-      const count = lanesOf.get(line.corridor) ?? 1;
-      return Array.from({ length: count }, (_, i) => ({
-        coordinates: line.points,
-        offset: laneOffset(i + 1, count),
-      }));
+      const corridor = (JSON.parse(layout) as Corridor[]).find((c) => c.id === line.corridor);
+      const end = line.positions.at(-1) ?? 0;
+      const parts = corridor ? stretches(corridor, line.positions[0] ?? 0, end) : [];
+      return parts.flatMap(({ fromM, toM, lanes: count }) => {
+        const coordinates = between(line, fromM, toM);
+        return Array.from({ length: count }, (_, i) => ({ coordinates, offset: laneOffset(i + 1, count) }));
+      });
     });
     const middle = all[0]?.points[0]?.[1] ?? 0;
     const wide = (zoom: number) => lanePixels(zoom, middle);
@@ -196,7 +210,7 @@ export function RoadMap(props: Props) {
     const laneUnder = (to: LngLat) => {
       if (map.getZoom() < LANES_FROM) return undefined;
       const found = all.map((line) => ({ line, ...nearest(line, to) })).sort((a, b) => a.awayM - b.awayM)[0];
-      const lane = found && laneAt(found.rightM, lanesOf.get(found.line.corridor) ?? 1);
+      const lane = found && laneAt(found.rightM, lanesOf(found.line.corridor, found.positionM));
       return lane ? { corridor: found.line.corridor, name: found.line.name, positionM: found.positionM, lane } : undefined;
     };
     map.on("click", ({ point, lngLat }) => {
@@ -218,7 +232,7 @@ export function RoadMap(props: Props) {
       setMap(undefined);
       map.remove();
     };
-  }, [linesOf, lanesOf]);
+  }, [linesOf, layout, lanesOf]);
 
   useEffect(() => {
     map?.setLayoutProperty("streets", "visibility", streets ? "visible" : "none");
@@ -247,7 +261,7 @@ export function RoadMap(props: Props) {
     if (!map) return;
     const parts = (JSON.parse(blocked) as Props["incidents"]).flatMap(({ corridor, positionM, blockedLanes }) => {
       const line = linesOf.get(corridor);
-      const count = lanesOf.get(corridor) ?? 1;
+      const count = lanesOf(corridor, positionM);
       if (!line) return [];
       const coordinates = between(line, Math.max(0, positionM - CLOSED_M), positionM + CLOSED_M);
       return blockedLanes.map((lane) => ({ coordinates, offset: laneOffset(lane, count) }));
@@ -267,6 +281,8 @@ export function RoadMap(props: Props) {
       const line = linesOf.get(place.corridor);
       if (line) bounds.extend(at(line, place.positionM).point);
     }
+    // It may have been hidden until now, and then it does not know its size yet.
+    map.resize();
     map.fitBounds(bounds, { padding: 90, maxZoom: 14.5, duration: 700 });
     // Only for another incident, not whenever its signs change.
   }, [map, wanted, whole]);
@@ -276,17 +292,25 @@ export function RoadMap(props: Props) {
       road.corridors.flatMap((corridor) => {
         const line = linesOf.get(corridor.id);
         if (!line) return [];
-        const besides = (gantry: Gantry) => corridor.gantries.filter((g) => g.positionM === gantry.positionM);
-        return corridor.gantries.map((gantry) => ({
-          // From the left, as traffic sees them.
-          nth: besides(gantry).indexOf(gantry),
-          count: besides(gantry).length,
-          key: gantryKey(corridor.id, gantry),
-          lanes: corridor.lanes,
-          gantry,
-          ids: signsOf(gantry),
-          ...at(line, gantry.positionM),
-        }));
+        return corridor.gantries.map((gantry) => {
+          const place = {
+            key: gantryKey(corridor.id, gantry),
+            lanes: lanesAt(corridor, gantry.positionM),
+            gantry,
+            ids: signsOf(gantry),
+            median: false,
+            ...at(line, gantry.positionM),
+          };
+          // From near, each speed sign of a group is where it stands: the first on the left, others in the median.
+          const each = gantry.speeds.map((sign, nth) => ({
+            ...place,
+            gantry: { ...gantry, positionM: sign.positionM, speeds: [sign] },
+            ids: [sign.deviceId],
+            median: nth > 0,
+            ...at(line, sign.positionM),
+          }));
+          return { place, each: gantry.speeds.length > 1 ? each : [place] };
+        });
       }),
     [road, linesOf],
   );
@@ -295,21 +319,20 @@ export function RoadMap(props: Props) {
     if (!map) return null;
     const zoom = map.getZoom();
     const { clientWidth: width, clientHeight: height } = map.getContainer();
-    const near = gantries.flatMap((place) => {
+    const places = gantries.flatMap(({ place, each }) => (zoom < LANES_FROM ? [place] : each));
+    const near = places.flatMap((place) => {
       const { x, y } = map.project(place.point);
       if (x < -80 || y < -80 || x > width + 80 || y > height + 80) return [];
       const states = place.ids.map(signs);
       return [{ ...place, x, y, states, used: states.some((state) => state.by) || place.key === selected }];
     });
     /** Where the signs of a place go. They stand on the left of their carriageway, so that both directions can be read. */
-    const spot = ({ x, y, nth, count, lanes, gantry, point, heading }: (typeof near)[number], full: boolean) => {
+    const spot = ({ x, y, median, lanes, gantry, point, heading }: (typeof near)[number], full: boolean) => {
       const turn = (heading * Math.PI) / 180;
       const wide = zoom < LANES_FROM ? 0 : (lanePixels(zoom, point[1]) * lanes) / 2;
-      const beside = full ? 20 + wide + gantry.lanes.length * 7 * Math.abs(Math.cos(turn)) : 5;
-      // Of two speed signs, one is in the median. Further out that would be on the other carriageway, so there both are
-      // on the left, with a gap.
-      const median = zoom >= LANES_FROM && nth > 0;
-      const away = median ? -beside : beside + (zoom >= LANES_FROM ? 0 : (count - 1 - nth) * (full ? 46 : 12));
+      const across = Math.max(gantry.lanes.length * 7, (gantry.speeds.length - 1) * 18);
+      const beside = full ? 20 + wide + across * Math.abs(Math.cos(turn)) : 5;
+      const away = median ? -beside : beside;
       return [x - Math.cos(turn) * away, y - Math.sin(turn) * away] as const;
     };
     // Those that a plan uses are always drawn. Another one that would cover a sign is a dot.
@@ -320,16 +343,16 @@ export function RoadMap(props: Props) {
       const box = boxOf(place.gantry, spot(place, true));
       if (!place.used && shown.some((other) => overlap(box, other))) continue;
       shown.push(box);
-      drawnFull.add(place.key);
+      drawnFull.add(place.ids.join());
     }
     return near.map((place) => {
       const { key, gantry, ids, states, used } = place;
-      const full = drawnFull.has(key);
+      const full = drawnFull.has(ids.join());
       const [left, top] = spot(place, full);
       const state = states.some((s) => s.dark) ? "dark" : (states.find((s) => s.by)?.by ?? "");
       return (
         <button
-          key={key}
+          key={ids.join()}
           type="button"
           className={`${full ? "post" : "dot"} ${state} ${key === selected ? "selected" : ""}`}
           style={{ left, top, zIndex: used ? 2 : 1 }}
@@ -354,7 +377,7 @@ export function RoadMap(props: Props) {
       const { point, heading } = at(line, positionM);
       const { x, y } = map.project(point);
       const turn = (heading * Math.PI) / 180;
-      const count = lanesOf.get(line.corridor) ?? 1;
+      const count = lanesOf(line.corridor, positionM);
       return Array.from({ length: count }, (_, i) => {
         const right = laneOffset(i + 1, count) * wide;
         const place = { left: x + Math.cos(turn) * right, top: y + Math.sin(turn) * right };
@@ -368,16 +391,13 @@ export function RoadMap(props: Props) {
     });
   };
 
-  const pin = (place: Place, kind: string, key: string) => {
+  const spotOf = (place: Place) => {
     const line = linesOf.get(place.corridor);
-    if (!map || !line) return null;
+    if (!map || !line) return undefined;
     const { x, y } = map.project(at(line, place.positionM).point);
-    return (
-      <span key={key} className={`pin ${kind}`} style={{ left: x, top: y }}>
-        !
-      </span>
-    );
+    return { left: x, top: y };
   };
+  const draftSpot = draft && spotOf(draft);
 
   return (
     <div className="map">
@@ -385,8 +405,30 @@ export function RoadMap(props: Props) {
       <div className="over" onWheel={(event) => map?.getCanvas().dispatchEvent(new WheelEvent("wheel", event.nativeEvent))}>
         {numbers()}
         {drawn()}
-        {incidents.map((place, i) => pin(place, "known", `known${i}`))}
-        {draft && pin(draft, "draft", "draft")}
+        {incidents.map((incident) => {
+          const style = spotOf(incident);
+          const name = `${kindName(incident.kind)} at ${distance(incident.positionM)}`;
+          return (
+            style && (
+              <button
+                key={incident.incidentId}
+                type="button"
+                className={`pin known ${incident.incidentId === props.chosen ? "selected" : ""}`}
+                style={style}
+                title={name}
+                aria-label={name}
+                onClick={() => props.onIncident(incident.incidentId)}
+              >
+                !
+              </button>
+            )
+          );
+        })}
+        {draftSpot && (
+          <span className="pin draft" style={draftSpot}>
+            !
+          </span>
+        )}
         {hover && (
           <span className="hint" style={{ left: Math.max(hover.x, 170), top: hover.y - 24 }}>
             {hover.text}

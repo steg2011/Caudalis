@@ -2,12 +2,14 @@
 
 import { Fragment, type ReactNode, useCallback, useState } from "react";
 import { type Site, useEvery } from "./App";
-import type { SiteNode } from "./api";
+import type { Corridor, SiteNode } from "./api";
 import { Face } from "./faces";
-import { endPlan, progressText } from "./Operations";
+import { type Line, METRES_NEAR } from "./geometry";
+import { type Request, progressText } from "./Operations";
 import { Override } from "./Override";
-import { BY_NAMES, HEALTH_NAMES, KIND_NAMES, type Kind, health, requested } from "./signs";
-import { distance, kindName, lanesBlocked, lasting, named, said, sentence, signsOf } from "./words";
+import { lanesAt, stretches } from "./road";
+import { BY_NAMES, HEALTH_NAMES, KIND_NAMES, type Kind, type Sign, around, health, requested } from "./signs";
+import { distance, kindName, lanesBlocked, lasting, named, normalAt, said, sentence } from "./words";
 
 function Table({ heads, children, none }: { heads: string[]; children: ReactNode[]; none: string }) {
   return (
@@ -66,7 +68,9 @@ export function SignsPage({ site, find: first }: { site: Site; find: string }) {
   const [find, setFind] = useState(first);
   const [kind, setKind] = useState<Kind | "">("");
   const [show, setShow] = useState<Show>("all");
-  const [open, setOpen] = useState<string>();
+  const [open, setOpen] = useState<{ id: string; what: "hand" | "group" }>();
+  const toggle = (id: string, what: "hand" | "group") =>
+    setOpen(open?.id === id && open.what === what ? undefined : { id, what });
   const devices = new Map(site.view.devices.map((d) => [d.report?.deviceId ?? "", d]));
   const cabinetOf = new Map(site.cabinets.flatMap((c) => c.devices.map((id) => [id, c.fieldProcessorId])));
   const rows = [...site.signs.values()].map((sign) => {
@@ -115,12 +119,12 @@ export function SignsPage({ site, find: first }: { site: Site; find: string }) {
         />
       </div>
       <Table
-        heads={["Sign", "Type", "Place", "Field processor", "Requested", "By", "Shows now", "State", ""]}
+        heads={["Sign", "Type", "Place", "Acts together with", "Field processor", "Requested", "By", "Shows now", "State", ""]}
         none="No sign is like that."
       >
         {seen.map(({ sign, device, cabinet, wants, state }) => (
           <Fragment key={sign.id}>
-            <tr className={open === sign.id ? "open" : ""}>
+            <tr className={open?.id === sign.id ? "open" : ""}>
               <td>
                 <b>{sign.id}</b>
               </td>
@@ -130,6 +134,10 @@ export function SignsPage({ site, find: first }: { site: Site; find: string }) {
               </td>
               <td>
                 {distance(sign.positionM)} <small>{site.names(sign.corridor.id)}</small>
+              </td>
+              <td>
+                {sign.group.filter((id) => id !== sign.id).join(", ") || "–"}
+                {sign.byHand && <small> set by hand</small>}
               </td>
               <td>{cabinet}</td>
               <td>{said(wants.value)}</td>
@@ -149,21 +157,91 @@ export function SignsPage({ site, find: first }: { site: Site; find: string }) {
                 </span>
               </td>
               <td className="actions">
-                <button type="button" aria-expanded={open === sign.id} onClick={() => setOpen(open === sign.id ? undefined : sign.id)}>
-                  {open === sign.id ? "Close" : "Set by hand"}
+                {sign.kind === "speed" && (
+                  <button type="button" aria-expanded={open?.id === sign.id && open.what === "group"} onClick={() => toggle(sign.id, "group")}>
+                    Group
+                  </button>
+                )}
+                <button type="button" aria-expanded={open?.id === sign.id && open.what === "hand"} onClick={() => toggle(sign.id, "hand")}>
+                  Set by hand
                 </button>
               </td>
             </tr>
-            {open === sign.id && (
+            {open?.id === sign.id && (
               <tr className="open">
-                <td colSpan={9}>
-                  <Override site={site} sign={sign} />
+                <td colSpan={10}>
+                  {open.what === "group" ? (
+                    <GroupEditor key={sign.group.join()} site={site} sign={sign} />
+                  ) : (
+                    <Override site={site} sign={sign} />
+                  )}
                 </td>
               </tr>
             )}
           </Fragment>
         ))}
       </Table>
+    </div>
+  );
+}
+
+/** Which speed signs act together with this one (spec 036). */
+function GroupEditor({ site, sign }: { site: Site; sign: Sign }) {
+  const [together, setTogether] = useState(sign.group);
+  const { busy, act, note } = useAction(site);
+  const near = around(site.signs, sign).filter(
+    (other, i) => together.includes(other.id) || (i < 8 && Math.abs(other.positionM - sign.positionM) <= METRES_NEAR),
+  );
+  const chosen = [sign, ...near].filter((other) => together.includes(other.id)).sort((a, b) => a.positionM - b.positionM);
+  const ids = chosen.map((other) => other.id);
+  const changed = ids.length !== sign.group.length || ids.some((id) => !sign.group.includes(id));
+  if (!site.road.canChangeGroups) {
+    return (
+      <div className="override">
+        <p>
+          The servers of this installation cannot write a version of the road themselves. An administrator changes a group
+          with this command, which makes a new version. <code>ungroup</code> goes back to the distance.
+        </p>
+        <code>caudalis config group {sign.group.join(" ")}</code>
+      </div>
+    );
+  }
+  return (
+    <div className="override">
+      <p>
+        Signs that act together are given the same limit by every plan. Each is still a device of its own. These are the
+        nearest on {site.names(sign.corridor.id)}. Only an administrator can change this, and plans in force stay as they are.
+      </p>
+      <div className="picker" role="group" aria-label={`Signs that act together with ${sign.id}`}>
+        {near.map((other) => {
+          const away = other.positionM - sign.positionM;
+          return (
+            <label key={other.id} className="check">
+              <input
+                type="checkbox"
+                checked={together.includes(other.id)}
+                onChange={(event) =>
+                  setTogether(event.target.checked ? [...together, other.id] : together.filter((id) => id !== other.id))
+                }
+              />{" "}
+              {other.id}{" "}
+              <small>
+                {away === 0 ? "at the same place" : `${distance(Math.abs(away))} ${away < 0 ? "before" : "after"}`}
+              </small>
+            </label>
+          );
+        })}
+        {near.length === 0 && <span>No other speed sign is within {distance(METRES_NEAR)}.</span>}
+      </div>
+      <div className="do">
+        <button type="button" className="main" disabled={busy || !changed} onClick={() => void act(() => site.api.setGroup(ids))}>
+          {ids.length > 1 ? `Group ${ids.join(" + ")}` : `${sign.id} acts alone`}
+        </button>
+        <button type="button" disabled={busy || !sign.byHand} onClick={() => void act(() => site.api.setGroup([sign.id], true))}>
+          Go back to the distance
+        </button>
+      </div>
+      {note}
     </div>
   );
 }
@@ -338,10 +416,13 @@ export function ServersPage({ site }: { site: Site }) {
   );
 }
 
-export function IncidentsPage({ site, edit }: { site: Site; edit: (plan: string) => void }) {
+export function IncidentsPage({ site, onMap }: { site: Site; onMap: (request: Request) => void }) {
   const { view, names, road } = site;
   const { busy, act, note } = useAction(site);
-  const lanes = (corridor: string) => road.corridors.find((c) => c.id === corridor)?.lanes ?? 0;
+  const lanes = (corridor: string, positionM: number) => {
+    const on = road.corridors.find((c) => c.id === corridor);
+    return on ? lanesAt(on, positionM) : 0;
+  };
   const plansOf = (incident: string) => view.plans.filter((p) => p.plan?.incidentId === incident);
   const rows = view.incidents.flatMap(({ corridor, incident }) => {
     if (!incident) return [];
@@ -349,7 +430,7 @@ export function IncidentsPage({ site, edit }: { site: Site; edit: (plan: string)
     return (plans.length > 0 ? plans : [undefined]).map((entry) => ({ corridor, incident, entry }));
   });
   const lonely = view.plans.filter((p) => !view.incidents.some((i) => i.incident?.incidentId === p.plan?.incidentId));
-  const end = (plan: string) => act(() => endPlan(site, plan), "Ended. The signs go back to their usual values.");
+  const end = (plan: string) => onMap({ what: "end", plan });
   return (
     <div className="content">
       <p className="lead">
@@ -366,7 +447,7 @@ export function IncidentsPage({ site, edit }: { site: Site; edit: (plan: string)
               <td>
                 {distance(incident.positionM)} <small>{names(corridor)}</small>
               </td>
-              <td>{sentence(lanesBlocked(incident.blockedLanes, lanes(corridor)))}</td>
+              <td>{sentence(lanesBlocked(incident.blockedLanes, lanes(corridor, incident.positionM)))}</td>
               <td>{entry?.plan?.planId ?? "None"}</td>
               <td>{entry?.plan?.signs.length ?? 0}</td>
               <td className={entry?.progress === "PLAN_PROGRESS_PARTIAL" ? "error" : ""}>
@@ -375,11 +456,11 @@ export function IncidentsPage({ site, edit }: { site: Site; edit: (plan: string)
               <td className="actions">
                 {entry?.plan ? (
                   <>
-                    <button type="button" disabled={busy} onClick={() => edit(entry.plan!.planId)}>
+                    <button type="button" disabled={busy} onClick={() => onMap({ what: "change", plan: entry.plan!.planId })}>
                       Change
                     </button>
-                    <button type="button" disabled={busy} onClick={() => void end(entry.plan!.planId)}>
-                      End
+                    <button type="button" disabled={busy} onClick={() => end(entry.plan!.planId)}>
+                      End…
                     </button>
                   </>
                 ) : (
@@ -397,8 +478,8 @@ export function IncidentsPage({ site, edit }: { site: Site; edit: (plan: string)
               <td>{entry.plan?.signs.length}</td>
               <td>{progressText(entry)}</td>
               <td className="actions">
-                <button type="button" disabled={busy} onClick={() => void end(entry.plan!.planId)}>
-                  End
+                <button type="button" disabled={busy} onClick={() => end(entry.plan!.planId)}>
+                  End…
                 </button>
               </td>
             </tr>
@@ -437,9 +518,145 @@ export function AlarmsPage({ site }: { site: Site }) {
   );
 }
 
-export function RoadPage({ site }: { site: Site }) {
-  const { road, map, names, view } = site;
+/** What there is on a part of a corridor. */
+interface Part {
+  corridor: Corridor;
+  fromM: number;
+  toM: number;
+}
+
+const listed = (values: number[]) => values.filter((value, i) => value !== values[i - 1]).join(" → ");
+
+/** The cells that every row of the road has, for one part or for several. */
+function PartCells({ parts, longM }: { parts: Part[]; longM?: number }) {
+  const one = parts.length === 1 ? parts[0] : undefined;
+  const lengthM = longM ?? parts.reduce((sum, part) => sum + part.toM - part.fromM, 0);
+  const lanes = parts.flatMap(({ corridor, fromM, toM }) => stretches(corridor, fromM, toM).map((part) => part.lanes));
+  const limits = parts.flatMap(({ corridor, fromM, toM }) => [
+    normalAt(corridor, fromM),
+    ...corridor.limits.filter((limit) => limit.positionM > fromM && limit.positionM < toM).map((limit) => limit.kmh),
+  ]);
+  const range = (values: number[]) => {
+    const [least, most] = [Math.min(...values), Math.max(...values)];
+    return least === most ? `${least}` : `${least} to ${most}`;
+  };
+  const gantries = parts.flatMap(({ corridor, fromM, toM }) =>
+    corridor.gantries.filter(({ positionM }) => positionM >= fromM && positionM < toM),
+  );
+  const sum = (count: (gantry: Corridor["gantries"][number]) => number) => gantries.reduce((all, g) => all + count(g), 0);
+  return (
+    <>
+      <td className="when">{one ? `${distance(one.fromM)} to ${distance(one.toM)}` : "–"}</td>
+      <td className="when">{distance(lengthM)}</td>
+      <td>{one ? listed(lanes) : range(lanes)}</td>
+      <td>{one ? listed(limits) : range(limits)}</td>
+      <td>{sum((g) => g.speeds.length) || "–"}</td>
+      <td>{sum((g) => g.lanes.length) || "–"}</td>
+      <td>{sum((g) => (g.message ? 1 : 0)) || "–"}</td>
+    </>
+  );
+}
+
+/** The road, its carriageways, and their segments with the ramps that join there. */
+export function RoadPage({ site, onMap }: { site: Site; onMap: (request: Request) => void }) {
+  const { road, map, view } = site;
+  const [closed, setClosed] = useState<Set<string>>(new Set());
   const version = view.status?.road;
+  const wholeOf = (corridor: Corridor): Part => {
+    const positions = map.get(corridor.id)?.positions;
+    return { corridor, fromM: positions?.[0] ?? 0, toM: positions?.at(-1) ?? 0 };
+  };
+  const roads = new Map<string, { corridor: Corridor; line?: Line }[]>();
+  for (const corridor of road.corridors) {
+    const line = map.get(corridor.id);
+    const name = line?.road || "Other roads";
+    roads.set(name, [...(roads.get(name) ?? []), { corridor, line }]);
+  }
+  const show = (name: string, parts: Part[]) => (
+    <td className="actions">
+      <button
+        type="button"
+        onClick={() =>
+          onMap({
+            what: "show",
+            name,
+            // Enough places to see a bend.
+            places: parts.flatMap(({ corridor, fromM, toM }) =>
+              Array.from({ length: 11 }, (_, i) => ({
+                corridor: corridor.id,
+                positionM: Math.round(fromM + ((toM - fromM) * i) / 10),
+              })),
+            ),
+          })
+        }
+      >
+        Show on the map
+      </button>
+    </td>
+  );
+  const folder = (id: string, name: string, more: string) => {
+    const open = !closed.has(id);
+    const change = () => {
+      const next = new Set(closed);
+      if (open) next.add(id);
+      else next.delete(id);
+      setClosed(next);
+    };
+    return (
+      <button type="button" className="folder" aria-expanded={open} onClick={change}>
+        <i aria-hidden="true">{open ? "▾" : "▸"}</i> <b>{name}</b> <small>{more}</small>
+      </button>
+    );
+  };
+  const rowsOf = (corridor: Corridor, line: Line | undefined, ramps: Corridor[]): ReactNode[] => {
+    const whole = wholeOf(corridor);
+    const name = line?.name ?? corridor.id;
+    const starts = line?.segments ?? [];
+    const segments = starts.map((segment, i) => ({ ...segment, toM: starts[i + 1]?.fromM ?? whole.toM }));
+    const rampRow = (ramp: Corridor) => {
+      const name = map.get(ramp.id)?.name ?? ramp.id;
+      return (
+        <tr key={ramp.id} className="ramp">
+          <td className="deep">
+            {name} <small>joins at {distance(ramp.joins!.positionM)}</small>
+          </td>
+          <PartCells parts={[wholeOf(ramp)]} />
+          {show(name, [wholeOf(ramp)])}
+        </tr>
+      );
+    };
+    const joinsIn = (fromM: number, toM: number) =>
+      ramps
+        .filter(({ joins }) => joins!.positionM >= fromM && joins!.positionM < toM)
+        .sort((a, b) => a.joins!.positionM - b.joins!.positionM);
+    const placed = new Set(segments.flatMap(({ fromM, toM }) => joinsIn(fromM, toM)));
+    const reach = corridor.maxDistanceM ? `, plans reach back ${distance(corridor.maxDistanceM)}` : "";
+    return [
+      <tr key={corridor.id} className="way-row">
+        <td className="child">
+          {folder(corridor.id, name, `${segments.length} segments, ${ramps.length} on-ramps${reach}`)}
+        </td>
+        <PartCells parts={[whole]} />
+        {show(name, [whole])}
+      </tr>,
+      ...(closed.has(corridor.id)
+        ? []
+        : [
+            ...segments.flatMap((segment) => {
+              const part = { corridor, fromM: segment.fromM, toM: segment.toM };
+              return [
+                <tr key={`${corridor.id} ${segment.fromM}`}>
+                  <td className="deep">{segment.name}</td>
+                  <PartCells parts={[part]} />
+                  {show(`${segment.name}, ${name}`, [part])}
+                </tr>,
+                ...joinsIn(segment.fromM, segment.toM).map(rampRow),
+              ];
+            }),
+            ...ramps.filter((ramp) => !placed.has(ramp)).map(rampRow),
+          ]),
+    ];
+  };
   return (
     <div className="content">
       <p className="lead">
@@ -449,29 +666,28 @@ export function RoadPage({ site }: { site: Site }) {
       </p>
       {version?.problem && <p className="error">{version.problem}</p>}
       <Table
-        heads={["Road", "Length", "Lanes", "Usual limits", "Places with signs", "Signs", "Slow-down reaches", "Joins"]}
+        heads={["Road", "From and to", "Length", "Lanes", "Usual limits", "Speed signs", "Lane signs", "Message signs", ""]}
         none="There is no road."
       >
-        {road.corridors.map((corridor) => (
-          <tr key={corridor.id}>
-            <td>
-              <b>{names(corridor.id)}</b> <small>{corridor.id}</small>
-            </td>
-            <td>{distance(map.get(corridor.id)?.positions.at(-1) ?? 0)}</td>
-            <td>{corridor.lanes}</td>
-            <td>
-              {[corridor.normalKmh, ...corridor.limits.map((limit) => limit.kmh)]
-                .filter((kmh, i, all) => kmh !== all[i - 1])
-                .join(" → ")}
-            </td>
-            <td>{corridor.gantries.length}</td>
-            <td>{corridor.gantries.reduce((sum, gantry) => sum + signsOf(gantry).length, 0)}</td>
-            <td>{corridor.maxDistanceM ? distance(corridor.maxDistanceM) : "No limit"}</td>
-            <td>
-              {corridor.joins ? `${names(corridor.joins.corridor)} at ${distance(corridor.joins.positionM)}` : "–"}
-            </td>
-          </tr>
-        ))}
+        {[...roads].flatMap(([name, corridors]) => {
+          const ids = new Set(corridors.map(({ corridor }) => corridor.id));
+          const isRamp = ({ joins }: Corridor) => joins !== undefined && joins !== null && ids.has(joins.corridor);
+          const ways = corridors.filter(({ corridor }) => !isRamp(corridor));
+          const rampsOf = (id: string) =>
+            corridors.map(({ corridor }) => corridor).filter((ramp) => isRamp(ramp) && ramp.joins!.corridor === id);
+          const wholes = ways.map(({ corridor }) => wholeOf(corridor));
+          return [
+            <tr key={name} className="road-row">
+              <td>{folder(name, name, ways.length === 2 ? "both carriageways" : `${ways.length} carriageways`)}</td>
+              <PartCells
+                parts={corridors.map(({ corridor }) => wholeOf(corridor))}
+                longM={Math.max(...wholes.map(({ fromM, toM }) => toM - fromM))}
+              />
+              {show(name, wholes)}
+            </tr>,
+            ...(closed.has(name) ? [] : ways.flatMap(({ corridor, line }) => rowsOf(corridor, line, rampsOf(corridor.id)))),
+          ];
+        })}
       </Table>
     </div>
   );

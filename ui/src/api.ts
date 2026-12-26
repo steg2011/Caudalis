@@ -1,6 +1,8 @@
 // The operator API (spec 008) as protobuf JSON: what this interface uses of it. The messages are
 // in crates/proto/proto/caudalis/api/v1/api.proto.
 
+import { roadOf } from "./road";
+
 export type LaneState =
   | "LANE_STATE_UNSPECIFIED"
   | "LANE_STATE_OPEN"
@@ -70,8 +72,14 @@ export interface Incident {
   };
 }
 
+export interface PlanSigns {
+  planId: string;
+  incidentId: string;
+  signs: { deviceId: string; claim?: PlanValue }[];
+}
+
 export interface Plan {
-  plan?: { planId: string; incidentId: string; signs: { deviceId: string; claim?: PlanValue }[] };
+  plan?: PlanSigns;
   progress: string;
   missing: string[];
 }
@@ -93,11 +101,29 @@ export interface View {
   alarms: Alarm[];
 }
 
+export interface SpeedSign {
+  deviceId: string;
+  /** Where it stands itself. */
+  positionM: number;
+}
+
+/** The signs at one place. */
 export interface Gantry {
   positionM: number;
-  speed: string;
+  /** The speed signs that act together here, from left to right. */
+  speeds: SpeedSign[];
+  /** An administrator has put them together, or apart. */
+  byHand: boolean;
   message: string;
   lanes: { lane: number; deviceId: string }[];
+}
+
+/** From here on there are so many lanes. */
+export interface LaneChange {
+  positionM: number;
+  lanes: number;
+  /** Those that begin or end are on the left. */
+  onLeft: boolean;
 }
 
 export interface Corridor {
@@ -105,7 +131,9 @@ export interface Corridor {
   normalKmh: number;
   limits: { positionM: number; kmh: number }[];
   maxStepKmh: number;
+  /** At the start. */
   lanes: number;
+  laneChanges: LaneChange[];
   maxDistanceM?: number;
   gantries: Gantry[];
   joins?: { lengthM: number; corridor: string; positionM: number };
@@ -113,7 +141,26 @@ export interface Corridor {
 
 export interface Road {
   version: string;
+  canChangeGroups: boolean;
   corridors: Corridor[];
+}
+
+/** What the platform says about the road. `roadOf` puts it together with the layout. */
+export interface RoadAnswer {
+  version: string;
+  corridors: (Omit<Corridor, "laneChanges" | "gantries"> & {
+    gantries: (Omit<Gantry, "speeds" | "byHand"> & { speed: string })[];
+  })[];
+}
+
+export interface Layout {
+  version: string;
+  corridors: {
+    id: string;
+    laneChanges: LaneChange[];
+    groups: { positionM: number; signs: SpeedSign[]; byHand: boolean }[];
+  }[];
+  canChangeGroups: boolean;
 }
 
 export interface Conflict {
@@ -244,7 +291,16 @@ export class Api {
   }
 
   view = () => this.ask<View>("GET", "/v1/view");
-  road = () => this.ask<Road>("GET", "/v1/road");
+  road = async (): Promise<Road> => {
+    const [road, layout] = await Promise.all([
+      this.ask<RoadAnswer>("GET", "/v1/road"),
+      this.ask<Layout>("GET", "/v1/layout"),
+    ]);
+    return roadOf(road, layout);
+  };
+  /** These speed signs act together from now on, or the one of them alone. */
+  setGroup = (deviceIds: string[], byDistance = false) =>
+    this.ask<{ version: string }>("PUT", "/v1/groups", { deviceIds, byDistance });
   cabinets = () => this.ask<{ cabinets: Cabinet[] }>("GET", "/v1/cabinets");
   nodes = () => this.ask<{ nodes: SiteNode[] }>("GET", "/v1/nodes");
   propose = (wanted: Adjusted) => this.ask<Proposal>("POST", "/v1/adjustments", wanted);

@@ -1,10 +1,11 @@
 import { expect, test } from "vitest";
 import type { Device, OutputValue, Road, Slots } from "./api";
 import { gantryKey } from "./RoadMap";
-import { beside, catalog, health, requested } from "./signs";
+import { around, catalog, health, requested } from "./signs";
 
 const road: Road = {
   version: "1",
+  canChangeGroups: false,
   corridors: [
     {
       id: "a",
@@ -12,18 +13,29 @@ const road: Road = {
       limits: [{ positionM: 500, kmh: 80 }],
       maxStepKmh: 20,
       lanes: 2,
+      laneChanges: [],
       gantries: [
         {
           positionM: 600,
-          speed: "s",
+          speeds: [{ deviceId: "s", positionM: 600 }],
+          byHand: false,
           message: "m",
           lanes: [
             { lane: 2, deviceId: "l2" },
             { lane: 1, deviceId: "l1" },
           ],
         },
-        { positionM: 700, speed: "left", message: "", lanes: [] },
-        { positionM: 700, speed: "right", message: "", lanes: [] },
+        {
+          positionM: 700,
+          speeds: [
+            { deviceId: "left", positionM: 700 },
+            { deviceId: "right", positionM: 760 },
+          ],
+          byHand: true,
+          message: "",
+          lanes: [],
+        },
+        { positionM: 700, speeds: [{ deviceId: "alone", positionM: 700 }], byHand: true, message: "", lanes: [] },
       ],
     },
   ],
@@ -37,14 +49,16 @@ const device = (slots: Partial<Slots>, output: OutputValue, rest = {}): Device =
 const plan = (planId: string, value: OutputValue, distanceM = 0) => ({ claim: { planId, priority: 0, distanceM }, value });
 
 test("every sign is found with its lane and its usual limit", () => {
-  expect([...signs.keys()]).toEqual(["l1", "l2", "s", "m", "left", "right"]);
+  expect([...signs.keys()]).toEqual(["l1", "l2", "s", "m", "left", "right", "alone"]);
   expect(signs.get("l2")).toMatchObject({ kind: "lane", lane: 2, normalKmh: 80 });
 });
 
-test("two speed signs at one place are two signs", () => {
-  expect(beside(signs, signs.get("left")!)).toEqual(["right"]);
-  expect(beside(signs, signs.get("s")!)).toEqual([]);
-  expect(beside(signs, signs.get("l1")!)).toEqual([]);
+test("speed signs that act together are still signs of their own, each at its place", () => {
+  expect(signs.get("left")).toMatchObject({ positionM: 700, group: ["left", "right"], byHand: true });
+  expect(signs.get("right")).toMatchObject({ positionM: 760, group: ["left", "right"] });
+  expect(signs.get("s")!.group).toEqual(["s"]);
+  expect(signs.get("l1")!.group).toEqual([]);
+  expect(around(signs, signs.get("right")!).map((sign) => sign.id)).toEqual(["left", "alone", "s"]);
   const keys = road.corridors[0]!.gantries.map((gantry) => gantryKey("a", gantry));
   expect(new Set(keys).size).toBe(3);
 });

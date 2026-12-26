@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use caudalis_control::{Corridor, Gantry, Join, Plate, RoadModel, StaticSign};
+use caudalis_control::{Corridor, Gantry, Join, LaneChange, Plate, RoadModel, Side, StaticSign};
 use caudalis_gateway::Routes;
 use caudalis_host::{BadSettings, Line, Once, read_settings, token};
 use caudalis_proto::{CorridorId, DeviceId};
+
+use crate::groups::Groups;
 
 /// Reads the road and the wiring of its devices (spec 009, A3).
 /// `deploy/config/road.conf` explains each line.
@@ -15,6 +17,7 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
     let mut placed: Vec<(DeviceId, Line)> = Vec::new();
     // Every ramp, and the line that says where it leads.
     let mut ramps: Vec<(CorridorId, Line)> = Vec::new();
+    let mut groups = Groups::default();
     for line in read_settings(text)? {
         match line.key() {
             "version" => {
@@ -30,6 +33,7 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
                     limits: BTreeMap::new(),
                     max_distance_m: None,
                     joins: None,
+                    lane_changes: BTreeMap::new(),
                     static_signs: Vec::new(),
                     gantries: Vec::new(),
                     stations: Default::default(),
@@ -46,6 +50,36 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
                 if corridor.limits.insert(from, kmh).is_some() {
                     return Err(line.wrong("a second limit from one place on"));
                 }
+            }
+            "lanes" => {
+                let [id, from, lanes, side] = line.exactly()?;
+                let corridor = corridor(&mut road, &line, id)?;
+                if !corridor.gantries.is_empty() {
+                    return Err(line.wrong("put this before the signs of the corridor"));
+                }
+                let side = match side {
+                    "left" => Side::Left,
+                    "right" => Side::Right,
+                    _ => return Err(line.wrong(format!("{side:?}: use left or right"))),
+                };
+                let lanes = match line.parse(lanes)? {
+                    0 => return Err(line.wrong("zero makes no sense here")),
+                    lanes => lanes,
+                };
+                let (from, change) = (line.parse(from)?, LaneChange { lanes, side });
+                if corridor.lane_changes.insert(from, change).is_some() {
+                    return Err(line.wrong("a second change of the lanes at one place"));
+                }
+            }
+            "group-within" => {
+                once.check(&line)?;
+                groups.within_m = Some(line.only()?);
+            }
+            "group" => {
+                let ([], signs) = line.first()?;
+                let signs = signs.iter().map(|sign| Ok(identifier(&line, sign)?.into()));
+                let signs = signs.collect::<Result<_, BadSettings>>()?;
+                groups.by_hand.push((signs, line));
             }
             "max-distance" => {
                 let [id, metres] = line.exactly()?;
@@ -86,7 +120,7 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
             "gantry" => {
                 let ([id, position], signs) = line.first()?;
                 let corridor = corridor(&mut road, &line, id)?;
-                let gantry = gantry(&line, position, signs, corridor.lanes)?;
+                let gantry = gantry(&line, position, signs, corridor)?;
                 let signs = gantry.speed.iter().chain(&gantry.message);
                 let signs = signs.chain(gantry.lanes.values()).cloned();
                 placed.extend(signs.map(|sign| (sign, line.clone())));
@@ -139,6 +173,7 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
             problem: format!("{device} is wired, but not on any road"),
         });
     }
+    groups.apply(&mut road)?;
     for (id, line) in &ramps {
         check_ramp(&road, id, line)?;
     }
@@ -166,6 +201,7 @@ fn check_ramp(road: &RoadModel, id: &CorridorId, line: &Line) -> Result<(), BadS
     let places = gantries.chain(signs).chain(ramp.stations.values().copied());
     let mut places = places
         .chain(ramp.limits.keys().copied())
+        .chain(ramp.lane_changes.keys().copied())
         .chain(ramps.map(|join| join.position_m));
     if let Some(place) = places.find(|place| *place > end) {
         return Err(line.wrong(format!("something is at {place}, after the end of {id}")));
@@ -218,11 +254,17 @@ fn corridor<'a>(
 }
 
 /// `speed ID`, `message ID` and `lane NUMBER ID`, in any order. Several speed signs stand from left to right (spec 035).
-fn gantry(line: &Line, position: &str, signs: &[String], lanes: u8) -> Result<Gantry, BadSettings> {
+fn gantry(
+    line: &Line,
+    position: &str,
+    signs: &[String],
+    corridor: &Corridor,
+) -> Result<Gantry, BadSettings> {
     let mut gantry = Gantry {
         position_m: line.parse(position)?,
         ..Gantry::default()
     };
+    let lanes = corridor.lanes_at(gantry.position_m);
     let mut words = signs.iter().map(String::as_str);
     while let Some(kind) = words.next() {
         let mut next = || words.next().ok_or_else(|| line.wrong("a sign is missing"));
@@ -306,6 +348,21 @@ mod tests {
             ("limit n 100 0", "zero"),
             ("limit s 100 80", "no corridor s"),
             ("limit n 100 80\nlimit n 100 90", "line 4: limit: a second"),
+            ("lanes n 100 0 left", "zero"),
+            ("lanes n 100 1 middle", "use left or right"),
+            ("lanes n 100 1 left\nlanes n 100 2 left", "second change"),
+            (
+                "lanes n 100 1 left\ngantry n 100 lane 2 l\nfield-processor f l",
+                "no lane 2",
+            ),
+            (
+                "gantry n 100 lane 2 l\nlanes n 100 1 left\nfield-processor f l",
+                "before the signs",
+            ),
+            (
+                "corridor m 100 20 2\njoins m 5 n 5\nlanes m 6 1 left",
+                "at 6, after the end of m",
+            ),
             ("max-distance n 0", "zero"),
             ("max-distance n 5\nmax-distance n 6", "one already"),
             ("joins n 5 m 5", "no corridor m"),
@@ -353,7 +410,15 @@ mod tests {
     #[test]
     fn the_optional_lines_of_the_example_are_read() {
         let example = include_str!("../../../deploy/config/road.conf");
-        let known = ["limit ", "max-distance ", "corridor ", "joins ", "static "];
+        let known = [
+            "limit ",
+            "max-distance ",
+            "corridor ",
+            "joins ",
+            "static ",
+            "lanes ",
+            "group",
+        ];
         let lines = example.lines().map(|line| {
             let hidden = line.strip_prefix('#').unwrap_or(line);
             let used = known.iter().any(|key| hidden.starts_with(key));
@@ -387,7 +452,7 @@ mod tests {
         #[test]
         fn no_file_makes_it_panic(
             lines in proptest::collection::vec(
-                "(version|corridor|gantry|station|field-processor|limit|joins|static|max-distance)( n| [0-9]{1,12}| speed| lane| s| \"\")*",
+                "(version|corridor|gantry|station|field-processor|limit|joins|static|max-distance|lanes|group|group-within)( n| [0-9]{1,12}| speed| lane| left| s| \"\")*",
                 0..10,
             )
         ) {

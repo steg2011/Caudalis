@@ -18,6 +18,7 @@ caudalis-core.workspace = true
 caudalis-fp-agent.workspace = true
 caudalis-host.workspace = true
 caudalis-node.workspace = true
+caudalis-noded.workspace = true
 caudalis-proto.workspace = true
 caudalis-sim.workspace = true
 tokio = { workspace = true, features = ["sync"] }

@@ -11,6 +11,7 @@ const road: Corridor = {
   ],
   maxStepKmh: 20,
   lanes: 3,
+  laneChanges: [],
   gantries: [],
 };
 

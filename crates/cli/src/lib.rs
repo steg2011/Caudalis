@@ -32,6 +32,8 @@ pub const USAGE: &str = "usage: caudalis [--settings FILE] COMMAND
   upgrade                which step of an upgrade comes next. Changes nothing
 
   config add FILE NOTE   check a road.conf and add it as a new version
+  config group SIGN...   add a version in which these speed signs act together, or the one alone
+  config ungroup SIGN... add a version in which the distance decides about them again
   config list            every version, and which site is to run which
   config show VERSION    the text of a version
   config stage VERSION   give a version to the site that is not in control

@@ -6,19 +6,20 @@ use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{CorridorId, DeviceId, IncidentId, PlanId};
 
 use crate::adjust::by_hand;
+use crate::lanes::Lanes;
 use crate::{Changes, Corridor, Gantry, Reason, RoadModel, Warning, Working};
 
 /// What has happened on the road.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IncidentKind {
     /// A collision.
-    Accident,
+    Collision,
     /// A vehicle that has stopped.
     Breakdown,
     /// Work on the road.
     Roadworks,
     /// Slow or standing traffic.
-    Queue,
+    Congestion,
 }
 
 /// Something that calls for a response plan.
@@ -62,10 +63,10 @@ impl Default for PlanRules {
     /// Placeholders, to be replaced by the road authority's own table.
     fn default() -> Self {
         let responses = [
-            (IncidentKind::Accident, 40, 40, "ACCIDENT"),
+            (IncidentKind::Collision, 40, 40, "COLLISION"),
             (IncidentKind::Breakdown, 30, 60, "BROKEN DOWN VEHICLE"),
             (IncidentKind::Roadworks, 20, 60, "ROADWORKS"),
-            (IncidentKind::Queue, 10, 80, "QUEUE"),
+            (IncidentKind::Congestion, 10, 80, "CONGESTION"),
         ];
         let responses = responses.map(|(kind, priority, speed_kmh, text)| {
             let text = text.to_owned();
@@ -272,64 +273,6 @@ fn propose(state: &PlanState, incident: Incident, changes: Changes) -> Proposal 
     by_hand(state, &mut proposal);
     proposal.conflicts = conflicts(state, &proposal.devices);
     proposal
-}
-
-/// What the signs over the blocked lanes do. Each lane is closed at the nearest sign over it that
-/// works, and traffic is told to leave it at the one before that. Neither may be too far away.
-struct Lanes<'a> {
-    /// The signs that this decides, with what they show. `None` if they are too far away. Those that
-    /// do not work are among them.
-    signs: BTreeMap<&'a DeviceId, Option<(LaneState, Reason)>>,
-    /// Where traffic meets the first cross.
-    first_cross_m: Option<u32>,
-    warnings: Vec<Warning>,
-}
-
-impl<'a> Lanes<'a> {
-    fn new(corridor: &'a Corridor, incident: &Incident, unavailable: &BTreeSet<DeviceId>) -> Self {
-        let mut lanes = Self {
-            signs: BTreeMap::new(),
-            first_cross_m: None,
-            warnings: Vec::new(),
-        };
-        let upstream = corridor.upstream_of(incident.position_m);
-        for lane in &incident.blocked_lanes {
-            let arrow = way_out(*lane, corridor.lanes, &incident.blocked_lanes);
-            let closed = (LaneState::Closed, Reason::ClosesLane(*lane));
-            let arrow = arrow.map(|arrow| (arrow, Reason::LeavesLane(*lane)));
-            let mut states = [Some(closed), arrow].into_iter().flatten();
-            let mut next = states.next();
-            for gantry in &upstream {
-                let Some((state, reason)) = next else { break };
-                let Some(sign) = gantry.lanes.get(lane) else {
-                    continue;
-                };
-                let distance_m = incident.position_m - gantry.position_m;
-                if corridor
-                    .max_distance_m
-                    .is_some_and(|most| distance_m > most)
-                {
-                    lanes.signs.insert(sign, None);
-                    break;
-                }
-                lanes.signs.insert(sign, Some((state, reason)));
-                if unavailable.contains(sign) {
-                    continue;
-                }
-                if state == LaneState::Closed {
-                    let first = lanes.first_cross_m.unwrap_or(gantry.position_m);
-                    lanes.first_cross_m = Some(first.min(gantry.position_m));
-                }
-                next = states.next();
-            }
-            let (corridor, lane) = (incident.corridor.clone(), *lane);
-            lanes.warnings.extend(next.map(|(state, _)| match state {
-                LaneState::Closed => Warning::LaneNotClosed { corridor, lane },
-                _ => Warning::NoMergeArrow { corridor, lane },
-            }));
-        }
-        lanes
-    }
 }
 
 /// How the signs respond to an incident.
@@ -627,18 +570,6 @@ impl Draft<'_> {
         self.devices.insert(sign.clone(), proposed);
         true
     }
-}
-
-/// The arrow towards the nearest open lane, or the one on the left if two are as near.
-/// `None` if there is no open lane.
-pub(crate) fn way_out(lane: u8, lanes: u8, blocked: &BTreeSet<u8>) -> Option<LaneState> {
-    let open = (1..=lanes).filter(|other| !blocked.contains(other));
-    let nearest = open.min_by_key(|other| (other.abs_diff(lane), *other))?;
-    Some(if nearest < lane {
-        LaneState::MergeLeft
-    } else {
-        LaneState::MergeRight
-    })
 }
 
 /// Rounded to 100 m, as a driver would read it.

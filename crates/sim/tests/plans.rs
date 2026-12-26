@@ -40,20 +40,20 @@ fn corridor_with(change: impl FnOnce(&mut WorldConfig)) -> World {
     world
 }
 
-fn accident(id: &str, position_m: u32, lane: u8) -> Incident {
+fn collision(id: &str, position_m: u32, lane: u8) -> Incident {
     Incident {
         id: id.into(),
-        kind: IncidentKind::Accident,
+        kind: IncidentKind::Collision,
         corridor: fixture::CORRIDOR.into(),
         position_m,
         blocked_lanes: [lane].into(),
     }
 }
 
-/// An accident in lane 3 between gantries 8 and 9, and the plan for it confirmed.
+/// A collision in lane 3 between gantries 8 and 9, and the plan for it confirmed.
 fn respond(world: &mut World) -> (Proposal, PlanId) {
     let node = world.controller().unwrap();
-    let (id, proposal) = world.propose(&node, accident("i1", 4_200, 3)).unwrap();
+    let (id, proposal) = world.propose(&node, collision("i1", 4_200, 3)).unwrap();
     let plan = world.confirm(&node, id, false).unwrap();
     (proposal, plan)
 }
@@ -92,7 +92,7 @@ fn status(world: &World, plan: &PlanId) -> Option<PlanStatus> {
 fn inv_32_a_detection_alone_sends_nothing() {
     let mut world = corridor();
     for node in all_nodes() {
-        assert!(world.propose(&node, accident("i1", 4_200, 3)).is_ok());
+        assert!(world.propose(&node, collision("i1", 4_200, 3)).is_ok());
     }
     world.run_for(seconds(30));
     assert_eq!(issued(&world).len(), 0);
@@ -145,7 +145,7 @@ fn inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed() {
 fn inv_19_the_alarm_names_every_sign_that_has_not_confirmed() {
     let mut world = corridor();
     let node = world.controller().unwrap();
-    let (id, proposal) = world.propose(&node, accident("i1", 4_200, 3)).unwrap();
+    let (id, proposal) = world.propose(&node, collision("i1", 4_200, 3)).unwrap();
     // fp4 has gantries 7 and 8, fp3 has 5 and 6.
     world.set_cut(&all_nodes(), &["fp4".into()], true);
     for node in all_nodes() {
@@ -221,7 +221,7 @@ fn inv_15_a_restart_in_the_middle_of_a_plan() {
     world.run_for(seconds(5));
     // Whatever fp4 had saved when it crashed is there. The operator sends the rest again.
     let node = world.controller().unwrap();
-    let (id, again) = world.propose(&node, accident("i2", 4_200, 3)).unwrap();
+    let (id, again) = world.propose(&node, collision("i2", 4_200, 3)).unwrap();
     world.confirm(&node, id, true).unwrap();
     world.run_for(seconds(1));
     assert!(shows_plan(&world, &again));
@@ -409,10 +409,10 @@ proptest! {
         incidents in prop::collection::vec((0..4u8, 0..6_000u32, any::<bool>()), 1..8),
     ) {
         let kinds = [
-            IncidentKind::Accident,
+            IncidentKind::Collision,
             IncidentKind::Breakdown,
             IncidentKind::Roadworks,
-            IncidentKind::Queue,
+            IncidentKind::Congestion,
         ];
         let mut state = PlanState { road: fixture::road(), ..PlanState::default() };
         let corridor = state.road.corridors[fixture::CORRIDOR].clone();
@@ -420,7 +420,7 @@ proptest! {
         for (n, (kind, position_m, _)) in incidents.iter().enumerate() {
             let incident = Incident {
                 kind: kinds[usize::from(*kind)],
-                ..accident("i", *position_m, 1)
+                ..collision("i", *position_m, 1)
             };
             let (next, proposals) = step(state, PlanEvent::Incident(incident));
             state = next;
@@ -462,7 +462,7 @@ proptest! {
 fn inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan() {
     let mut world = corridor();
     let node = world.controller().unwrap();
-    let (id, _) = world.propose(&node, accident("i1", 4_700, 3)).unwrap();
+    let (id, _) = world.propose(&node, collision("i1", 4_700, 3)).unwrap();
     let plan = world.confirm(&node, id, false).unwrap();
     world.run_for(seconds(1));
     world.set_cut(&all_nodes(), &["fp4".into()], true);
@@ -539,7 +539,7 @@ fn inv_13_33_a_skipped_sign_that_returns_is_blank_until_the_plan_ends() {
         let returned = |alarm: &Alarm| matches!(alarm, Alarm::SkippedSignReturned { device, .. } if device.as_str() == "s7");
         assert_eq!(alarms(&world).iter().filter(|a| returned(a)).count(), 1);
         let node = world.controller().unwrap();
-        let again = accident("i1", 4_200, 3);
+        let again = collision("i1", 4_200, 3);
         let (id, second) = world.propose(&node, again).unwrap();
         assert!(second.devices.contains_key("s7"));
         let second_plan = world.confirm(&node, id, true).unwrap();

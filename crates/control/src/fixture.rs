@@ -21,6 +21,7 @@ pub fn road() -> RoadModel {
             .map(|lane| (lane, DeviceId::new(format!("l{n}-{lane}"))))
             .collect(),
         message: (n % 3 == 2).then(|| DeviceId::new(format!("m{n}"))),
+        ..Gantry::default()
     };
     let corridor = Corridor {
         normal_kmh: 100,
@@ -29,6 +30,7 @@ pub fn road() -> RoadModel {
         limits: BTreeMap::new(),
         max_distance_m: None,
         joins: None,
+        lane_changes: BTreeMap::new(),
         static_signs: Vec::new(),
         gantries: (1..=10).map(gantry).collect(),
         stations: (1..=10)

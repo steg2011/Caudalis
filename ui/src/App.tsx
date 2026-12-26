@@ -1,7 +1,8 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Api, type Cabinet, Refused, type Road, type View, isDemo } from "./api";
 import { type Line, type MapFile, lines } from "./geometry";
-import { Operations } from "./Operations";
+import { useKept } from "./kept";
+import { Operations, type Request } from "./Operations";
 import { AlarmsPage, CabinetsPage, IncidentsPage, RoadPage, ServersPage, SignsPage } from "./pages";
 import { Simulator } from "./Simulator";
 import { type Sign, catalog, health } from "./signs";
@@ -114,7 +115,8 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
   const [view, setView] = useState<View>();
   const [cabinets, setCabinets] = useState<Cabinet[]>([]);
   const [lost, setLost] = useState(false);
-  const [editing, setEditing] = useState<{ plan: string }>();
+  const [request, setRequest] = useState<Request>();
+  const [wide, setWide] = useKept("pages", true);
   // The map is kept while another page is open, with what was being planned on it.
   const [opened, setOpened] = useState(page === "operations");
 
@@ -127,12 +129,6 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
     if (page === "operations") setOpened(true);
   }, [page]);
 
-  const version = view?.status?.road?.version;
-  useEffect(() => {
-    // Other versions of the road have other signs.
-    setRoad(undefined);
-  }, [version]);
-
   const look = useCallback(async () => {
     // Nobody should take for current what a server that is gone said last.
     const slow = setTimeout(() => setLost(true), SLOW_MS);
@@ -142,8 +138,9 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
         setDemo(isIt);
         setMap(lines((await file.json()) as MapFile));
       }
-      if (!road) setRoad(await api.road());
       const [seen, known] = await Promise.all([api.view(), api.cabinets()]);
+      // Another version of the road has other signs. Until it is here, the pages stay as they are.
+      if (!road || (seen.status?.road && seen.status.road.version !== road.version)) setRoad(await api.road());
       setView(seen);
       setCabinets(known.cabinets);
       setLost(false);
@@ -169,18 +166,14 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
     cabinets: cabinets.filter((c) => c.silent || c.unsaved).length,
   };
 
+  const onMap = (request: Request) => {
+    setRequest(request);
+    location.hash = "/operations";
+  };
   const content = (site: Site): ReactNode => {
     switch (page) {
       case "incidents":
-        return (
-          <IncidentsPage
-            site={site}
-            edit={(plan) => {
-              setEditing({ plan });
-              location.hash = "/operations";
-            }}
-          />
-        );
+        return <IncidentsPage site={site} onMap={onMap} />;
       case "signs":
         return <SignsPage key={find} site={site} find={find} />;
       case "cabinets":
@@ -188,7 +181,7 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
       case "servers":
         return <ServersPage site={site} />;
       case "road":
-        return <RoadPage site={site} />;
+        return <RoadPage site={site} onMap={onMap} />;
       case "alarms":
         return <AlarmsPage site={site} />;
       default:
@@ -197,11 +190,11 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
   };
 
   return (
-    <div className="shell">
+    <div className={wide ? "shell" : "shell narrow"}>
       <nav aria-label="Pages">
-        <h1>Caudalis</h1>
+        <h1>{wide ? "Caudalis" : "C"}</h1>
         {PAGES.filter(([id]) => id !== "simulator" || demo).map(([id, name, icon]) => (
-          <a key={id} href={`#/${id}`} aria-current={page === id ? "page" : undefined}>
+          <a key={id} href={`#/${id}`} title={wide ? undefined : name} aria-label={name} aria-current={page === id ? "page" : undefined}>
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d={icon} />
             </svg>
@@ -209,6 +202,9 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
             {Boolean(counts[id]) && <b className={id === "incidents" ? "count" : "count bad"}>{counts[id]}</b>}
           </a>
         ))}
+        <button type="button" className="fold-pages" aria-expanded={wide} aria-label={wide ? "Hide the names of the pages" : "Show the names of the pages"} title={wide ? "Hide the names of the pages" : "Show the names of the pages"} onClick={() => setWide(!wide)}>
+          {wide ? "« Hide" : "»"}
+        </button>
       </nav>
       <header>
         <h2>{PAGES.find(([id]) => id === page)?.[1]}</h2>
@@ -232,7 +228,7 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
             {site && content(site)}
           </>
         )}
-        {site && opened && <Operations site={site} hidden={page !== "operations"} editing={editing} />}
+        {site && opened && <Operations site={site} hidden={page !== "operations"} request={request} />}
       </div>
     </div>
   );

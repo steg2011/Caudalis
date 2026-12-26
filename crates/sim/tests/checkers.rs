@@ -748,8 +748,7 @@ fn catches_a_step_that_is_too_steep() {
         let gantry = |position_m, sign: &str| Gantry {
             position_m,
             speed: vec![sign.into()],
-            lanes: [].into(),
-            message: None,
+            ..Gantry::default()
         };
         let corridor = |gantries| Corridor {
             gantries,
@@ -760,6 +759,7 @@ fn catches_a_step_that_is_too_steep() {
             limits: std::collections::BTreeMap::new(),
             max_distance_m: None,
             joins: None,
+            lane_changes: [].into(),
             static_signs: Vec::new(),
         };
         let first = gantry(100, "s0");

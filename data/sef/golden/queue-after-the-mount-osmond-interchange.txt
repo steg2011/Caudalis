@@ -1,5 +1,0 @@
-Queue on sef-outbound at 2800 m, lanes blocked {}
-road model 1, priority 10
-SYNTH-VMS-OUT-01 at 1800 m: "QUEUE 1.8 KM"
-VSS-059 at 112 m: 80 km/h
-VSS-060 at 112 m: 80 km/h

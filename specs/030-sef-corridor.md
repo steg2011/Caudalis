@@ -43,7 +43,8 @@ signs. The simulator and the lab run on it, and golden files say what is propose
 - **A6** The normal limit of a corridor is the lowest that is published where its speed signs stand, except that of
   VSS 195 and 196: 100 outbound and 90 inbound. So no plan shows more than the published limit, which a test
   checks for incidents everywhere. VSS 195 stands 11 m inside the zone of 80.
-- **A7** The largest step is 20 km/h, the default of INV-13. Every carriageway has 3 lanes.
+- **A7** The largest step is 20 km/h, the default of INV-13. Every carriageway has 3 lanes. Spec 036 (A3, A4) replaces this, and what A5
+  says about sites of two signs: lanes differ by place.
 - **A8** Message signs are synthetic: one in each direction at every odd kilometre of running distance from 1 to 13,
   named `SYNTH-VMS-OUT-01` and so on. This puts none in the Heysen Tunnels.
 - **A9** A Bluetooth site sees both carriageways, and the road model has a station on one corridor. So each site is

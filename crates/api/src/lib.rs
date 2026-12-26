@@ -19,4 +19,4 @@ pub use client::{Client, ClientError, Watch};
 pub use json::{BadJson, from_json, to_json};
 pub use operators::{Operator, Operators, OperatorsError, Role, token_hash};
 pub use routes::route_list;
-pub use server::{Api, ApiConfig, Site};
+pub use server::{Api, ApiConfig, GroupChange, Site};

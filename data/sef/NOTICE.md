@@ -52,5 +52,6 @@ of the Road Signs dataset say something else, and are on the road as published:
 - `shape_Length` and empty columns are left out. Nothing else in `sources/` differs from what is published, mistakes
   and remarks included.
 - `road.conf`, `map.geojson`, `places.csv` and `static-signs.csv` are made from it by `build.py`. `specs/030-sef-corridor.md` and
-  `specs/031-road-model.md` list every assumption. **Whatever is called `SYNTH-` is made up, and so are the lanes of most lane-use signs and all cabinets.**
+  `specs/031-road-model.md` list every assumption. **Whatever is called `SYNTH-` is made up, and so are all cabinets.** Which lanes there are at a place is worked out in
+  `specs/036-lanes-groups-and-segments.md` (A3), and one place of it is an assumption.
   Changes by the Caudalis project.

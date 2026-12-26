@@ -121,6 +121,7 @@ pub fn operators() -> Operators {
         ("probe", Role::Probe),
         ("operator", Role::Operator),
         ("supervisor", Role::Supervisor),
+        ("administrator", Role::Administrator),
     ] {
         let name = format!("the {token}");
         assert!(operators.add(Operator { name, role }, token_hash(token)));

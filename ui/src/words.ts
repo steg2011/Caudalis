@@ -3,10 +3,10 @@
 import type { Corridor, Gantry, IncidentKind, OutputValue, WorkedSign } from "./api";
 
 export const KINDS: [IncidentKind, string][] = [
-  ["INCIDENT_KIND_ACCIDENT", "Accident"],
+  ["INCIDENT_KIND_ACCIDENT", "Collision"],
   ["INCIDENT_KIND_BREAKDOWN", "Breakdown"],
   ["INCIDENT_KIND_ROADWORKS", "Roadworks"],
-  ["INCIDENT_KIND_QUEUE", "Queue"],
+  ["INCIDENT_KIND_QUEUE", "Congestion"],
 ];
 
 export const kindName = (kind: IncidentKind) => KINDS.find(([k]) => k === kind)?.[1] ?? "Incident";
@@ -77,7 +77,9 @@ export function normalAt(corridor: Corridor, positionM: number): number {
 }
 
 export const signsOf = (gantry: Gantry): string[] =>
-  [gantry.speed, gantry.message, ...gantry.lanes.map((lane) => lane.deviceId)].filter((id) => id !== "");
+  [...gantry.speeds.map((sign) => sign.deviceId), gantry.message, ...gantry.lanes.map((lane) => lane.deviceId)].filter(
+    (id) => id !== "",
+  );
 
 export function said(value: OutputValue | null | undefined): string {
   if (value?.speedKmh !== undefined) return `${value.speedKmh} km/h`;

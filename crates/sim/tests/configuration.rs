@@ -112,7 +112,7 @@ fn inv_18_a_plan_outlives_the_road_it_was_made_for() {
     world.run_for(seconds(3));
     let incident = Incident {
         id: "i1".into(),
-        kind: IncidentKind::Accident,
+        kind: IncidentKind::Collision,
         corridor: fixture::CORRIDOR.into(),
         position_m: 4_200,
         blocked_lanes: [3].into(),

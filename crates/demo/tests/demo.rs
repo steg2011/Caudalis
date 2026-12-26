@@ -11,8 +11,8 @@ use caudalis_api::{
 use caudalis_demo::{Demo, pages};
 use caudalis_host::SystemClock;
 use caudalis_proto::api::{
-    AdjustIncident, Confirm, Confirmed, Done, OverrideWarnings, PlanProgress, Proposal,
-    ReportIncident, Road, View, Working,
+    AdjustIncident, ChangeGroup, Confirm, Confirmed, Done, Layout, OverrideWarnings, PlanProgress,
+    Proposal, ReportIncident, Road, RoadChanged, View, Working,
 };
 use caudalis_proto::demo::Simulation;
 use caudalis_proto::field::output_value::Value;
@@ -74,7 +74,7 @@ async fn start(name: &str) -> (Api, String, Client) {
     let mut operators = Operators::default();
     let operator = Operator {
         name: "kim".into(),
-        role: Role::Operator,
+        role: Role::Administrator,
     };
     operators.add(operator, token_hash("token"));
     let config = ApiConfig {
@@ -234,6 +234,79 @@ fn active(simulation: &Simulation) -> Vec<(String, String)> {
     active
         .map(|(part, fault)| (part.name.clone(), fault.name.clone()))
         .collect()
+}
+
+/// Spec 036, AC4: an administrator puts signs together and apart. The plan in force stays as it is.
+#[tokio::test]
+async fn inv_18_a_group_is_changed_and_no_plan() {
+    let (_api, _address, kim) = start("groups").await;
+    let layout: Layout = kim.get("/v1/layout").await.unwrap();
+    assert!(layout.can_change_groups);
+    let of = |layout: &Layout, sign: &str| -> Vec<String> {
+        let mut groups = layout.corridors.iter().flat_map(|c| &c.groups);
+        let group = groups.find(|g| g.signs.iter().any(|s| s.device_id == sign));
+        let signs = group.unwrap().signs.iter();
+        signs.map(|s| s.device_id.clone()).collect()
+    };
+    assert_eq!(of(&layout, "VSS-194"), ["VSS-193", "VSS-194"]);
+    let incident = |position_m| ReportIncident {
+        corridor: "sef-inbound".into(),
+        kind: IncidentKind::Accident.into(),
+        position_m,
+        blocked_lanes: vec![1],
+        ..ReportIncident::default()
+    };
+    let propose = async |position_m| -> Proposal {
+        kim.post("/v1/incidents", &incident(position_m))
+            .await
+            .unwrap()
+    };
+    let proposal = propose(72_300).await;
+    assert_eq!(speeds(&proposal)[..2], [("VSS-193", 40), ("VSS-194", 40)]);
+    // The ramp from Mount Osmond has no sign.
+    let path = format!("/v1/proposals/{}/override", proposal.proposal_id);
+    let reason = OverrideWarnings {
+        reason: "a patrol slows the ramp".into(),
+        accept_conflicts: false,
+    };
+    let _: Confirmed = kim.post(&path, &reason).await.unwrap();
+    let applied = |view: &View| {
+        view.plans
+            .iter()
+            .all(|p| p.progress() == PlanProgress::Applied)
+    };
+    wait(&kim, "the plan is applied", applied).await;
+    let before = shown(&kim).await;
+
+    let put = async |signs: &[&str], by_distance| {
+        let change = ChangeGroup {
+            device_ids: signs.iter().map(|id| (*id).to_owned()).collect(),
+            by_distance,
+        };
+        kim.put::<RoadChanged>("/v1/groups", &change).await
+    };
+    let version = |view: &View| view.status.clone().unwrap().road.unwrap().version;
+    let changed = put(&["VSS-193"], false).await.unwrap().version;
+    wait(&kim, "the road is there", |view| version(view) == changed).await;
+    let layout: Layout = kim.get("/v1/layout").await.unwrap();
+    assert_eq!(of(&layout, "VSS-194"), ["VSS-194"]);
+    assert_eq!(shown(&kim).await, before);
+    let view: View = kim.get("/v1/view").await.unwrap();
+    assert!(applied(&view) && view.plans.len() == 1);
+
+    // Signs over the lanes stand between these two.
+    let Err(ClientError::Refused(400, error)) = put(&["VSS-178", "VSS-189"], false).await else {
+        panic!("it was not refused");
+    };
+    assert!(
+        error.message.contains("over the lanes stand between them"),
+        "{}",
+        error.message
+    );
+    let changed = put(&["VSS-193"], true).await.unwrap().version;
+    wait(&kim, "the road is there", |view| version(view) == changed).await;
+    let layout: Layout = kim.get("/v1/layout").await.unwrap();
+    assert_eq!(of(&layout, "VSS-194"), ["VSS-193", "VSS-194"]);
 }
 
 /// Spec 034, AC7: the interface goes on to the next node in control.

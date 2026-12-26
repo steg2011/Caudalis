@@ -91,6 +91,9 @@ database is outside the control path: without it only this section stops working
    that nobody could compare, because they have changed.
 6. `caudalis config finish` gives it to the other site.
 
+To put speed signs together or apart, `caudalis config group VSS-193 VSS-194` or `caudalis config ungroup VSS-193` makes a new
+version from the one in force. Go on with step 3.
+
 `caudalis config revert` takes the last version away again, before or after step 6, but only one
 step. A node that stops twice while it tries a version goes back by itself and raises an alarm. So
 does one that cannot read it. If a staged version turns out to be wrong, stage a better one, or

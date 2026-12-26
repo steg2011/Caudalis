@@ -6,14 +6,15 @@ mod common;
 use std::time::Duration;
 
 use caudalis_api::{ClientError, Role, Site, from_json, route_list, to_json};
+use caudalis_control::{LaneChange, Side};
 use caudalis_core::Alarm;
 use caudalis_lease::{LeaseId, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_node::NodeEvent;
 use caudalis_proto::EventId;
 use caudalis_proto::api::{
     AdjustIncident, AdjustedSign, Cabinets, CommandProgress, CommandSent, CommandState, Confirm,
-    Confirmed, Done, HandOver, NodeStatus, Nodes, OverrideWarnings, Plan, PlanProgress, Probed,
-    Proposal, ReportIncident, Road, SetOverride, View, Working, watch_message::Message,
+    Confirmed, Done, HandOver, Layout, NodeStatus, Nodes, OverrideWarnings, Plan, PlanProgress,
+    Probed, Proposal, ReportIncident, Road, SetOverride, View, Working, watch_message::Message,
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, OutputValue};
@@ -27,7 +28,7 @@ use common::{Fake, Server, refused};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-fn accident(position_m: u32, lane: u32) -> ReportIncident {
+fn collision(position_m: u32, lane: u32) -> ReportIncident {
     ReportIncident {
         corridor: "north".into(),
         kind: IncidentKind::Accident.into(),
@@ -60,7 +61,7 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
 
 /// Every route that there is, with the role that it needs. Written out here, so that a mistake
 /// in the list of the server is found.
-const ROUTES: [(&str, &str, Role); 19] = [
+const ROUTES: [(&str, &str, Role); 21] = [
     ("GET", "/v1/status", Role::Viewer),
     ("GET", "/v1/view", Role::Viewer),
     ("GET", "/v1/watch", Role::Viewer),
@@ -72,6 +73,8 @@ const ROUTES: [(&str, &str, Role); 19] = [
     ("POST", "/v1/proposals/p1/override", Role::Operator),
     ("GET", "/v1/proposals/p1/working", Role::Viewer),
     ("GET", "/v1/road", Role::Viewer),
+    ("GET", "/v1/layout", Role::Viewer),
+    ("PUT", "/v1/groups", Role::Administrator),
     ("GET", "/v1/cabinets", Role::Viewer),
     ("GET", "/v1/nodes", Role::Viewer),
     ("POST", "/v1/adjustments", Role::Operator),
@@ -82,11 +85,12 @@ const ROUTES: [(&str, &str, Role); 19] = [
     ("POST", "/v1/handover", Role::Supervisor),
 ];
 
-const ROLES: [(&str, Role); 4] = [
+const ROLES: [(&str, Role); 5] = [
     ("viewer", Role::Viewer),
     ("probe", Role::Probe),
     ("operator", Role::Operator),
     ("supervisor", Role::Supervisor),
+    ("administrator", Role::Administrator),
 ];
 
 /// AC1.
@@ -118,8 +122,8 @@ async fn nobody_gets_in_without_a_token_or_beyond_a_role() {
     }
     assert_eq!(
         server.node.sent().len(),
-        2,
-        "the release of an override, by the two who may"
+        3,
+        "the release of an override, by the three who may"
     );
 }
 
@@ -131,7 +135,7 @@ async fn inv_18_32_only_what_was_confirmed_reaches_the_road() {
     let kim = server.client("operator");
     server.settle().await;
     let proposal: Proposal = kim
-        .post("/v1/incidents", &accident(4_200, 3))
+        .post("/v1/incidents", &collision(4_200, 3))
         .await
         .unwrap();
     assert!(!proposal.signs.is_empty() && proposal.conflicts.is_empty());
@@ -175,7 +179,7 @@ async fn inv_18_32_only_what_was_confirmed_reaches_the_road() {
     assert_eq!(refused(gone), (404, "not_found".into()));
     let closed = ReportIncident {
         incident_id: id.clone(),
-        ..accident(4_200, 3)
+        ..collision(4_200, 3)
     };
     let closed = kim.post::<Proposal>("/v1/incidents", &closed).await;
     assert_eq!(refused(closed), (409, "closed".into()));
@@ -188,7 +192,7 @@ async fn inv_20_conflicts_have_to_be_accepted() {
     let kim = server.client("operator");
     server.settle().await;
     let first: Proposal = kim
-        .post("/v1/incidents", &accident(4_200, 1))
+        .post("/v1/incidents", &collision(4_200, 1))
         .await
         .unwrap();
     let confirm = |p: &Proposal| format!("/v1/proposals/{}/confirm", p.proposal_id);
@@ -198,7 +202,7 @@ async fn inv_20_conflicts_have_to_be_accepted() {
         .unwrap();
     server.node.obey();
     let second: Proposal = kim
-        .post("/v1/incidents", &accident(4_300, 2))
+        .post("/v1/incidents", &collision(4_300, 2))
         .await
         .unwrap();
     assert!(!second.conflicts.is_empty());
@@ -227,8 +231,8 @@ async fn inv_18_warnings_need_an_override_with_a_reason() {
     let kim = server.client("operator");
     server.settle().await;
     // Two signs before it, where three would be needed.
-    let accident = accident(1_100, 3);
-    let proposal: Proposal = kim.post("/v1/incidents", &accident).await.unwrap();
+    let collision = collision(1_100, 3);
+    let proposal: Proposal = kim.post("/v1/incidents", &collision).await.unwrap();
     let path = |end: &str| format!("/v1/proposals/{}/{end}", proposal.proposal_id);
     let working: Working = kim.get(&path("working")).await.unwrap();
     let [warning] = &working.warnings[..] else {
@@ -314,6 +318,55 @@ async fn the_road_is_shown() {
     assert_eq!(north.max_distance_m, None);
 }
 
+/// Spec 036, A8 and A9: where lanes begin and end, and which signs act together. A node cannot change that.
+#[tokio::test]
+async fn the_layout_is_shown() {
+    let server = Server::new();
+    server.settle().await;
+    server.node.with(|node| {
+        let mut road = node.bench.core.road().clone();
+        let north = road.corridors.get_mut("north").unwrap();
+        let change = |lanes, side| LaneChange { lanes, side };
+        north.lane_changes = [(700, change(2, Side::Left)), (900, change(3, Side::Right))].into();
+        north.gantries[1].speed.push("beside".into());
+        north.gantries[1].stands_m = [("beside".into(), 1_060)].into();
+        north.gantries[1].by_hand = true;
+        node.bench.core.load_road(road);
+    });
+    let lee = server.client("viewer");
+    let layout: Layout = lee.get("/v1/layout").await.unwrap();
+    assert!(!layout.can_change_groups);
+    let north = &layout.corridors[0];
+    let changes = north.lane_changes.iter();
+    let changes: Vec<_> = changes
+        .map(|c| (c.position_m, c.lanes, c.on_left))
+        .collect();
+    assert_eq!(changes, [(700, 2, true), (900, 3, false)]);
+    let groups = north.groups[..3].iter().map(|group| {
+        let signs = group.signs.iter();
+        let signs: Vec<_> = signs
+            .map(|s| (s.device_id.as_str(), s.position_m))
+            .collect();
+        (group.position_m, signs, group.by_hand)
+    });
+    let expected = [
+        (500, vec![("s1", 500)], false),
+        (1_000, vec![("s2", 1_000), ("beside", 1_060)], true),
+        (1_500, vec![("s3", 1_500)], false),
+    ];
+    assert_eq!(groups.collect::<Vec<_>>(), expected);
+
+    // At a place with fewer lanes there is no third one to block.
+    let kim = server.client("operator");
+    let third = kim
+        .post::<Proposal>("/v1/incidents", &collision(800, 3))
+        .await;
+    assert_eq!(refused(third), (400, "invalid".into()));
+    let body = r#"{"deviceIds":["s1","s2"]}"#;
+    let (status, answer) = ask(&server, "PUT", "/v1/groups", "administrator", body).await;
+    assert!(status == 409 && answer.contains("not_here"), "{answer}");
+}
+
 /// Spec 035, AC4: a speed sign that stands beside another has an entry of its own.
 #[tokio::test]
 async fn speed_signs_side_by_side_are_shown_one_by_one() {
@@ -346,7 +399,7 @@ async fn a_node_not_in_control_changes_nothing() {
     let kim = server.client("supervisor");
     server.settle().await;
     let proposal: Proposal = kim
-        .post("/v1/incidents", &accident(4_200, 3))
+        .post("/v1/incidents", &collision(4_200, 3))
         .await
         .unwrap();
     let before = server.node.with(|node| {
@@ -378,13 +431,14 @@ async fn a_node_not_in_control_changes_nothing() {
     assert!(status.ready && !status.in_control, "{status:?}");
     assert_eq!(status.site_in_control, "b");
     for (method, path, role) in ROUTES {
-        if role == Role::Viewer {
+        // A group is no command, and a node does not change it in any case.
+        if [Role::Viewer, Role::Administrator].contains(&role) {
             continue;
         }
         let body = match path {
-            "/v1/incidents" => to_json(&accident(100, 1)).unwrap(),
+            "/v1/incidents" => to_json(&collision(100, 1)).unwrap(),
             "/v1/adjustments" => to_json(&AdjustIncident {
-                incident: Some(accident(100, 1)),
+                incident: Some(collision(100, 1)),
                 ..AdjustIncident::default()
             })
             .unwrap(),
@@ -477,7 +531,7 @@ async fn a_proposal_of_an_earlier_start_is_not_found() {
     first.settle().await;
     let kim = first.client("operator");
     let old: Proposal = kim
-        .post("/v1/incidents", &accident(4_200, 3))
+        .post("/v1/incidents", &collision(4_200, 3))
         .await
         .unwrap();
     drop(first);
@@ -498,7 +552,7 @@ async fn events_name_the_operator() {
     let kim = server.client("operator");
     server.settle().await;
     let proposal: Proposal = kim
-        .post("/v1/incidents", &accident(4_200, 3))
+        .post("/v1/incidents", &collision(4_200, 3))
         .await
         .unwrap();
     let path = format!("/v1/proposals/{}/confirm", proposal.proposal_id);
@@ -1107,7 +1161,7 @@ async fn inv_18_a_plan_is_changed_before_and_after_it_is_set() {
     server.settle().await;
     let speed = |kmh| OutputValue::from(Value::SpeedKmh(kmh));
     let mut asked = AdjustIncident {
-        incident: Some(accident(4_200, 3)),
+        incident: Some(collision(4_200, 3)),
         incident_kmh: Some(60),
         signs: vec![AdjustedSign {
             device_id: "m8".into(),

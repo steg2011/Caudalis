@@ -86,6 +86,8 @@ Kept by the session that works on ADR 0017.
   reason: `specs/032-warnings-and-lane-distance.md`, pull request 40.
 - **Lane-use signs show speeds** as well as arrows and crosses: `specs/033-speeds-over-lanes.md` and ADR 0018, pull request 42.
 - **Plans and signs changed by hand, and management pages** in the interface: `specs/034-management-pages.md`, pull request 44.
+- **Lanes differ by place, and near speed signs act together**: `specs/036-lanes-groups-and-segments.md`, pull request 46. Where the third
+  lane ends before Crafers outbound is an assumption (A3). A site node cannot change a group itself (A8).
 - **Every variable speed sign is a device of its own**, also where two stand side by side: `specs/035-standalone-speed-signs.md`, pull
   request 45. Upgrade every node before a road with two `speed` on one line is published.
   Upgrade field processors before the sites.

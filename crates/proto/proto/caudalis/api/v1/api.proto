@@ -460,3 +460,55 @@ message Node {
   // Why it does not run the version of the road that it should. Empty if it does.
   string road_problem = 9;
 }
+
+// GET /v1/layout: what `Road` does not say (spec 036). The lanes of each place, and which speed signs act together.
+message Layout {
+  uint64 version = 1;
+  repeated CorridorLayout corridors = 2;
+  // PUT /v1/groups works here.
+  bool can_change_groups = 3;
+}
+
+message CorridorLayout {
+  string id = 1;
+  // In the direction of travel. `RoadCorridor.lanes` says how many there are at the start.
+  repeated LaneChange lane_changes = 2;
+  // In the direction of travel. A speed sign that acts alone is a group, too.
+  repeated SpeedGroup groups = 3;
+}
+
+// From this place on there are so many lanes. A lane is numbered from the left at the place where it is.
+message LaneChange {
+  uint32 position_m = 1;
+  uint32 lanes = 2;
+  // The ones that begin or end are on the left.
+  bool on_left = 3;
+}
+
+message SpeedGroup {
+  // Where it acts, as in `RoadGantry`.
+  uint32 position_m = 1;
+  // From left to right.
+  repeated SpeedSign signs = 2;
+  // An administrator has put it together, and not the distance.
+  bool by_hand = 3;
+}
+
+message SpeedSign {
+  string device_id = 1;
+  // Where it stands itself.
+  uint32 position_m = 2;
+}
+
+// PUT /v1/groups: these speed signs act together from now on, or the one of them alone. Changes no plan in force.
+// Answers with `RoadChanged`, or with the code `not_here` where a node may not write versions of the road.
+message ChangeGroup {
+  repeated string device_ids = 1;
+  // Leaves it to the distance again.
+  bool by_distance = 2;
+}
+
+message RoadChanged {
+  // The version of the road that has it.
+  uint64 version = 1;
+}

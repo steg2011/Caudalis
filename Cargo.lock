@@ -304,6 +304,7 @@ dependencies = [
  "caudalis-fp-agent",
  "caudalis-host",
  "caudalis-node",
+ "caudalis-noded",
  "caudalis-proto",
  "caudalis-sim",
  "tokio",

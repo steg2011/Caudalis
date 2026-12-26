@@ -14,6 +14,10 @@ export interface Sign {
   lane?: number;
   /** The usual limit there. */
   normalKmh: number;
+  /** Of a speed sign: all that act together with it and itself, from left to right (spec 036). */
+  group: string[];
+  /** An administrator has chosen that group. */
+  byHand: boolean;
 }
 
 export const KIND_NAMES: Record<Kind, string> = {
@@ -25,25 +29,26 @@ export const KIND_NAMES: Record<Kind, string> = {
 export function catalog(road: Road | undefined): Map<string, Sign> {
   const signs = new Map<string, Sign>();
   for (const corridor of road?.corridors ?? []) {
-    for (const { positionM, speed, message, lanes } of corridor.gantries) {
-      const at = { corridor, positionM, normalKmh: normalAt(corridor, positionM) };
+    for (const { positionM, speeds, byHand, message, lanes } of corridor.gantries) {
+      const at = { corridor, positionM, normalKmh: normalAt(corridor, positionM), group: [], byHand: false };
       for (const { lane, deviceId } of [...lanes].sort((a, b) => a.lane - b.lane)) {
         signs.set(deviceId, { id: deviceId, kind: "lane", lane, ...at });
       }
-      if (speed) signs.set(speed, { id: speed, kind: "speed", ...at });
+      const group = speeds.map((sign) => sign.deviceId);
+      for (const { deviceId, positionM } of speeds) {
+        signs.set(deviceId, { id: deviceId, kind: "speed", ...at, positionM, group, byHand });
+      }
       if (message) signs.set(message, { id: message, kind: "message", ...at });
     }
   }
   return signs;
 }
 
-/** The other speed signs at the same place, which traffic reads together with this one (spec 035). */
-export const beside = (signs: Map<string, Sign>, sign: Sign): string[] =>
-  sign.kind !== "speed"
-    ? []
-    : [...signs.values()]
-        .filter((s) => s.kind === "speed" && s.id !== sign.id && s.corridor === sign.corridor && s.positionM === sign.positionM)
-        .map((s) => s.id);
+/** The other speed signs of the corridor, the nearest first. */
+export const around = (signs: Map<string, Sign>, sign: Sign): Sign[] =>
+  [...signs.values()]
+    .filter((other) => other.kind === "speed" && other.id !== sign.id && other.corridor === sign.corridor)
+    .sort((a, b) => Math.abs(a.positionM - sign.positionM) - Math.abs(b.positionM - sign.positionM));
 
 /** What a sign shows if nobody wants anything of it. */
 export const usual = (sign: Sign | undefined): OutputValue =>
