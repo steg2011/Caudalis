@@ -24,7 +24,7 @@ fn road() -> RoadModel {
     road
 }
 
-/// The answer to an accident just after gantry 8.
+/// The answer to a collision just after gantry 8.
 fn propose(unavailable: &[&str]) -> Proposal {
     let state = PlanState {
         road: road(),
@@ -33,7 +33,7 @@ fn propose(unavailable: &[&str]) -> Proposal {
     };
     let incident = Incident {
         id: "i1".into(),
-        kind: IncidentKind::Accident,
+        kind: IncidentKind::Collision,
         corridor: fixture::CORRIDOR.into(),
         position_m: 4_200,
         blocked_lanes: [].into(),

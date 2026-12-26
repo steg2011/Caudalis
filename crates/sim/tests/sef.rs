@@ -43,7 +43,7 @@ fn inv_12_19_a_plan_on_the_descent_comes_and_goes() {
         .collect();
     let incident = Incident {
         id: "i1".into(),
-        kind: IncidentKind::Accident,
+        kind: IncidentKind::Collision,
         corridor: "sef-inbound".into(),
         position_m: 73_740 - 5_000,
         blocked_lanes: [1].into(),

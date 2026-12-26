@@ -12,10 +12,10 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use proptest::prelude::*;
 
-fn accident(position_m: u32, blocked: &[u8]) -> Incident {
+fn collision(position_m: u32, blocked: &[u8]) -> Incident {
     Incident {
         id: "i1".into(),
-        kind: IncidentKind::Accident,
+        kind: IncidentKind::Collision,
         corridor: fixture::CORRIDOR.into(),
         position_m,
         blocked_lanes: blocked.iter().copied().collect(),
@@ -75,14 +75,14 @@ fn list(signs: &[(&str, u32)]) -> Vec<(String, u32)> {
 /// AC1. Gantries stand every 500 m, so the first before 4,200 m is 8.
 #[test]
 fn inv_13_the_limit_at_the_incident_and_where_it_begins() {
-    let plain = propose(accident(4_200, &[]), Changes::default());
+    let plain = propose(collision(4_200, &[]), Changes::default());
     assert_eq!(speeds(&plain), list(&[("s8", 40), ("s7", 60), ("s6", 80)]));
 
     let faster = Changes {
         incident_kmh: Some(60),
         ..Changes::default()
     };
-    let faster = propose(accident(4_200, &[3]), faster);
+    let faster = propose(collision(4_200, &[3]), faster);
     assert_eq!(speeds(&faster), list(&[("s8", 60), ("s7", 80)]));
 
     // From gantry 6 on, which is 1,200 m before.
@@ -91,7 +91,7 @@ fn inv_13_the_limit_at_the_incident_and_where_it_begins() {
             hold_m,
             ..Changes::default()
         };
-        let earlier = propose(accident(4_200, &[]), earlier);
+        let earlier = propose(collision(4_200, &[]), earlier);
         let expected = [("s8", 40), ("s7", 40), ("s6", 40), ("s5", 60), ("s4", 80)];
         assert_eq!(speeds(&earlier), list(&expected), "{hold_m}");
         assert_eq!(earlier.warnings, []);
@@ -122,7 +122,7 @@ fn inv_13_a_ramp_follows_a_limit_that_begins_earlier() {
             hold_m,
             ..Changes::default()
         };
-        let plan = on(&state, accident(4_200, &[]), changes);
+        let plan = on(&state, collision(4_200, &[]), changes);
         ["r1500", "r1000", "r500"].map(|id| plan.devices.get(id).map(|p| p.value.clone()))
     };
     assert_eq!(limits(0), [kmh(80), None, None]);
@@ -133,7 +133,7 @@ fn inv_13_a_ramp_follows_a_limit_that_begins_earlier() {
 #[test]
 fn inv_13_a_sign_set_by_hand_is_checked() {
     // Lane 3 is blocked: a cross at gantry 8, an arrow at 7.
-    let incident = || accident(4_200, &[3]);
+    let incident = || collision(4_200, &[3]);
     let drops = |plan: &Proposal| {
         let drops = plan.warnings.iter().filter_map(|warning| match warning {
             Warning::BigDrop {
@@ -197,7 +197,7 @@ fn a_sign_that_does_not_work_cannot_be_set_by_hand() {
     let mut state = fixture_state();
     state.unavailable = [DeviceId::new("s5"), DeviceId::new("s7")].into();
     let changes = by_hand(&[("s5", kmh(60)), ("s7", None), ("elsewhere", kmh(60))]);
-    let plan = on(&state, accident(4_200, &[]), changes);
+    let plan = on(&state, collision(4_200, &[]), changes);
     assert!(!plan.devices.contains_key("s5") && !plan.devices.contains_key("elsewhere"));
     // The operator does not want 7, so it is not missed.
     assert_eq!(plan.skipped, [DeviceId::new("s5")].into());
@@ -214,7 +214,7 @@ fn in_force(state: &mut PlanState, plan: &Proposal) {
 fn inv_20_the_plan_before_counts_while_it_is_there() {
     let mut state = fixture_state();
     state.unavailable = [DeviceId::new("l7-1")].into();
-    let before = on(&state, accident(4_200, &[2]), Changes::default());
+    let before = on(&state, collision(4_200, &[2]), Changes::default());
     in_force(&mut state, &before);
     state.unavailable.clear();
     state.blank = [DeviceId::new("l7-1")].into();
@@ -224,7 +224,7 @@ fn inv_20_the_plan_before_counts_while_it_is_there() {
             incident_kmh: Some(80),
             ..Changes::default()
         };
-        on(&state, accident(4_200, blocked), changes)
+        on(&state, collision(4_200, blocked), changes)
     };
     // The plan before skipped one sign of gantry 7, which is blank. Another plan beside it holds that
     // sign low, and one in its place gives it the usual limit.
@@ -287,8 +287,8 @@ proptest! {
         changes in any_changes(),
     ) {
         let blocked: Vec<_> = blocked.into_iter().collect();
-        let plan = propose(accident(position_m, &blocked), changes.clone());
-        let again = propose(accident(position_m, &blocked), changes);
+        let plan = propose(collision(position_m, &blocked), changes.clone());
+        let again = propose(collision(position_m, &blocked), changes);
         prop_assert_eq!(format!("{plan:?}"), format!("{again:?}"));
         let steep = (1..=3).any(|over| {
             let mut read = read(&fixture::road(), &plan, over);

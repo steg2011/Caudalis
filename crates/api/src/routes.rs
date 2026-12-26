@@ -26,7 +26,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{info, warn};
 
-use crate::server::{App, Site};
+use crate::server::{App, GroupChange, Site};
 use crate::visitors::Visitor;
 use crate::{Operator, Role, from_json, show, to_json};
 
@@ -66,7 +66,7 @@ impl<S> Clone for Shared<S> {
 
 /// Every route there is, and who may use it.
 fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
-    use Role::{Operator, Probe, Supervisor, Viewer};
+    use Role::{Administrator, Operator, Probe, Supervisor, Viewer};
     vec![
         (Method::GET, STATUS, Viewer, on(MethodFilter::GET, status)),
         (Method::GET, "/v1/view", Viewer, on(MethodFilter::GET, view)),
@@ -119,6 +119,18 @@ fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
             on(MethodFilter::GET, working),
         ),
         (Method::GET, "/v1/road", Viewer, on(MethodFilter::GET, road)),
+        (
+            Method::GET,
+            "/v1/layout",
+            Viewer,
+            on(MethodFilter::GET, layout),
+        ),
+        (
+            Method::PUT,
+            "/v1/groups",
+            Administrator,
+            on(MethodFilter::PUT, change_group),
+        ),
         (
             Method::GET,
             "/v1/cabinets",
@@ -433,10 +445,10 @@ async fn report_incident<S: Site>(
 /// What an operator reports. The corridor and its lanes are looked up later.
 fn incident_of(asked: api::ReportIncident) -> Result<Incident, Failure> {
     let kind = match asked.kind() {
-        log::IncidentKind::Accident => IncidentKind::Accident,
+        log::IncidentKind::Accident => IncidentKind::Collision,
         log::IncidentKind::Breakdown => IncidentKind::Breakdown,
         log::IncidentKind::Roadworks => IncidentKind::Roadworks,
-        log::IncidentKind::Queue => IncidentKind::Queue,
+        log::IncidentKind::Queue => IncidentKind::Congestion,
         log::IncidentKind::Unspecified => return Err(Failure::invalid("what kind of incident?")),
     };
     let id = if asked.incident_id.is_empty() {
@@ -513,7 +525,7 @@ async fn work_out<S: Site>(
     let proposal = act(shared, operator, move |core, now| {
         let corridor = core.road().corridors.get(&incident.corridor);
         let corridor = corridor.ok_or_else(|| Failure::invalid("no such corridor"))?;
-        let known = 1..=corridor.lanes;
+        let known = 1..=corridor.lanes_at(incident.position_m);
         if !incident
             .blocked_lanes
             .iter()
@@ -656,6 +668,43 @@ async fn adjustments<S: Site>(
     });
     let unknown = || Failure::not_found("this node has not confirmed that plan");
     known.await?.map(Json).ok_or_else(unknown)
+}
+
+async fn change_group<S: Site>(
+    State(shared): State<Shared<S>>,
+    Asked(operator, asked): Asked<api::ChangeGroup>,
+) -> Answer<api::RoadChanged> {
+    let api::ChangeGroup {
+        device_ids,
+        by_distance,
+    } = asked;
+    if device_ids.is_empty() || !device_ids.iter().all(|id| is_id(id)) {
+        return Err(Failure::invalid("device_ids: which speed signs?"));
+    }
+    let name = operator.name;
+    info!(operator = name, signs = ?device_ids, by_distance, "group of speed signs asked for");
+    let signs = device_ids.into_iter().map(DeviceId::new).collect();
+    let changed = shared.app.site.change_group(signs, by_distance).await;
+    let stopped = |_| {
+        let message = "the node has stopped: it may have been carried out";
+        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "not_ready", message)
+    };
+    match changed.map_err(stopped)? {
+        GroupChange::Done(version) => Ok(Json(api::RoadChanged { version })),
+        GroupChange::Refused(problem) => Err(Failure::invalid(problem)),
+        GroupChange::NotHere => Err(Failure::conflict(
+            "not_here",
+            "a node only reads versions of the road: use `caudalis config group`",
+        )),
+    }
+}
+
+async fn layout<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Layout> {
+    let layout = look(&shared, |core, _| show::layout(core.road())).await?;
+    Ok(Json(api::Layout {
+        can_change_groups: shared.app.site.can_change_groups(),
+        ..layout
+    }))
 }
 
 async fn road<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Road> {

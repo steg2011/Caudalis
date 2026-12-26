@@ -1,13 +1,14 @@
 //! The road and the working of a proposal, as the API shows them (spec 032).
 
 use caudalis_control::{
-    Changes, Corridor, Gantry, Incident, Plate, Proposal, Reason, RoadModel, Warning,
+    Changes, Corridor, Gantry, Incident, Plate, Proposal, Reason, RoadModel, Side, Warning,
 };
 use caudalis_core::{LogStore, STALE_AFTER, SiteCore, incident_event};
 use caudalis_proto::DeviceId;
 use caudalis_proto::api::{
-    AdjustIncident, AdjustedSign, Cabinets, Node, Nodes, ReportIncident, Road, RoadCorridor,
-    RoadGantry, RoadJoin, RoadLaneSign, RoadLimit, RoadPlate, WorkedSign, Working, road_plate,
+    AdjustIncident, AdjustedSign, Cabinets, CorridorLayout, LaneChange, Layout, Node, Nodes,
+    ReportIncident, Road, RoadCorridor, RoadGantry, RoadJoin, RoadLaneSign, RoadLimit, RoadPlate,
+    SpeedGroup, SpeedSign, WorkedSign, Working, road_plate,
 };
 use caudalis_proto::{CorridorId, Now, api};
 
@@ -49,6 +50,42 @@ fn corridor(id: &CorridorId, corridor: &Corridor) -> RoadCorridor {
         }),
         plates: plates.collect(),
     }
+}
+
+/// What [`road`] does not say (spec 036, A9).
+pub(crate) fn layout(road: &RoadModel) -> Layout {
+    let corridors = road.corridors.iter().map(|(id, corridor)| {
+        let changes = corridor.lane_changes.iter();
+        let changes = changes.map(|(at, change)| LaneChange {
+            position_m: *at,
+            lanes: change.lanes.into(),
+            on_left: change.side == Side::Left,
+        });
+        let mut groups: Vec<_> = corridor.gantries.iter().filter_map(group).collect();
+        groups.sort_by_key(|group| group.position_m);
+        CorridorLayout {
+            id: id.as_str().to_owned(),
+            lane_changes: changes.collect(),
+            groups,
+        }
+    });
+    Layout {
+        version: road.version,
+        corridors: corridors.collect(),
+        can_change_groups: false,
+    }
+}
+
+fn group(gantry: &Gantry) -> Option<SpeedGroup> {
+    let signs = gantry.speed.iter().map(|sign| SpeedSign {
+        device_id: sign.as_str().to_owned(),
+        position_m: *gantry.stands_m.get(sign).unwrap_or(&gantry.position_m),
+    });
+    (!gantry.speed.is_empty()).then(|| SpeedGroup {
+        position_m: gantry.position_m,
+        signs: signs.collect(),
+        by_hand: gantry.by_hand,
+    })
 }
 
 /// The signs at one place. Each further speed sign there has an entry of its own (spec 035, A4).

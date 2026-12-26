@@ -10,7 +10,8 @@ use caudalis_proto::{DeviceId, ROUND_MS};
 use crate::world::devices_of;
 use crate::{LinkProfile, WorldConfig};
 
-const ROAD: &str = include_str!("../../../data/sef/road.conf");
+/// The road version of the freeway, as a file.
+pub const SEF_ROAD: &str = include_str!("../../../data/sef/road.conf");
 const PLACES: &str = include_str!("../../../data/sef/places.csv");
 
 impl WorldConfig {
@@ -21,7 +22,7 @@ impl WorldConfig {
     /// If the road version in `data/sef` cannot be read, which its own tests rule out.
     #[allow(clippy::expect_used)]
     pub fn sef(field_links: LinkProfile) -> Self {
-        let (road, routes) = read_road(ROAD).expect("data/sef/road.conf is tested");
+        let (road, routes) = read_road(SEF_ROAD).expect("data/sef/road.conf is tested");
         let mut devices: BTreeMap<DeviceId, DeviceConfig> = devices_of(&road)
             .map(|(_, id, device)| (id, device))
             .collect();

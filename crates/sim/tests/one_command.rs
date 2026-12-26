@@ -39,7 +39,7 @@ fn a_command_reaches_each_kind_of_sign_and_is_confirmed() {
     let wanted = [
         ("speed1", Value::SpeedKmh(60)),
         ("lane2", Value::Lane(LaneState::Closed.into())),
-        ("msg1", Value::Text("QUEUE AHEAD".into())),
+        ("msg1", Value::Text("CONGESTION AHEAD".into())),
     ];
     for (device, value) in &wanted {
         world.operator_command(&(*device).into(), value.clone().into());

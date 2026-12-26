@@ -261,7 +261,7 @@ fn core_among(
 pub fn incident(id: &str, position_m: u32, lane: u8) -> Incident {
     Incident {
         id: id.into(),
-        kind: IncidentKind::Accident,
+        kind: IncidentKind::Collision,
         corridor: fixture::CORRIDOR.into(),
         position_m,
         blocked_lanes: [lane].into(),

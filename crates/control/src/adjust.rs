@@ -6,7 +6,7 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{CorridorId, DeviceId, PlanId};
 
-use crate::plan::way_out;
+use crate::lanes::way_out;
 use crate::{Corridor, Gantry, PlanState, Proposal, Proposed, Reason, Warning, Working};
 
 /// What an operator wants to be different from what the planner works out by itself.
@@ -145,10 +145,13 @@ fn big_drops(state: &PlanState, proposal: &Proposal) -> Vec<Warning> {
             let first = ahead.find(|g| g.position_m >= join.position_m)?;
             Some((id, onto, first))
         });
-        for lane in 1..=corridor.lanes {
-            for other in 1..=onto.map_or(1, |(_, onto, _)| onto.lanes) {
+        for (from_m, lane) in corridor.ways() {
+            for other in 1..=onto.map_or(1, |(_, onto, first)| onto.lanes_at(first.position_m)) {
                 let own = in_order(corridor).into_iter();
-                let own = own.map(|gantry| (id, corridor, gantry, lane));
+                let own = own.map(|gantry| {
+                    let lane = corridor.lane_at(lane, from_m, gantry.position_m);
+                    (id, corridor, gantry, lane)
+                });
                 let after = onto.map(|(id, onto, gantry)| (id, onto, gantry, other));
                 let mut before: Option<(u32, Option<&DeviceId>)> = None;
                 let mut arrived = false;
@@ -210,7 +213,8 @@ fn look_at_lanes(state: &PlanState, proposal: &mut Proposal) {
     let Some(corridor) = state.road.corridors.get(&incident.corridor) else {
         return;
     };
-    let upstream = corridor.upstream_of(incident.position_m);
+    let end_m = incident.position_m;
+    let upstream = corridor.upstream_of(end_m);
     let shows = |gantry: &Gantry, lane: u8| {
         let proposed = proposal.devices.get(gantry.lanes.get(&lane)?)?;
         match proposed.value.value {
@@ -218,42 +222,51 @@ fn look_at_lanes(state: &PlanState, proposal: &mut Proposal) {
             _ => None,
         }
     };
-    let mut warnings = Vec::new();
-    for lane in 1..=corridor.lanes {
-        let blocked = incident.blocked_lanes.contains(&lane);
-        let crosses = upstream.iter();
-        let crosses = crosses.filter(|g| shows(g, lane) == Some(LaneState::Closed));
-        let first_m = crosses.map(|gantry| gantry.position_m).min();
-        let arrow = first_m.is_some_and(|first_m| {
-            upstream.iter().any(|gantry| {
-                let arrows = [LaneState::MergeLeft, LaneState::MergeRight];
-                let shown = shows(gantry, lane);
-                gantry.position_m < first_m && shown.is_some_and(|s| arrows.contains(&s))
-            })
+    let closes = |gantry: &Gantry, lane: u8| shows(gantry, lane) == Some(LaneState::Closed);
+    let points = |gantry: &Gantry, lane: u8| {
+        let arrows = [LaneState::MergeLeft, LaneState::MergeRight];
+        shows(gantry, lane).is_some_and(|shown| arrows.contains(&shown))
+    };
+    let mut warnings = BTreeMap::new();
+    for lane in &incident.blocked_lanes {
+        let closed = upstream.iter().any(|gantry| {
+            let into = corridor.lanes_into(gantry.position_m, &[*lane].into(), end_m);
+            !into.is_empty() && into.iter().all(|lane| closes(gantry, *lane))
         });
-        let closed: BTreeSet<_> = (1..=corridor.lanes)
-            .filter(|other| {
-                let at = |g: &&Gantry| Some(g.position_m) == first_m;
-                let closed = |g: &Gantry| shows(g, *other) == Some(LaneState::Closed);
-                incident.blocked_lanes.contains(other)
-                    || upstream.iter().filter(|g| at(g)).any(|g| closed(g))
-            })
-            .collect();
-        let way_out = way_out(lane, corridor.lanes, &closed).is_some();
-        let corridor = incident.corridor.clone();
-        // What was said before the change may not be true any more.
-        let not_closed = Warning::LaneNotClosed {
-            corridor: corridor.clone(),
-            lane,
-        };
-        if blocked && first_m.is_none() {
+        if !closed {
+            // What was said before the change may not be true any more.
+            let (corridor, lane) = (incident.corridor.clone(), *lane);
+            let not_closed = Warning::LaneNotClosed {
+                corridor: corridor.clone(),
+                lane,
+            };
             let said = proposal.warnings.contains(&not_closed);
-            warnings.push(match said {
-                true => not_closed,
-                false => Warning::LaneLeftOpen { corridor, lane },
+            let open = Warning::LaneLeftOpen { corridor, lane };
+            warnings.insert(lane, if said { not_closed } else { open });
+        }
+    }
+    for gantry in &upstream {
+        let at_m = gantry.position_m;
+        let blocked = corridor.lanes_into(at_m, &incident.blocked_lanes, end_m);
+        let count = corridor.lanes_at(at_m);
+        let closed = (1..=count).filter(|lane| blocked.contains(lane) || closes(gantry, *lane));
+        let closed: BTreeSet<_> = closed.collect();
+        for lane in (1..=count).filter(|lane| closes(gantry, *lane)) {
+            // Whatever traffic has met before this cross.
+            let told = upstream.iter().any(|before| {
+                let into = corridor.lanes_into(before.position_m, &[lane].into(), at_m);
+                let told = |lane| closes(before, lane) || points(before, lane);
+                before.position_m < at_m && into.into_iter().any(told)
             });
-        } else if first_m.is_some() && !arrow && way_out {
-            warnings.push(Warning::NoMergeArrow { corridor, lane });
+            if !told && way_out(lane, count, &closed).is_some() {
+                let corridor_id = incident.corridor.clone();
+                let lane = corridor.lane_at(lane, at_m, end_m);
+                let warning = Warning::NoMergeArrow {
+                    corridor: corridor_id,
+                    lane,
+                };
+                warnings.entry(lane).or_insert(warning);
+            }
         }
     }
     let about_lanes = |warning: &Warning| {
@@ -263,5 +276,5 @@ fn look_at_lanes(state: &PlanState, proposal: &mut Proposal) {
         )
     };
     proposal.warnings.retain(|warning| !about_lanes(warning));
-    proposal.warnings.append(&mut warnings);
+    proposal.warnings.extend(warnings.into_values());
 }

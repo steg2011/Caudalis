@@ -4,6 +4,8 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{CorridorId, DeviceId, FNV_OFFSET, fnv};
 
+use crate::{LaneChange, Side};
+
 /// The roads and the signs on them. Never changed in place: a new version replaces it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RoadModel {
@@ -28,8 +30,10 @@ pub struct Corridor {
     pub max_distance_m: Option<u32>,
     /// The most the limit may drop from one sign to the next (INV-13).
     pub max_step_kmh: u32,
-    /// How many lanes there are.
+    /// How many lanes there are at the start.
     pub lanes: u8,
+    /// Where that changes (spec 036, A1).
+    pub lane_changes: BTreeMap<u32, LaneChange>,
     /// The gantries, in any order.
     pub gantries: Vec<Gantry>,
     /// The detector stations, with their distance in metres from the start.
@@ -74,8 +78,13 @@ pub enum Plate {
 pub struct Gantry {
     /// Metres from the start of the corridor. Traffic moves towards higher positions.
     pub position_m: u32,
-    /// The speed signs, each a device of its own, from left to right (spec 035). A plan gives them all the same.
+    /// The speed signs, each a device of its own, from left to right (spec 035). They are a group: a plan gives
+    /// them all the same.
     pub speed: Vec<DeviceId>,
+    /// Where a speed sign stands itself, if that is not here (spec 036, A7). For people to see.
+    pub stands_m: BTreeMap<DeviceId, u32>,
+    /// Whether an administrator has chosen which speed signs are together here. For people to see.
+    pub by_hand: bool,
     /// Lane-use signs by lane: each shows a speed, an arrow or a cross. Lane 1 is the leftmost in the direction of travel.
     pub lanes: BTreeMap<u8, DeviceId>,
     /// The message sign, if there is one.
@@ -159,6 +168,18 @@ impl Corridor {
                 Plate::Limit(kmh) => add(*kmh, "limit"),
                 Plate::Text(text) => add(0, text),
             }
+        }
+        // And what a release before spec 036 could not have.
+        for (position, change) in &self.lane_changes {
+            add(*position, "lanes");
+            add(
+                change.lanes.into(),
+                if change.side == Side::Left {
+                    "left"
+                } else {
+                    "right"
+                },
+            );
         }
         hash
     }
@@ -343,6 +364,7 @@ mod tests {
             corridor: "x".into(),
             position_m,
         };
+        let two = |side| LaneChange { lanes: 2, side };
         type Change = Box<dyn Fn(&mut Corridor)>;
         let more: Vec<Change> = vec![
             Box::new(|c| _ = c.limits.insert(5, 80)),
@@ -355,6 +377,9 @@ mod tests {
             Box::new(|c| c.static_signs = vec![plate(5, Plate::Limit(80))]),
             Box::new(|c| c.static_signs = vec![plate(5, Plate::Limit(90))]),
             Box::new(|c| c.static_signs = vec![plate(5, Plate::Text("80".into()))]),
+            Box::new(move |c| _ = c.lane_changes.insert(5, two(Side::Left))),
+            Box::new(move |c| _ = c.lane_changes.insert(5, two(Side::Right))),
+            Box::new(move |c| _ = c.lane_changes.insert(6, two(Side::Left))),
         ];
         let more = more.iter().map(|change| {
             let mut corridor = corridor();
@@ -380,7 +405,7 @@ mod tests {
         });
         let different: std::collections::BTreeSet<_> =
             digests.into_iter().chain(more).chain([digest]).collect();
-        assert_eq!(different.len(), 21);
+        assert_eq!(different.len(), 24);
         // Nor does it matter in which order static signs were written down.
         let signs = [plate(5, Plate::Limit(80)), plate(4, Plate::Limit(80))];
         let of = |signs: Vec<StaticSign>| {

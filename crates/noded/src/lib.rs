@@ -6,6 +6,7 @@
 mod audit;
 mod config;
 mod follow;
+mod groups;
 mod recorder;
 mod road;
 mod versions;
@@ -13,6 +14,7 @@ mod versions;
 pub use audit::AuditFile;
 pub use config::{Program, read_config};
 pub use follow::Follower;
+pub use groups::regroup;
 pub use recorder::Recorder;
 pub use road::{moved, read_road};
 pub use versions::{Loaded, Refusal, Unusable, Versions};

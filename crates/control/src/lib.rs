@@ -9,6 +9,7 @@
 mod adjust;
 mod behaviour;
 pub mod fixture;
+mod lanes;
 mod plan;
 mod road;
 mod speed;
@@ -16,6 +17,7 @@ mod working;
 
 pub use adjust::Changes;
 pub use behaviour::behaviour;
+pub use lanes::{LaneChange, Side};
 pub use plan::{
     Conflict, ConflictingSigns, Incident, IncidentKind, PlanEvent, PlanRules, PlanState,
     PlanValues, Proposal, Proposed, Response, step,

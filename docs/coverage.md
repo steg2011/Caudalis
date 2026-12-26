@@ -242,6 +242,7 @@ In one crate:
 - `control` inv_13_a_road_that_is_not_too_steep_has_no_steep_step
 - `control` inv_13_a_sign_set_by_hand_is_checked
 - `control` inv_13_a_steep_drop_is_never_without_a_warning
+- `control` inv_13_inv_30_steps_follow_the_lanes
 - `control` inv_13_limits_never_drop_by_more_than_the_step
 - `control` inv_13_no_drop_beyond_the_maximum_step
 - `control` inv_13_no_drop_on_a_road_with_zones_and_ramps
@@ -359,11 +360,11 @@ In one crate:
 - `control` inv_17_golden_dark_signs
 - `control` inv_17_golden_middle_lane_blocked
 - `control` inv_17_golden_right_lane_blocked
-- `noded` inv_17_golden_sef_accident_after_the_crafers_ramp
-- `noded` inv_17_golden_sef_accident_on_the_descent
 - `noded` inv_17_golden_sef_all_lanes_blocked_before_the_toll_gate
 - `noded` inv_17_golden_sef_breakdown_in_the_heysen_tunnel
-- `noded` inv_17_golden_sef_queue_after_the_mount_osmond_interchange
+- `noded` inv_17_golden_sef_collision_after_the_crafers_ramp
+- `noded` inv_17_golden_sef_collision_on_the_descent
+- `noded` inv_17_golden_sef_congestion_after_the_mount_osmond_interchange
 - `noded` inv_17_golden_sef_roadworks_between_stirling_and_crafers
 
 ## INV-18
@@ -379,6 +380,7 @@ In one crate:
 - `core` inv_18_what_was_confirmed_is_what_is_sent
 - `core` inv_18_what_was_set_by_hand_is_sent
 - `demo` inv_18_32_somebody_tries_the_demonstration
+- `demo` inv_18_a_group_is_changed_and_no_plan
 - `gateway` inv_18_the_way_to_a_sign_is_kept
 - `noded` inv_18_signs_can_be_reached_after_they_are_gone
 

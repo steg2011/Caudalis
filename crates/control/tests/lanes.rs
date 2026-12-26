@@ -24,7 +24,7 @@ fn road(normal_kmh: u32, lanes: u8, gantries: &[(u32, bool, bool)]) -> RoadModel
             .filter(|_| *over)
             .map(|lane| (lane, format!("l{at}-{lane}").as_str().into()))
             .collect(),
-        message: None,
+        ..Gantry::default()
     };
     let corridor = Corridor {
         normal_kmh,
@@ -35,6 +35,7 @@ fn road(normal_kmh: u32, lanes: u8, gantries: &[(u32, bool, bool)]) -> RoadModel
         gantries: gantries.iter().map(gantry).collect(),
         stations: BTreeMap::new(),
         joins: None,
+        lane_changes: BTreeMap::new(),
         static_signs: Vec::new(),
     };
     RoadModel {
@@ -44,10 +45,10 @@ fn road(normal_kmh: u32, lanes: u8, gantries: &[(u32, bool, bool)]) -> RoadModel
     }
 }
 
-fn accident(position_m: u32, blocked: &[u8]) -> Incident {
+fn collision(position_m: u32, blocked: &[u8]) -> Incident {
     Incident {
         id: "i1".into(),
-        kind: IncidentKind::Accident,
+        kind: IncidentKind::Collision,
         corridor: "a".into(),
         position_m,
         blocked_lanes: blocked.iter().copied().collect(),
@@ -102,7 +103,7 @@ const FIVE: [(u32, bool, bool); 5] = [
 #[test]
 fn a_blocked_lane_has_a_cross_and_the_others_a_speed() {
     let road = road(100, 3, &FIVE);
-    let at = |blocked: &[u8]| rows(&road, &propose(&road, &[], accident(5_100, blocked)));
+    let at = |blocked: &[u8]| rows(&road, &propose(&road, &[], collision(5_100, blocked)));
     let (third, usual) = ("80 80 80", "- - -");
     assert_eq!(at(&[1]), ["x 40 40", "> 60 60", third, usual, usual]);
     assert_eq!(at(&[2]), ["40 x 40", "60 < 60", third, usual, usual]);
@@ -129,11 +130,11 @@ fn both_kinds_of_sign_are_one_taper() {
             (4_000, true, false),
         ],
     );
-    let plan = |at| rows(&road, &propose(&road, &[], accident(at, &[1])));
-    // From the cross on it is 40, also at the sign between the cross and the accident (A3).
+    let plan = |at| rows(&road, &propose(&road, &[], collision(at, &[1])));
+    // From the cross on it is 40, also at the sign between the cross and the collision (A3).
     assert_eq!(plan(4_100), ["40", "x 40", "60 > 60", "80"]);
     assert_eq!(plan(3_100), ["-", "x 40", "60 > 60", "80"]);
-    let plan = propose(&road, &[], accident(4_100, &[1]));
+    let plan = propose(&road, &[], collision(4_100, &[1]));
     let why = |sign: &str| plan.working.iter().find(|w| w.sign == sign.into());
     assert_eq!(why("s4000").unwrap().reason, Reason::AtIncident);
     assert_eq!(why("l3000-2").unwrap().reason, Reason::AtIncident);
@@ -147,7 +148,7 @@ fn both_kinds_of_sign_are_one_taper() {
 #[test]
 fn a_dark_sign_shifts_the_closure_or_the_step() {
     let road = road(100, 3, &FIVE);
-    let at = |broken: &[&str]| rows(&road, &propose(&road, broken, accident(5_100, &[1])));
+    let at = |broken: &[&str]| rows(&road, &propose(&road, broken, collision(5_100, &[1])));
     // The cross cannot be shown at the nearest gantry. The limit is that of the incident up to it.
     let shifted = ["- 40 40", "x 40 40", "> 60 60", "80 80 80", "- - -"];
     assert_eq!(at(&["l5000-1"]), shifted);
@@ -157,7 +158,7 @@ fn a_dark_sign_shifts_the_closure_or_the_step() {
     // Traffic in lane 3 does not see the 60, so the next gantry has it again.
     let speed = ["x 40 40", "> 60 -", "60 60 60", "80 80 80", "- - -"];
     assert_eq!(at(&["l4000-3"]), speed);
-    let plan = propose(&road, &["l4000-3"], accident(5_100, &[1]));
+    let plan = propose(&road, &["l4000-3"], collision(5_100, &[1]));
     assert_eq!(plan.skipped, [DeviceId::new("l4000-3")].into());
     assert_eq!(plan.warnings, []);
 }
@@ -165,7 +166,7 @@ fn a_dark_sign_shifts_the_closure_or_the_step() {
 #[test]
 fn a_road_with_too_few_gantries_is_a_warning() {
     let road = road(100, 2, &FIVE[..2]);
-    let plan = propose(&road, &[], accident(2_100, &[1]));
+    let plan = propose(&road, &[], collision(2_100, &[1]));
     assert_eq!(rows(&road, &plan), ["x 40", "> 60"]);
     let steep = Warning::SteepDrop {
         corridor: "a".into(),
@@ -183,7 +184,7 @@ fn a_road_with_too_few_gantries_is_a_warning() {
 fn a_sign_too_far_away_for_a_cross_has_the_speed() {
     let mut road = road(100, 2, &[(1_000, false, true), (2_000, true, false)]);
     road.corridors.get_mut("a").unwrap().max_distance_m = Some(500);
-    let plan = propose(&road, &[], accident(2_100, &[1]));
+    let plan = propose(&road, &[], collision(2_100, &[1]));
     assert_eq!(rows(&road, &plan), ["40", "60 60"]);
     assert!(
         plan.warnings
@@ -196,7 +197,7 @@ fn a_sign_too_far_away_for_a_cross_has_the_speed() {
 #[test]
 fn a_gantry_has_one_limit() {
     let road = road(100, 2, &FIVE);
-    let first = propose(&road, &["l4000-2"], accident(5_100, &[]));
+    let first = propose(&road, &["l4000-2"], collision(5_100, &[]));
     assert_eq!(rows(&road, &first)[..3], ["40 40", "60 -", "60 60"]);
     let values = first.devices.iter();
     let values = values.map(|(d, p)| (d.clone(), p.value.clone())).collect();
@@ -207,8 +208,8 @@ fn a_gantry_has_one_limit() {
         ..PlanState::default()
     };
     let queue = Incident {
-        kind: IncidentKind::Queue,
-        ..accident(4_100, &[])
+        kind: IncidentKind::Congestion,
+        ..collision(4_100, &[])
     };
     let second = step(state, PlanEvent::Incident(queue)).1.remove(0);
     assert_eq!(rows(&road, &second)[..3], ["- -", "60 60", "80 80"]);
@@ -218,7 +219,7 @@ fn a_gantry_has_one_limit() {
 #[test]
 fn a_speed_over_an_arrow_is_no_conflict() {
     let road = road(100, 3, &FIVE);
-    let first = propose(&road, &[], accident(5_100, &[1]));
+    let first = propose(&road, &[], collision(5_100, &[1]));
     let values = first.devices.iter();
     let values = values.map(|(d, p)| (d.clone(), p.value.clone())).collect();
     let active = [("p1".into(), values)].into();
@@ -228,7 +229,7 @@ fn a_speed_over_an_arrow_is_no_conflict() {
         ..PlanState::default()
     };
     let conflicts = |blocked: &[u8]| -> Vec<Conflict> {
-        let event = PlanEvent::Incident(accident(5_100, blocked));
+        let event = PlanEvent::Incident(collision(5_100, blocked));
         step(state.clone(), event).1.remove(0).conflicts
     };
     assert_eq!(conflicts(&[]), []);
@@ -270,16 +271,16 @@ prop_compose! {
 
 fn any_incident() -> impl Strategy<Value = Incident> {
     let kinds = [
-        IncidentKind::Accident,
+        IncidentKind::Collision,
         IncidentKind::Breakdown,
         IncidentKind::Roadworks,
-        IncidentKind::Queue,
+        IncidentKind::Congestion,
     ];
     let kind = prop::sample::select(kinds.to_vec());
     let blocked = prop::collection::btree_set(1..=4u8, 0..4);
     (kind, 0..6_000u32, blocked).prop_map(|(kind, at, blocked)| Incident {
         kind,
-        ..accident(at, &blocked.into_iter().collect::<Vec<_>>())
+        ..collision(at, &blocked.into_iter().collect::<Vec<_>>())
     })
 }
 

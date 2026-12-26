@@ -162,12 +162,13 @@ pub fn outcome(
     };
     // What the traffic in a lane reads, in the direction of travel. `None` is an arrow or a cross: the
     // lane is to be empty behind it, so the limits begin anew (spec 033, A6).
-    let limits_on = |corridor: &Corridor, lane: u8| {
+    let limits_on = |corridor: &Corridor, way: (u32, u8)| {
         let mut gantries: Vec<_> = corridor.gantries.iter().collect();
         gantries.sort_by_key(|gantry| gantry.position_m);
         let mut limits: Vec<(u32, Option<Limit>)> = Vec::new();
         for gantry in gantries {
             let at = gantry.position_m;
+            let lane = lane_in(corridor, way, gantry);
             for device in signs_for(gantry, lane) {
                 let Some(sign) = signs.get(device).filter(|sign| !sign.dark) else {
                     continue;
@@ -219,17 +220,23 @@ pub fn outcome(
         let onto = corridor.joins.as_ref();
         let onto = onto.and_then(|join| Some((road.corridors.get(&join.corridor)?, join)));
         // Traffic on a ramp comes to the first sign after its end (spec 031, A8), in any lane.
-        let ways = (1..=corridor.lanes).flat_map(|lane| {
-            let after = 1..=onto.map_or(1, |(onto, _)| onto.lanes);
-            after.map(move |other| (lane, other))
+        // It keeps to its lane, which has another number where lanes begin or end (spec 036, A1).
+        let ways = corridor.ways().into_iter().flat_map(|way| {
+            let after = onto.map(|(onto, _)| onto.ways().into_iter().collect());
+            let after: Vec<_> = after.unwrap_or_else(|| vec![(0, 1)]);
+            after.into_iter().map(move |other| (way, other))
         });
         for (lane, other) in ways {
             let mut limits = limits_on(corridor, lane);
-            let mut passed: Vec<_> = corridor.gantries.iter().map(|g| (g, lane)).collect();
+            let mut passed: Vec<_> = corridor
+                .gantries
+                .iter()
+                .map(|g| (g, lane_in(corridor, lane, g)))
+                .collect();
             if let Some((onto, join)) = onto {
                 let mut after = limits_on(onto, other).into_iter();
                 limits.extend(after.find(|(at, _)| *at >= join.position_m));
-                passed.extend(onto.gantries.iter().map(|g| (g, other)));
+                passed.extend(onto.gantries.iter().map(|g| (g, lane_in(onto, other, g))));
             }
             let planned = |(_, limit): &(u32, Option<Limit>)| {
                 limit.as_ref().is_none_or(|limit| limit.planned)
@@ -261,6 +268,11 @@ pub fn outcome(
         at: end,
         detail,
     }));
+}
+
+/// The lane at a gantry of somebody who is in a lane at a place and keeps to it.
+fn lane_in(corridor: &Corridor, (from_m, lane): (u32, u8), gantry: &Gantry) -> u8 {
+    corridor.lane_at(lane, from_m, gantry.position_m)
 }
 
 /// The signs at a gantry that traffic in a lane reads: the speed signs and the one over the lane, or

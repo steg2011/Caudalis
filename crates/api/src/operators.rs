@@ -14,6 +14,8 @@ pub enum Role {
     Operator,
     /// Hand control over to another site.
     Supervisor,
+    /// Change the road itself, such as which speed signs act together (spec 036).
+    Administrator,
 }
 
 impl FromStr for Role {
@@ -25,6 +27,7 @@ impl FromStr for Role {
             "probe" => Ok(Self::Probe),
             "operator" => Ok(Self::Operator),
             "supervisor" => Ok(Self::Supervisor),
+            "administrator" => Ok(Self::Administrator),
             _ => Err(OperatorsError::Role(role.to_owned())),
         }
     }
@@ -43,7 +46,7 @@ pub struct Operator {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OperatorsError {
     /// There is no such role.
-    #[error("no role {0:?}: use viewer, probe, operator or supervisor")]
+    #[error("no role {0:?}: use viewer, probe, operator, supervisor or administrator")]
     Role(String),
     /// A line is not `name role hash`.
     #[error("line {0} is not a name, a role and the SHA-256 of a token in hexadecimal")]

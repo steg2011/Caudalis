@@ -174,6 +174,7 @@ prop_compose! {
             max_step_kmh,
             lanes: 3,
             joins: None,
+            lane_changes: BTreeMap::new(),
             static_signs: Vec::new(),
             gantries: signs.into_iter().enumerate().map(gantry).collect(),
             stations: stations.into_iter().enumerate().map(station).collect(),

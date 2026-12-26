@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use caudalis_control::{
-    Incident, IncidentKind, PlanEvent, PlanRules, PlanState, Plate, Proposal, RoadModel, step,
+    Gantry, Incident, IncidentKind, PlanEvent, PlanRules, PlanState, Plate, Proposal, RoadModel,
+    step,
 };
 use caudalis_noded::read_road;
 use caudalis_proto::field::output_value::Value;
@@ -64,8 +65,12 @@ fn every_published_sign_is_on_the_road() {
         assert!(!place.devices.is_empty(), "{}", place.site);
         if let Some(corridor) = road.corridors.get(place.corridor.as_str()) {
             let mut gantries = corridor.gantries.iter();
-            let gantry = gantries.find(|g| Some(g.position_m) == place.position_m);
-            let gantry = gantry.unwrap();
+            let device = place.devices[0].as_str().into();
+            let holds =
+                |g: &&Gantry| g.speed.contains(&device) || g.lanes.values().any(|s| *s == device);
+            let gantry = gantries.find(holds).unwrap();
+            let stands = gantry.stands_m.get(&device).copied();
+            assert_eq!(Some(stands.unwrap_or(gantry.position_m)), place.position_m);
             // 035 AC3: a speed sign is a device by itself, whatever stands beside it.
             if let Some(number) = place.site.strip_prefix("VSS ") {
                 assert_eq!(place.devices, [format!("VSS-{number}")]);
@@ -74,9 +79,12 @@ fn every_published_sign_is_on_the_road() {
                 let signs: Vec<_> = gantry.lanes.values().map(|s| s.as_str()).collect();
                 assert_eq!(signs, place.devices, "{}", place.site);
             }
-            // 031 AC8: the limit of each place is the published one.
+            // 031 AC8: the limit of each place is the published one. A group has the lowest of its signs' (036 A7).
             let normal = corridor.normal_at(gantry.position_m);
-            assert_eq!(Some(normal), place.limit_kmh, "{}", place.site);
+            match place.site.as_str() {
+                "VSS 196" => assert_eq!((normal, place.limit_kmh), (80, Some(90))),
+                site => assert_eq!(Some(normal), place.limit_kmh, "{site}"),
+            }
         }
         for device in &place.devices {
             assert!(on_road.contains(device.as_str()), "{device}");
@@ -110,6 +118,63 @@ fn propose(corridor: &str, kind: IncidentKind, position_m: u32, blocked: &[u8]) 
         blocked_lanes: blocked.iter().copied().collect(),
     };
     step(state, PlanEvent::Incident(incident)).1.remove(0)
+}
+
+/// 036 AC2: the lanes of the freeway, by running distance.
+#[test]
+fn there_are_as_many_lanes_as_on_the_ground() {
+    let road = road();
+    let (out, inward) = (
+        &road.corridors["sef-outbound"],
+        &road.corridors["sef-inbound"],
+    );
+    // Before Crafers, at sites 071, 072 and 073, near Mount Barker, on Swanport Bridge, and after it.
+    let places = [
+        500, 5_000, 7_900, 8_372, 8_802, 9_176, 25_000, 71_500, 73_000,
+    ];
+    let lanes = places.map(|at| out.lanes_at(at));
+    assert_eq!(lanes, [3, 3, 3, 2, 3, 2, 2, 1, 2]);
+    let lanes = places.map(|at| inward.lanes_at(inbound(at)));
+    assert_eq!(lanes, [3, 3, 3, 3, 3, 2, 2, 1, 2]);
+    for (id, corridor) in &road.corridors {
+        if corridor.joins.is_some() {
+            assert_eq!(
+                (corridor.lanes, corridor.lane_changes.len()),
+                (1, 0),
+                "{id}"
+            );
+        }
+        for gantry in corridor.gantries.iter().filter(|g| !g.lanes.is_empty()) {
+            // Dataset 2594 says how many signs some of the sites have, and they fit.
+            let lanes: Vec<_> = gantry.lanes.keys().copied().collect();
+            let there: Vec<_> = (1..=corridor.lanes_at(gantry.position_m)).collect();
+            assert_eq!(lanes, there, "{id} {}", gantry.position_m);
+        }
+    }
+}
+
+/// 036 AC3: which speed signs of the freeway act together.
+#[test]
+fn speed_signs_within_100_m_act_together() {
+    let road = road();
+    let gantries = road.corridors.values().flat_map(|c| &c.gantries);
+    let mut groups: Vec<_> = gantries
+        .filter(|g| !g.speed.is_empty())
+        .map(|g| {
+            let signs = g
+                .speed
+                .iter()
+                .map(|s| s.as_str().trim_start_matches("VSS-"));
+            signs.collect::<Vec<_>>().join("+")
+        })
+        .collect();
+    groups.sort();
+    let expected = [
+        "053+054", "055+056", "059+060", "067+068", "069+070", "073+074", "075+076", "151+152",
+        "153+154", "155+156", "157+158", "159+160", "170", "173+174", "175+176", "177+178", "189",
+        "193+194", "195+196",
+    ];
+    assert_eq!(groups, expected);
 }
 
 /// 031 AC8 and 032 A7: every ramp ends on the freeway.
@@ -190,10 +255,11 @@ fn inv_13_no_plan_shows_more_than_the_published_limit() {
         for kind in PlanRules::default().responses.into_keys() {
             for position in (0..=73_740).step_by(100) {
                 let proposal = propose(id.as_str(), kind, position, &[1]);
-                for lane in 1..=corridor.lanes {
+                for (from_m, lane) in corridor.ways() {
                     // 033 A6: what the traffic in a lane reads. An arrow or a cross begins anew.
                     let mut before = None;
                     for gantry in &gantries {
+                        let lane = corridor.lane_at(lane, from_m, gantry.position_m);
                         let own = gantry.lanes.get(&lane);
                         let beside = gantry.lanes.values().filter(|_| own.is_none());
                         for sign in gantry.speed.iter().chain(own).chain(beside) {
@@ -236,11 +302,11 @@ fn golden(name: &str, proposal: &Proposal) {
     assert_eq!(actual, expected, "{} is out of date", path.display());
 }
 
-/// 031 AC8: an accident that far from any sign with a speed leaves them alone.
+/// 031 AC8: a collision that far from any sign with a speed leaves them alone.
 #[test]
-fn an_accident_beyond_the_signs_sets_no_speed_sign() {
+fn a_collision_beyond_the_signs_sets_no_speed_sign() {
     let used = |position| {
-        let proposal = propose("sef-outbound", IncidentKind::Accident, position, &[]);
+        let proposal = propose("sef-outbound", IncidentKind::Collision, position, &[]);
         let values = proposal.devices.values().map(|p| &p.value.value);
         values
             .filter(|v| matches!(v, Some(Value::SpeedKmh(_))))
@@ -252,10 +318,10 @@ fn an_accident_beyond_the_signs_sets_no_speed_sign() {
 
 /// 031 AC3: the sign on the ramp from Crafers takes part.
 #[test]
-fn inv_17_golden_sef_accident_after_the_crafers_ramp() {
-    let proposal = propose("sef-inbound", IncidentKind::Accident, inbound(7_100), &[1]);
+fn inv_17_golden_sef_collision_after_the_crafers_ramp() {
+    let proposal = propose("sef-inbound", IncidentKind::Collision, inbound(7_100), &[1]);
     assert!(proposal.devices.contains_key("VSS-170"));
-    golden("accident-after-the-crafers-ramp", &proposal);
+    golden("collision-after-the-crafers-ramp", &proposal);
 }
 
 /// Where a running distance is on the way to Adelaide.
@@ -264,9 +330,9 @@ fn inbound(running_m: u32) -> u32 {
 }
 
 #[test]
-fn inv_17_golden_sef_accident_on_the_descent() {
-    let proposal = propose("sef-inbound", IncidentKind::Accident, inbound(5_000), &[1]);
-    golden("accident-on-the-descent", &proposal);
+fn inv_17_golden_sef_collision_on_the_descent() {
+    let proposal = propose("sef-inbound", IncidentKind::Collision, inbound(5_000), &[1]);
+    golden("collision-on-the-descent", &proposal);
 }
 
 #[test]
@@ -279,14 +345,13 @@ fn inv_17_golden_sef_breakdown_in_the_heysen_tunnel() {
 fn inv_17_golden_sef_all_lanes_blocked_before_the_toll_gate() {
     let proposal = propose(
         "sef-inbound",
-        IncidentKind::Accident,
+        IncidentKind::Collision,
         inbound(1_100),
         &[1, 2, 3],
     );
     golden("all-lanes-blocked-before-the-toll-gate", &proposal);
 }
 
-/// Lane 1 has no sign at the sites with two signs.
 #[test]
 fn inv_17_golden_sef_roadworks_between_stirling_and_crafers() {
     let proposal = propose(
@@ -295,11 +360,12 @@ fn inv_17_golden_sef_roadworks_between_stirling_and_crafers() {
         inbound(8_500),
         &[1, 2],
     );
+    // The road has three lanes there, and two before Stirling, of which the left one is lane 2 further on.
     golden("roadworks-between-stirling-and-crafers", &proposal);
 }
 
 #[test]
-fn inv_17_golden_sef_queue_after_the_mount_osmond_interchange() {
-    let proposal = propose("sef-outbound", IncidentKind::Queue, 2_800, &[]);
-    golden("queue-after-the-mount-osmond-interchange", &proposal);
+fn inv_17_golden_sef_congestion_after_the_mount_osmond_interchange() {
+    let proposal = propose("sef-outbound", IncidentKind::Congestion, 2_800, &[]);
+    golden("congestion-after-the-mount-osmond-interchange", &proposal);
 }

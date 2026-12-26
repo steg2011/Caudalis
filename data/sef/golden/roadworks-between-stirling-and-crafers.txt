@@ -1,8 +1,8 @@
 Roadworks on sef-inbound at 65240 m, lanes blocked {1, 2}
 road model 1, priority 20
 LUMS-177-1 at 744 m: 60 km/h
-LUMS-178-2 at 745 m: MergeRight
-LUMS-178-3 at 745 m: 60 km/h
+LUMS-178-1 at 745 m: MergeRight
+LUMS-178-2 at 745 m: 60 km/h
 LUMS-179-1 at 222 m: Closed
 LUMS-179-2 at 222 m: Closed
 LUMS-179-3 at 222 m: 40 km/h

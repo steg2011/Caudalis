@@ -8,10 +8,10 @@ use caudalis_proto::{CorridorId, DeviceId, PlanId};
 /// An incident as the event log has it.
 pub fn incident_event(incident: &Incident) -> log::Incident {
     let kind = match incident.kind {
-        IncidentKind::Accident => log::IncidentKind::Accident,
+        IncidentKind::Collision => log::IncidentKind::Accident,
         IncidentKind::Breakdown => log::IncidentKind::Breakdown,
         IncidentKind::Roadworks => log::IncidentKind::Roadworks,
-        IncidentKind::Queue => log::IncidentKind::Queue,
+        IncidentKind::Congestion => log::IncidentKind::Queue,
     };
     log::Incident {
         incident_id: incident.id.as_str().to_owned(),

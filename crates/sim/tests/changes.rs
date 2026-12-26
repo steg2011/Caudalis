@@ -19,10 +19,10 @@ fn kmh(kmh: u32) -> OutputValue {
     Value::SpeedKmh(kmh).into()
 }
 
-fn accident(blocked: &[u8]) -> Incident {
+fn collision(blocked: &[u8]) -> Incident {
     Incident {
         id: "i1".into(),
-        kind: IncidentKind::Accident,
+        kind: IncidentKind::Collision,
         corridor: fixture::CORRIDOR.into(),
         position_m: 4_200,
         blocked_lanes: blocked.iter().copied().collect(),
@@ -34,7 +34,7 @@ fn accident(blocked: &[u8]) -> Incident {
 fn changed(world: &mut World) -> (Proposal, PlanId, Proposal, PlanId, Timestamp) {
     world.run_for(seconds(2));
     let node = world.controller().unwrap();
-    let (id, old) = world.propose(&node, accident(&[3])).unwrap();
+    let (id, old) = world.propose(&node, collision(&[3])).unwrap();
     let before = world.confirm(&node, id, false).unwrap();
     world.run_for(seconds(15));
     let changes = Changes {
@@ -42,7 +42,7 @@ fn changed(world: &mut World) -> (Proposal, PlanId, Proposal, PlanId, Timestamp)
         replaces: Some(before.clone()),
         ..Changes::default()
     };
-    let proposed = world.propose_changed(&node, accident(&[2, 3]), changes);
+    let proposed = world.propose_changed(&node, collision(&[2, 3]), changes);
     let (id, new) = proposed.unwrap();
     let plan = world.confirm(&node, id, false).unwrap();
     let at = world.history().entries.last().unwrap().at;

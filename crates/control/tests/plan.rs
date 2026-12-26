@@ -69,8 +69,8 @@ fn golden(name: &str, proposal: &Proposal) {
 
 #[test]
 fn inv_17_golden_right_lane_blocked() {
-    use IncidentKind::Accident;
-    let proposal = replay([PlanEvent::Incident(incident(Accident, 4_200, &[3]))]).remove(0);
+    use IncidentKind::Collision;
+    let proposal = replay([PlanEvent::Incident(incident(Collision, 4_200, &[3]))]).remove(0);
     golden("right-lane-blocked", &proposal);
 }
 
@@ -78,18 +78,18 @@ fn inv_17_golden_right_lane_blocked() {
 /// the message signs.
 #[test]
 fn inv_17_golden_dark_signs() {
-    use IncidentKind::Accident;
+    use IncidentKind::Collision;
     let events = [
         unavailable(&["s7", "l8-3", "m8", "s1"]),
-        PlanEvent::Incident(incident(Accident, 4_200, &[3])),
+        PlanEvent::Incident(incident(Collision, 4_200, &[3])),
     ];
     golden("dark-signs", &replay(events).remove(0));
 }
 
 #[test]
 fn inv_17_golden_all_lanes_blocked_near_the_start() {
-    use IncidentKind::Accident;
-    let event = PlanEvent::Incident(incident(Accident, 1_000, &[1, 2, 3]));
+    use IncidentKind::Collision;
+    let event = PlanEvent::Incident(incident(Collision, 1_000, &[1, 2, 3]));
     golden(
         "all-lanes-blocked-near-the-start",
         &replay([event]).remove(0),
@@ -106,8 +106,8 @@ fn inv_17_golden_middle_lane_blocked() {
 /// Lane 1 merges right and lane 2 merges left at the same gantry.
 #[test]
 fn inv_20_golden_opposing_arrows() {
-    use IncidentKind::{Accident, Breakdown};
-    let first = incident(Accident, 4_200, &[1]);
+    use IncidentKind::{Breakdown, Collision};
+    let first = incident(Collision, 4_200, &[1]);
     let proposal = overlapping(first, incident(Breakdown, 4_300, &[2]));
     assert!(matches!(
         proposal.conflicts.as_slice(),
@@ -119,9 +119,9 @@ fn inv_20_golden_opposing_arrows() {
 /// The new plan sends lane 3 into lane 2 at the gantry where lane 2 is closed already.
 #[test]
 fn inv_20_golden_arrow_into_closed_lane() {
-    use IncidentKind::{Accident, Breakdown};
+    use IncidentKind::{Breakdown, Collision};
     let first = incident(Breakdown, 3_600, &[2]);
-    let proposal = overlapping(first, incident(Accident, 4_200, &[3]));
+    let proposal = overlapping(first, incident(Collision, 4_200, &[3]));
     assert!(matches!(
         proposal.conflicts.as_slice(),
         [Conflict::ArrowIntoClosedLane(_)]
@@ -132,14 +132,14 @@ fn inv_20_golden_arrow_into_closed_lane() {
 /// The same, with the closed lane in the new plan and the arrow in the old one.
 #[test]
 fn inv_20_the_older_plan_may_hold_the_arrow() {
-    use IncidentKind::{Accident, Breakdown};
-    let first = incident(Accident, 4_200, &[3]);
+    use IncidentKind::{Breakdown, Collision};
+    let first = incident(Collision, 4_200, &[3]);
     let proposal = overlapping(first, incident(Breakdown, 3_600, &[2]));
     let conflict = proposal.conflicts.first().map(Conflict::to_string);
     let expected = "arrow into closed lane: l7-2 and l7-3 of plan p1";
     assert_eq!(conflict.as_deref(), Some(expected));
     // Far enough apart, nothing clashes.
-    let first = incident(Accident, 4_900, &[3]);
+    let first = incident(Collision, 4_900, &[3]);
     let proposal = overlapping(first, incident(Breakdown, 2_100, &[2]));
     assert_eq!(proposal.conflicts, []);
 }
@@ -147,9 +147,9 @@ fn inv_20_the_older_plan_may_hold_the_arrow() {
 /// A sign that some plan closes shows no arrow, so its arrows contradict nothing.
 #[test]
 fn inv_20_an_arrow_under_a_closed_sign_is_no_conflict() {
-    use IncidentKind::Accident;
+    use IncidentKind::Collision;
     let lane = |state: LaneState| -> OutputValue { Value::Lane(state.into()).into() };
-    let new = || incident(Accident, 4_200, &[3]);
+    let new = || incident(Collision, 4_200, &[3]);
     let arrow = replay([PlanEvent::Incident(new())]).remove(0);
     let at_7 = |device: &str| arrow.devices.get(device).map(|d| d.value.clone());
     assert_eq!(at_7("l7-3"), Some(lane(LaneState::MergeLeft)));
@@ -180,7 +180,7 @@ fn inv_20_an_arrow_under_a_closed_sign_is_no_conflict() {
 #[test]
 fn distances_are_rounded_as_a_driver_would_read_them() {
     let first_text = |position_m| {
-        let event = PlanEvent::Incident(incident(IncidentKind::Accident, position_m, &[]));
+        let event = PlanEvent::Incident(incident(IncidentKind::Collision, position_m, &[]));
         let proposal = replay([event]).remove(0);
         let nearest = proposal
             .devices
@@ -201,7 +201,7 @@ fn distances_are_rounded_as_a_driver_would_read_them() {
 
 #[test]
 fn an_unknown_corridor_gives_an_empty_proposal() {
-    let mut elsewhere = incident(IncidentKind::Accident, 4_200, &[3]);
+    let mut elsewhere = incident(IncidentKind::Collision, 4_200, &[3]);
     elsewhere.corridor = "south".into();
     let proposal = replay([PlanEvent::Incident(elsewhere)]).remove(0);
     assert!(proposal.devices.is_empty());
@@ -209,10 +209,10 @@ fn an_unknown_corridor_gives_an_empty_proposal() {
 
 fn any_incident() -> impl Strategy<Value = Incident> {
     let kind = prop_oneof![
-        Just(IncidentKind::Accident),
+        Just(IncidentKind::Collision),
         Just(IncidentKind::Breakdown),
         Just(IncidentKind::Roadworks),
-        Just(IncidentKind::Queue),
+        Just(IncidentKind::Congestion),
     ];
     (
         kind,

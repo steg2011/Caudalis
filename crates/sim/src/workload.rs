@@ -265,10 +265,10 @@ fn random_traffic(world: &mut World) {
 /// seconds later.
 fn random_plan(world: &mut World) {
     let kinds = [
-        IncidentKind::Accident,
+        IncidentKind::Collision,
         IncidentKind::Breakdown,
         IncidentKind::Roadworks,
-        IncidentKind::Queue,
+        IncidentKind::Congestion,
     ];
     // In this order, so that a seed goes on meaning what it did.
     let id = format!("i{}", world.rng.between(0, 30));
@@ -278,7 +278,7 @@ fn random_plan(world: &mut World) {
     };
     let incident = Incident {
         id: id.as_str().into(),
-        kind: kind.unwrap_or(IncidentKind::Queue),
+        kind: kind.unwrap_or(IncidentKind::Congestion),
         corridor,
         position_m,
         blocked_lanes: (1..=lanes).filter(|_| world.rng.chance(400)).collect(),
@@ -331,12 +331,13 @@ fn incident_of(world: &World, node: &Endpoint, plan: &PlanId) -> Option<(Inciden
     let (corridor, logged) = logged.incidents().find(|(_, i)| i.incident_id == *id)?;
     let incident = Incident {
         id: id.as_str().into(),
-        kind: IncidentKind::Accident,
+        kind: IncidentKind::Collision,
         corridor: corridor.into(),
         position_m: logged.position_m,
         blocked_lanes: BTreeSet::new(),
     };
-    let lanes = core.road().corridors.get(&incident.corridor)?.lanes;
+    let corridor = core.road().corridors.get(&incident.corridor)?;
+    let lanes = corridor.lanes_at(incident.position_m);
     Some((incident, lanes))
 }
 
@@ -351,12 +352,12 @@ fn random_place(world: &mut World) -> Option<(CorridorId, u32, u8)> {
     let places = corridors.iter().filter_map(|(id, corridor)| {
         let at = corridor.gantries.iter().map(|gantry| gantry.position_m);
         let (first, last) = (at.clone().min()?, at.max()?);
-        Some((id.clone(), first, last, corridor.lanes))
+        Some((id.clone(), first, last, corridor.clone()))
     });
     let places: Vec<_> = places.collect();
-    let (id, first, last, lanes) = world.rng.pick(&places).cloned()?;
-    let position = world.rng.between(first.into(), u64::from(last) + 1_000);
-    Some((id, position as u32, lanes))
+    let (id, first, last, corridor) = world.rng.pick(&places).cloned()?;
+    let position = world.rng.between(first.into(), u64::from(last) + 1_000) as u32;
+    Some((id, position, corridor.lanes_at(position)))
 }
 
 /// An operator at any node closes any incident that the node knows.
