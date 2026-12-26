@@ -121,19 +121,29 @@ enum Needs {
 }
 
 impl<'a> Lanes<'a> {
+    /// `upstream` are the gantries that may be used, the nearest first. The largest distance is counted from a place
+    /// that is `beyond_m` after the incident.
     pub fn new(
         corridor: &'a Corridor,
         incident: &Incident,
         unavailable: &BTreeSet<DeviceId>,
+        upstream: &[&'a crate::Gantry],
+        beyond_m: u32,
     ) -> Self {
         let mut lanes = Self {
             signs: BTreeMap::new(),
             first_cross_m: None,
             warnings: Vec::new(),
         };
-        let upstream = corridor.upstream_of(incident.position_m);
         for blocked in &incident.blocked_lanes {
-            let left = lanes.close(corridor, incident, *blocked, &upstream, unavailable);
+            let left = lanes.close(
+                corridor,
+                incident,
+                *blocked,
+                upstream,
+                unavailable,
+                beyond_m,
+            );
             let (corridor, lane) = (incident.corridor.clone(), *blocked);
             lanes.warnings.extend(match left {
                 Needs::Cross => Some(Warning::LaneNotClosed { corridor, lane }),
@@ -152,6 +162,7 @@ impl<'a> Lanes<'a> {
         blocked: u8,
         upstream: &[&'a crate::Gantry],
         unavailable: &BTreeSet<DeviceId>,
+        beyond_m: u32,
     ) -> Needs {
         // Further back, more than one lane may lead into it, and each has signs of its own.
         let mut at_m = incident.position_m;
@@ -173,7 +184,7 @@ impl<'a> Lanes<'a> {
             }
             let count = corridor.lanes_at(at_m);
             let all = corridor.lanes_into(at_m, &incident.blocked_lanes, incident.position_m);
-            let distance_m = incident.position_m - at_m;
+            let distance_m = (incident.position_m - at_m).saturating_add(beyond_m);
             let too_far = corridor
                 .max_distance_m
                 .is_some_and(|most| distance_m > most);

@@ -1,22 +1,20 @@
 Collision on sef-inbound at 72640 m, lanes blocked {1, 2, 3}
 road model 1, priority 40
-LUMS-6108-1 at 1804 m: Closed
+LUMS-6108-1 at 1804 m: 40 km/h
 LUMS-6108-2 at 1804 m: Closed
 LUMS-6108-3 at 1804 m: Closed
-LUMS-6417-1 at 2984 m: 80 km/h
-LUMS-6417-2 at 2984 m: 80 km/h
-LUMS-6417-3 at 2984 m: 80 km/h
-LUMS-6418-1 at 2826 m: 60 km/h
-LUMS-6418-2 at 2826 m: 60 km/h
-LUMS-6418-3 at 2826 m: 60 km/h
-LUMS-6419-1 at 2319 m: 40 km/h
-LUMS-6419-2 at 2319 m: 40 km/h
-LUMS-6419-3 at 2319 m: 40 km/h
-SYNTH-VMS-IN-02 at 1900 m: "COLLISION 1.9 KM"
-SYNTH-VMS-IN-03 at 3900 m: "COLLISION 3.9 KM"
+LUMS-6418-1 at 2826 m: 80 km/h
+LUMS-6418-2 at 2826 m: 80 km/h
+LUMS-6418-3 at 2826 m: 80 km/h
+LUMS-6419-1 at 2319 m: 60 km/h
+LUMS-6419-2 at 2319 m: MergeLeft
+LUMS-6419-3 at 2319 m: MergeLeft
+SYNTH-VMS-IN-02 at 1900 m: "COLLISION AHEAD EXIT NOW"
+SYNTH-VMS-IN-04 at 5900 m: "COLLISION AHEAD EXIT NOW"
 VSS-189 at 1571 m: 40 km/h
 VSS-193 at 624 m: 40 km/h
 VSS-194 at 624 m: 40 km/h
 VSS-195 at 139 m: 40 km/h
 VSS-196 at 139 m: 40 km/h
-warning: sef-mount-osmond-ramp-inbound has no speed sign: its traffic joins at 100 km/h where the limit is 40
+warning: sef-mount-osmond-ramp-inbound leads into the closure, and has no sign to close it: somebody has to
+warning: no lane-use sign on sef-inbound after the last exit shows that the road is closed

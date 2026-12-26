@@ -12,6 +12,13 @@ export interface Line {
   road: string;
   /** Its parts between interchanges, in the direction of travel. A ramp has none. */
   segments: Segment[];
+  /** Where traffic can leave it, in the direction of travel (spec 037, A13). */
+  exits: Exit[];
+}
+
+export interface Exit {
+  name: string;
+  atM: number;
 }
 
 export interface Segment {
@@ -28,6 +35,7 @@ export interface MapFile {
       road: string;
       position_m: number[];
       segments?: { from_m: number; name: string }[];
+      exits?: { at_m: number; name: string }[];
     };
   }[];
 }
@@ -42,6 +50,7 @@ export function lines(file: MapFile): Map<string, Line> {
         points: geometry.coordinates,
         positions: properties.position_m,
         road: properties.road,
+        exits: (properties.exits ?? []).map(({ at_m, name }) => ({ atM: at_m, name })),
         segments: (properties.segments ?? []).map(({ from_m, name }) => ({ fromM: from_m, name })),
       },
     ]),
@@ -50,6 +59,10 @@ export function lines(file: MapFile): Map<string, Line> {
 
 /** How far apart speed signs may be for a page to offer them as one group. */
 export const METRES_NEAR = 1_000;
+
+/** The exit that traffic comes to next. */
+export const exitAfter = (line: Line | undefined, positionM: number): Exit | undefined =>
+  line?.exits.find((exit) => exit.atM > positionM);
 
 const METRES_PER_DEGREE = 111_320;
 

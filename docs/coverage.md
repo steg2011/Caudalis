@@ -243,6 +243,8 @@ In one crate:
 - `control` inv_13_a_road_that_is_not_too_steep_has_no_steep_step
 - `control` inv_13_a_sign_set_by_hand_is_checked
 - `control` inv_13_a_steep_drop_is_never_without_a_warning
+- `control` inv_13_inv_17_traffic_leaves_before_a_closure
+- `control` inv_13_inv_30_nobody_is_stopped_before_an_exit
 - `control` inv_13_inv_30_steps_follow_the_lanes
 - `control` inv_13_limits_never_drop_by_more_than_the_step
 - `control` inv_13_no_drop_beyond_the_maximum_step
@@ -366,6 +368,8 @@ In one crate:
 - `noded` inv_17_golden_sef_collision_after_the_crafers_ramp
 - `noded` inv_17_golden_sef_collision_on_the_descent
 - `noded` inv_17_golden_sef_congestion_after_the_mount_osmond_interchange
+- `noded` inv_17_golden_sef_road_closed_after_stirling
+- `noded` inv_17_golden_sef_road_closed_on_the_descent
 - `noded` inv_17_golden_sef_roadworks_between_stirling_and_crafers
 
 ## INV-18
@@ -374,6 +378,7 @@ A confirmed plan contains explicit per-device values. No site recomputes after c
 
 In one crate:
 
+- `api` inv_18_32_a_hazard_closes_the_road
 - `api` inv_18_32_only_what_was_confirmed_reaches_the_road
 - `api` inv_18_a_plan_is_changed_before_and_after_it_is_set
 - `api` inv_18_warnings_need_an_override_with_a_reason
@@ -435,6 +440,7 @@ In one crate:
 
 - `api` inv_20_conflicts_have_to_be_accepted
 - `control` inv_13_20_the_one_beside_a_dark_sign_is_still_used
+- `control` inv_20_a_dark_message_sign_is_passed_over
 - `control` inv_20_an_arrow_under_a_closed_sign_is_no_conflict
 - `control` inv_20_golden_arrow_into_closed_lane
 - `control` inv_20_golden_opposing_arrows
@@ -681,6 +687,7 @@ An automatically detected incident produces a proposal only. No command reaches 
 
 In one crate:
 
+- `api` inv_18_32_a_hazard_closes_the_road
 - `api` inv_18_32_only_what_was_confirmed_reaches_the_road
 - `core` inv_32_a_proposal_sends_nothing
 - `demo` inv_18_32_somebody_tries_the_demonstration

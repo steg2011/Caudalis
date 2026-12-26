@@ -36,6 +36,7 @@ fn road(normal_kmh: u32, lanes: u8, gantries: &[(u32, bool, bool)]) -> RoadModel
         stations: BTreeMap::new(),
         joins: None,
         lane_changes: BTreeMap::new(),
+        exits: [].into(),
         static_signs: Vec::new(),
     };
     RoadModel {

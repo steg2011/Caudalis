@@ -269,6 +269,7 @@ fn random_plan(world: &mut World) {
         IncidentKind::Breakdown,
         IncidentKind::Roadworks,
         IncidentKind::Congestion,
+        IncidentKind::Hazard,
     ];
     // In this order, so that a seed goes on meaning what it did.
     let id = format!("i{}", world.rng.between(0, 30));

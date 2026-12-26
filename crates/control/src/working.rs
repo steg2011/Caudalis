@@ -70,6 +70,28 @@ pub enum Warning {
         /// The lane.
         lane: u8,
     },
+    /// The road is closed, and no exit before that is known (spec 037, A8).
+    NoExit {
+        /// Where.
+        corridor: CorridorId,
+    },
+    /// The road is closed, and no message sign that works sends traffic off at the last exit before that.
+    ExitNotSigned {
+        /// Where.
+        corridor: CorridorId,
+        /// The name of the exit.
+        exit: String,
+    },
+    /// The road is closed, and no lane-use sign after the last exit shows it.
+    RoadNotClosed {
+        /// Where.
+        corridor: CorridorId,
+    },
+    /// A ramp joins a closed road after its last exit, and has no sign to close it.
+    RampIntoClosure {
+        /// The ramp.
+        corridor: CorridorId,
+    },
 }
 
 impl Warning {
@@ -83,6 +105,10 @@ impl Warning {
             Self::BigDrop { .. } => "big_drop",
             Self::LaneLeftOpen { .. } => "lane_left_open",
             Self::NoMergeArrow { .. } => "no_merge_arrow",
+            Self::NoExit { .. } => "no_exit",
+            Self::ExitNotSigned { .. } => "exit_not_signed",
+            Self::RoadNotClosed { .. } => "road_not_closed",
+            Self::RampIntoClosure { .. } => "ramp_into_closure",
         }
     }
 
@@ -95,7 +121,11 @@ impl Warning {
             | Self::LaneNotClosed { corridor, .. }
             | Self::BigDrop { corridor, .. }
             | Self::LaneLeftOpen { corridor, .. }
-            | Self::NoMergeArrow { corridor, .. } => corridor,
+            | Self::NoMergeArrow { corridor, .. }
+            | Self::NoExit { corridor }
+            | Self::ExitNotSigned { corridor, .. }
+            | Self::RoadNotClosed { corridor }
+            | Self::RampIntoClosure { corridor } => corridor,
         }
     }
 }
@@ -152,6 +182,21 @@ impl fmt::Display for Warning {
                 f,
                 "no sign on {corridor} tells traffic to leave lane {lane} before it is closed"
             ),
+            Self::NoExit { corridor } => {
+                write!(f, "{corridor} is closed, and no exit before that is known")
+            }
+            Self::ExitNotSigned { corridor, exit } => write!(
+                f,
+                "no message sign on {corridor} sends traffic off at {exit}, the last exit before the closure"
+            ),
+            Self::RoadNotClosed { corridor } => write!(
+                f,
+                "no lane-use sign on {corridor} after the last exit shows that the road is closed"
+            ),
+            Self::RampIntoClosure { corridor } => write!(
+                f,
+                "{corridor} leads into the closure, and has no sign to close it: somebody has to"
+            ),
         }
     }
 }
@@ -186,6 +231,8 @@ pub enum Reason {
     LeavesLane(u8),
     /// It has words.
     Words,
+    /// It sends traffic off at the exit at this position, because the road is closed further on (spec 037).
+    Diverts(u32),
     /// An operator set it.
     ByHand,
     /// An operator left it out.

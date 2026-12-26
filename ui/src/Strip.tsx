@@ -3,12 +3,14 @@
 import type { Corridor, Proposal, WorkedSign, Working } from "./api";
 import { gantryKey } from "./RoadMap";
 import { Face, type Signs } from "./faces";
+import { type Line, exitAfter } from "./geometry";
 import { distance, normalAt, signsOf, why } from "./words";
 
 interface Props {
   working: Working;
   proposal: Proposal;
   corridors: Map<string, Corridor>;
+  map: Map<string, Line>;
   names: (corridor: string) => string;
   at: { corridor: string; positionM: number };
   signs: Signs;
@@ -18,7 +20,7 @@ interface Props {
   setOpen: (open: boolean) => void;
 }
 
-export function Strip({ working, proposal, corridors, names, at, signs, selected, onSelect, open, setOpen }: Props) {
+export function Strip({ working, proposal, corridors, map, names, at, signs, selected, onSelect, open, setOpen }: Props) {
   const values = new Map(proposal.signs.map((sign) => [sign.deviceId, sign.value]));
   const ways = new Map<string, Map<string, WorkedSign>>([[at.corridor, new Map()]]);
   for (const sign of working.signs) {
@@ -49,7 +51,7 @@ export function Strip({ working, proposal, corridors, names, at, signs, selected
                 const lanes = [...gantry.lanes].sort((a, b) => a.lane - b.lane);
                 const has = (sign: string) => worked.some((w) => w.deviceId === sign);
                 const speeds = worked.some((w) => w.deviceId !== gantry.message);
-                const whys = new Set(worked.map((sign) => why(sign, values.get(sign.deviceId), corridor)));
+                const whys = new Set(worked.map((sign) => why(sign, values.get(sign.deviceId), corridor, exitAfter(map.get(id), sign.positionM)?.name)));
                 const unused = worked.every((w) => !values.has(w.deviceId));
                 return (
                   <li key={key} className={`${unused ? "unused" : ""} ${selected === key ? "selected" : ""}`}>

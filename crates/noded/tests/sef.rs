@@ -9,6 +9,7 @@ use caudalis_control::{
     step,
 };
 use caudalis_noded::read_road;
+use caudalis_proto::field::LaneState;
 use caudalis_proto::field::output_value::Value;
 
 fn data(file: &str) -> PathBuf {
@@ -198,6 +199,91 @@ fn the_ramps_join_the_freeway() {
         ("sef-stirling-ramp-outbound", "sef-outbound", 9_430, 600),
     ];
     assert_eq!(ramps, expected);
+}
+
+/// 037 AC3: the exits are where a ramp of the State's data leaves the carriageway, in order.
+#[test]
+fn the_exits_are_those_of_the_published_ramps() {
+    let road = road();
+    let exits = |id: &str| -> Vec<(u32, String)> {
+        let exits = road.corridors[id].exits.iter();
+        exits.map(|(at, name)| (*at, name.clone())).collect()
+    };
+    let (out, inward) = (exits("sef-outbound"), exits("sef-inbound"));
+    assert_eq!((out.len(), inward.len()), (11, 10));
+    let near = |found: &[(u32, String)], at| found.iter().any(|(m, _)| *m == at);
+    // Spec 036 (A3) found the lanes of these two in another way.
+    assert!(near(&out, 7_518) && near(&out, 8_979));
+    // Traffic leaves before the ramp of the same interchange joins, if there is one.
+    for (id, ramp) in &road.corridors {
+        let Some(join) = &ramp.joins else {
+            assert!(ramp.exits.keys().all(|at| *at < 73_740), "{id}");
+            continue;
+        };
+        assert!(ramp.exits.is_empty());
+        let name = id.as_str().trim_start_matches("sef-");
+        let name = name.split("-ramp-").next().unwrap().replace('-', " ");
+        let exits = &road.corridors[&join.corridor].exits;
+        let own = exits.iter().find(|(_, exit)| exit.to_lowercase() == name);
+        // Nobody can leave outbound at Measdays.
+        match own {
+            Some((at, _)) => assert!(*at < join.position_m, "{id}"),
+            None => assert_eq!(id.as_str(), "sef-measdays-ramp-outbound"),
+        }
+    }
+    let read_map = read("map.geojson");
+    for (at, name) in out.iter().chain(&inward) {
+        let entry = format!("{{\"at_m\": {at}, \"name\": \"{name}\"}}");
+        assert!(read_map.contains(&entry), "{entry}");
+    }
+}
+
+/// 037 AC1 on the freeway: wherever the road is closed, nobody is stopped before the last exit.
+#[test]
+fn no_closure_stops_traffic_before_an_exit() {
+    let road = road();
+    let mut diverted = 0;
+    for id in ["sef-outbound", "sef-inbound"] {
+        let corridor = &road.corridors[id];
+        for position in (100..73_700).step_by(300) {
+            let lanes: Vec<u8> = (1..=corridor.lanes_at(position)).collect();
+            let plan = propose(id, IncidentKind::Collision, position, &lanes);
+            let last = corridor.exits.range(..position).next_back();
+            for gantry in corridor.gantries.iter().filter(|g| !g.lanes.is_empty()) {
+                let shown = |sign| plan.devices.get(sign).map(|p| p.value.value.clone());
+                let closed = Some(Some(Value::Lane(LaneState::Closed.into())));
+                let all = gantry.lanes.values().all(|sign| shown(sign) == closed);
+                let after = last.is_none_or(|(exit, _)| gantry.position_m >= *exit);
+                assert!(!all || after, "{id} {position}: {}", gantry.position_m);
+            }
+            let text = plan.to_string();
+            diverted += u32::from(text.contains("COLLISION AHEAD EXIT NOW"));
+            assert!(
+                last.is_none() || text.contains("EXIT NOW") || text.contains("warning:"),
+                "{id} {position}"
+            );
+        }
+    }
+    assert!(diverted > 50, "{diverted}");
+}
+
+/// Outbound after Stirling. The message sign at 9,000 m stands just after that exit, so only the one at Crafers has words.
+#[test]
+fn inv_17_golden_sef_road_closed_after_stirling() {
+    let proposal = propose("sef-outbound", IncidentKind::Collision, 10_500, &[1, 2]);
+    golden("road-closed-after-stirling", &proposal);
+}
+
+/// Inbound on the descent. Every message sign that is needed is there.
+#[test]
+fn inv_17_golden_sef_road_closed_on_the_descent() {
+    let proposal = propose(
+        "sef-inbound",
+        IncidentKind::Hazard,
+        inbound(4_000),
+        &[1, 2, 3],
+    );
+    golden("road-closed-on-the-descent", &proposal);
 }
 
 /// 031 AC8: the static signs whose text is published. A 60 for trucks is not a limit for everybody.

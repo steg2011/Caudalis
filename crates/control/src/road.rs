@@ -40,6 +40,8 @@ pub struct Corridor {
     pub stations: BTreeMap<DeviceId, u32>,
     /// Where its traffic goes on, if this is a ramp onto another corridor.
     pub joins: Option<Join>,
+    /// Where traffic can leave it on the left, with the name of each exit (spec 037, A2).
+    pub exits: BTreeMap<u32, String>,
     /// Signs that always show the same. For people to see: nothing is worked out from them.
     pub static_signs: Vec<StaticSign>,
 }
@@ -180,6 +182,11 @@ impl Corridor {
                     "right"
                 },
             );
+        }
+        // And before spec 037.
+        for (position, name) in &self.exits {
+            add(*position, "exit");
+            add(0, name);
         }
         hash
     }
@@ -380,6 +387,9 @@ mod tests {
             Box::new(move |c| _ = c.lane_changes.insert(5, two(Side::Left))),
             Box::new(move |c| _ = c.lane_changes.insert(5, two(Side::Right))),
             Box::new(move |c| _ = c.lane_changes.insert(6, two(Side::Left))),
+            Box::new(|c| _ = c.exits.insert(5, "a".into())),
+            Box::new(|c| _ = c.exits.insert(5, "b".into())),
+            Box::new(|c| _ = c.exits.insert(6, "a".into())),
         ];
         let more = more.iter().map(|change| {
             let mut corridor = corridor();
@@ -405,7 +415,7 @@ mod tests {
         });
         let different: std::collections::BTreeSet<_> =
             digests.into_iter().chain(more).chain([digest]).collect();
-        assert_eq!(different.len(), 24);
+        assert_eq!(different.len(), 27);
         // Nor does it matter in which order static signs were written down.
         let signs = [plate(5, Plate::Limit(80)), plate(4, Plate::Limit(80))];
         let of = |signs: Vec<StaticSign>| {

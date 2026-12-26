@@ -57,6 +57,8 @@ enum IncidentKind {
   INCIDENT_KIND_BREAKDOWN = 2;
   INCIDENT_KIND_ROADWORKS = 3;
   INCIDENT_KIND_QUEUE = 4;
+  // Debris, an animal, a spill. Since spec 037.
+  INCIDENT_KIND_HAZARD = 5;
 }
 
 // Something on the road that may call for a plan.

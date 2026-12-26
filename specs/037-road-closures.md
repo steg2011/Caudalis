@@ -55,17 +55,20 @@ stands before the exit that traffic has to take.
 
 ## Acceptance criteria
 
-- [ ] AC1: A closure sends traffic off at the last two exits, moves it to lane 1 before the last one, and closes every lane only after it. The
+- [x] AC1: A closure sends traffic off at the last two exits, moves it to lane 1 before the last one, and closes every lane only after it. The
   same events give the same bytes. `crates/control/tests/closures.rs`, INV-13, INV-17, INV-20, INV-30.
-- [ ] AC2: Every warning of A8 appears where it should, and also after an operator has changed the plan. `crates/control/tests/closures.rs`.
-- [ ] AC3: The exits of the freeway are those of the State's data, each on its carriageway, with golden plans. `crates/noded/tests/sef.rs`.
-- [ ] AC4: A hazard is planned, confirmed and logged through the API. `crates/api/tests/api.rs`.
-- [ ] AC5: `just sim` with closures and hazards, INV-10, INV-13, INV-20.
-- [ ] AC6: The interface calls it a road closure, shows the exits it uses and offers Hazard. Somebody has tried it in a browser.
+- [x] AC2: Every warning of A8 appears where it should, and also after an operator has changed the plan. `crates/control/tests/closures.rs`.
+- [x] AC3: The exits of the freeway are those of the State's data, each on its carriageway, with golden plans. `crates/noded/tests/sef.rs`.
+- [x] AC4: A hazard is planned, confirmed and logged through the API. `crates/api/tests/api.rs`.
+- [x] AC5: `just sim` with closures and hazards, INV-10, INV-13, INV-20.
+- [x] AC6: The interface calls it a road closure, shows the exits it uses and offers Hazard. Somebody has tried it in a browser.
 
 ## Handoff
 
-- **Done:** nothing yet.
-- **Next:** AC1.
+- **Done:** all criteria. AC6 was tried in headless Chrome on the demonstration: a road closed on the descent, changed to a hazard and back to two
+  lanes, moved, put in force and ended from the Incidents page.
+- **Next:** nothing in this spec.
+- **Known limit:** after the last exit, only the gantry nearest to the closure has crosses. Those between show 40.
+- **Known limit:** the message signs are synthetic (030 A8). Outbound there is none before the exit to Stirling, so the operator is warned.
 - **For people to decide:** how many exits to use (A3), whether to move traffic to lane 1 before the exit (A6), and the limit and priority
   of a hazard (A10).

@@ -367,6 +367,43 @@ async fn the_layout_is_shown() {
     assert!(status == 409 && answer.contains("not_here"), "{answer}");
 }
 
+/// Spec 037, AC2 and AC4: a hazard that closes the road, from the warning to the log.
+#[tokio::test]
+async fn inv_18_32_a_hazard_closes_the_road() {
+    let server = Server::new();
+    server.settle().await;
+    let kim = server.client("operator");
+    let hazard = ReportIncident {
+        incident_id: "i9".into(),
+        kind: IncidentKind::Hazard.into(),
+        blocked_lanes: vec![1, 2, 3],
+        ..collision(4_200, 1)
+    };
+    let proposal: Proposal = kim.post("/v1/incidents", &hazard).await.unwrap();
+    let texts: Vec<_> = proposal
+        .signs
+        .iter()
+        .filter_map(|sign| match sign.value.as_ref()?.value.as_ref()? {
+            Value::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .all(|t| t.starts_with("HAZARD ") && t.ends_with("ROAD CLOSED"))
+    );
+    assert!(!texts.is_empty());
+    // This road names no exit, and somebody has to know.
+    let path = format!("/v1/proposals/{}/working", proposal.proposal_id);
+    let working: Working = kim.get(&path).await.unwrap();
+    let kinds: Vec<_> = working.warnings.iter().map(|w| w.kind.as_str()).collect();
+    assert_eq!(kinds, ["no_exit"]);
+    let view: View = kim.get("/v1/view").await.unwrap();
+    let incident = view.incidents[0].incident.clone().unwrap();
+    assert_eq!(incident.kind(), IncidentKind::Hazard);
+}
+
 /// Spec 035, AC4: a speed sign that stands beside another has an entry of its own.
 #[tokio::test]
 async fn speed_signs_side_by_side_are_shown_one_by_one() {

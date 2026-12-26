@@ -572,3 +572,16 @@ value it takes one from the configuration.
   signs can show an arrow. Traffic in the lane without a sign then sees no limit there, and may meet a step that is too large. 20,000 cases of
   `inv_13_no_lane_has_a_steep_drop` find it. The usual 256 seldom do.
 - **Read first:** `most_for` in `crates/control/src/plan.rs`.
+
+## Road closures and hazards, spec 037: pull request 48
+
+- **Changed:** if every lane is blocked, the message signs before the last two exits say `COLLISION AHEAD EXIT NOW`, as the owner asked, and the
+  crosses over all lanes stand only after the last exit. Before, they could stand ahead of the exit that traffic has to take.
+- **Confirm, provisional:** 037 A3 (two exits), and A6: before the last exit, arrows and crosses move traffic to lane 1.
+- **Confirm, provisional:** 037 A10. A hazard has 60 km/h, or 40 with a lane blocked, and a priority between a collision and a breakdown.
+- **Confirm:** 037 A7. The lane sign of a ramp that leads into the closure shows a cross. Where there is none, a person has to close the ramp, and the
+  proposal warns of it.
+- **Changed in the event log:** `INCIDENT_KIND_HAZARD = 5` is a new value of `IncidentKind`. The owner asked for the kind. No field changed.
+- **Added:** `exit` lines in `road.conf`, from the off-ramps in the State Maintained Roads.
+- **Upgrade first:** an older release refuses a road with an `exit` line, and does not know the new kind (037 A11, A12).
+- **Read first:** `crates/control/tests/closures.rs`, then `crates/control/src/closure.rs`.

@@ -18,7 +18,8 @@ const road: Corridor = {
 test("lanes are named as drivers see them", () => {
   expect(lanesBlocked([1], 3)).toBe("lane 1 blocked");
   expect(lanesBlocked([2, 3], 3)).toBe("lanes 2 and 3 blocked");
-  expect(lanesBlocked([1, 2, 3], 3)).toBe("all lanes blocked");
+  expect(lanesBlocked([1, 2, 3], 3)).toBe("road closed");
+  expect(lanesBlocked([1], 1)).toBe("road closed");
   expect(lanesBlocked([2], 4)).toBe("lane 2 blocked");
   expect(lanesBlocked([], 3)).toBe("no lane blocked");
 });
@@ -33,6 +34,13 @@ test("a road has its name in a warning, also if another ID begins with its ID", 
 
 test("the usual limit is that of the place", () => {
   expect([0, 499, 500, 899, 900].map((at) => normalAt(road, at))).toEqual([60, 60, 100, 100, 90]);
+});
+
+test("a message sign says at which exit traffic leaves", () => {
+  const sign: WorkedSign = { deviceId: "m", corridor: "a", positionM: 0, distanceM: 0, reason: "diverts", kmh: 0, lane: 0 };
+  const value = { text: "COLLISION AHEAD EXIT NOW" };
+  expect(why(sign, value, road, "Crafers")).toBe("Sends traffic off at Crafers");
+  expect(why(sign, value, road)).toBe("Sends traffic off at the next exit");
 });
 
 test("each limit says how it came about", () => {

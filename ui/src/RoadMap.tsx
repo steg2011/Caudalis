@@ -34,6 +34,8 @@ interface Props {
   /** The one that somebody looks at. */
   chosen?: string;
   draft?: Place & { blockedLanes: number[] };
+  /** Where the draft sends traffic off, with the names of the exits. */
+  exits: (Place & { name: string })[];
   /** The signs of the proposal, to bring into view. */
   focus?: { key: string; places: Place[] };
   selected?: string;
@@ -66,8 +68,8 @@ type Box = { x: number; y: number; wide: number; high: number };
 
 /** About how much room the signs of a place take on the map, in pixels. */
 function boxOf({ speeds, message, lanes }: Gantry, [x, y]: readonly [number, number]): Box {
-  const wide = Math.max(lanes.length * 23 + 4, speeds.length * 40, message ? 60 : 0);
-  return { x, y, wide, high: (lanes.length > 0 ? 26 : 0) + (speeds.length > 0 ? 40 : 0) + (message ? 20 : 0) };
+  const wide = Math.max(lanes.length * 23 + 4, speeds.length * 40, message ? 80 : 0);
+  return { x, y, wide, high: (lanes.length > 0 ? 26 : 0) + (speeds.length > 0 ? 40 : 0) + (message ? 30 : 0) };
 }
 
 const overlap = (a: Box, b: Box) =>
@@ -424,6 +426,11 @@ export function RoadMap(props: Props) {
             )
           );
         })}
+        {props.exits.map((exit) => (
+          <span key={`${exit.corridor} ${exit.positionM}`} className="exit" style={spotOf(exit)}>
+            EXIT <small>{exit.name}</small>
+          </span>
+        ))}
         {draftSpot && (
           <span className="pin draft" style={draftSpot}>
             !

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Site } from "./App";
 import { type Adjusted, type Gantry, type IncidentKind, type OutputValue, type PlanSigns, type Proposal, Refused, type Working } from "./api";
 import { Face, type Shown } from "./faces";
-import { type Line, type LngLat, nearest } from "./geometry";
+import { type Line, type LngLat, exitAfter, nearest } from "./geometry";
 import { Override, Whom } from "./Override";
 import { useKept } from "./kept";
 import { type Place, RoadMap, gantryKey } from "./RoadMap";
@@ -200,7 +200,9 @@ export function Operations({ site, hidden, request }: Props) {
     const lanes = lanesOf(corridor, positionM);
     const before = draft?.incident;
     const kept = before && lanesOf(before.corridor, before.positionM) === lanes;
-    const blockedLanes = lane ? [lane] : kept ? before.blockedLanes : lanes === 1 ? [1] : [];
+    // A road that is closed stays closed, however many lanes it has there.
+    const all = before && before.blockedLanes.length === lanesOf(before.corridor, before.positionM);
+    const blockedLanes = lane ? [lane] : all ? everyLane(lanes) : kept ? before.blockedLanes : lanes === 1 ? [1] : [];
     return {
       incidentKmh: draft?.incidentKmh,
       holdM: draft?.holdM ?? 0,
@@ -319,6 +321,7 @@ export function Operations({ site, hidden, request }: Props) {
     // The view changes every second, and the plan or incident does not.
   }, [fresh, chosen, lookedIncident, lookedSigns, shown, known]);
 
+  const exits = useMemo(() => exitsOf(map, fresh?.working), [map, fresh]);
   const open = view.incidents.filter((i) => i.incident && i.incident.incidentId !== draft?.incident.incidentId);
   const gantry = road.corridors
     .flatMap((c) => c.gantries.map((g) => ({ corridor: c, gantry: g })))
@@ -333,6 +336,7 @@ export function Operations({ site, hidden, request }: Props) {
           signs={signs}
           incidents={open.map(({ corridor, incident }) => ({ ...incident!, corridor }))}
           draft={draft?.incident}
+          exits={exits}
           focus={focus}
           selected={selected}
           streets={streets}
@@ -361,6 +365,7 @@ export function Operations({ site, hidden, request }: Props) {
             working={fresh.working}
             proposal={fresh.proposal}
             corridors={corridors}
+            map={map}
             names={names}
             at={fresh.draft.incident}
             signs={signs}
@@ -581,6 +586,18 @@ export function progressText({ progress, missing, plan }: Site["view"]["plans"][
   }
 }
 
+const everyLane = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+
+/** Where a plan sends traffic off, in the direction of travel. */
+function exitsOf(map: Map<string, Line>, working: Working | undefined): (Place & { name: string })[] {
+  const signs = (working?.signs ?? []).filter((sign) => sign.reason === "diverts");
+  const exits = signs.flatMap(({ corridor, positionM }) => {
+    const exit = exitAfter(map.get(corridor), positionM);
+    return exit ? [{ corridor, positionM: exit.atM, name: exit.name }] : [];
+  });
+  return exits.sort((a, b) => a.positionM - b.positionM);
+}
+
 /** The signs of a place in the rows of the panel: each by itself, but speed signs that act together in one. */
 function rowsOf(gantry: Gantry): string[][] {
   const speeds = gantry.speeds.map((sign) => sign.deviceId);
@@ -748,7 +765,9 @@ function DraftPanel(props: DraftProps) {
   const { incident } = draft;
   const corridor = site.road.corridors.find((c) => c.id === incident.corridor);
   const count = corridor ? lanesAt(corridor, incident.positionM) : 0;
-  const lanes = Array.from({ length: count }, (_, i) => i + 1);
+  const lanes = everyLane(count);
+  const closed = count > 0 && incident.blockedLanes.length === count;
+  const exits = exitsOf(site.map, result?.working);
   const warnings = result?.working.warnings ?? [];
   const conflicts = result?.proposal.conflicts ?? [];
   const passing = conflicts.filter((c) => draft.replaces !== "" && c.planId === draft.replaces);
@@ -763,7 +782,8 @@ function DraftPanel(props: DraftProps) {
     const positionM = Math.max(0, incident.positionM + by);
     // Where lanes begin or end, the same strip of road has another number.
     const along = (lane: number) => (corridor ? laneAlong(corridor, lane, incident.positionM, positionM) : lane);
-    report({ positionM, blockedLanes: [...new Set(incident.blockedLanes.map(along))].sort() });
+    const moved = [...new Set(incident.blockedLanes.map(along))].sort();
+    report({ positionM, blockedLanes: closed && corridor ? everyLane(lanesAt(corridor, positionM)) : moved });
   };
 
   // Where the limit of the incident begins, and the places with speeds before and after that.
@@ -804,7 +824,25 @@ function DraftPanel(props: DraftProps) {
             Lane {lane}
           </button>
         ))}
+        {lanes.length > 1 && (
+          <button
+            type="button"
+            className="lane"
+            aria-pressed={closed}
+            onClick={() => report({ blockedLanes: closed ? [] : lanes })}
+          >
+            Close the road
+          </button>
+        )}
       </fieldset>
+      {closed && (
+        <p className="closure">
+          <b>Road closure.</b>{" "}
+          {exits.length > 0
+            ? `Message signs send traffic off at ${exits.map((exit) => exit.name).join(" and at ")}.`
+            : result && "No message sign sends traffic off before it."}
+        </p>
+      )}
       <fieldset>
         <legend>Where</legend>
         {choices.map((line) => (

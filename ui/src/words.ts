@@ -7,13 +7,14 @@ export const KINDS: [IncidentKind, string][] = [
   ["INCIDENT_KIND_BREAKDOWN", "Breakdown"],
   ["INCIDENT_KIND_ROADWORKS", "Roadworks"],
   ["INCIDENT_KIND_QUEUE", "Congestion"],
+  ["INCIDENT_KIND_HAZARD", "Hazard"],
 ];
 
 export const kindName = (kind: IncidentKind) => KINDS.find(([k]) => k === kind)?.[1] ?? "Incident";
 
 export function lanesBlocked(lanes: number[], of: number): string {
   if (lanes.length === 0) return "no lane blocked";
-  if (lanes.length === of) return of === 1 ? "lane blocked" : "all lanes blocked";
+  if (lanes.length === of) return "road closed";
   return `lane${lanes.length > 1 ? "s" : ""} ${lanes.join(" and ")} blocked`;
 }
 
@@ -21,8 +22,8 @@ export function distance(metres: number): string {
   return metres < 1_000 ? `${metres} m` : `${(metres / 1_000).toFixed(metres < 10_000 ? 2 : 1)} km`;
 }
 
-/** Why a sign shows what is proposed, or has no part in it (spec 032, A6). */
-export function why(sign: WorkedSign, value: OutputValue | undefined, on: Corridor | undefined): string {
+/** Why a sign shows what is proposed, or has no part in it (spec 032, A6). `exit` is the one that traffic comes to next. */
+export function why(sign: WorkedSign, value: OutputValue | undefined, on: Corridor | undefined, exit?: string): string {
   const kmh = value?.speedKmh;
   switch (sign.reason) {
     case "at_incident":
@@ -39,6 +40,8 @@ export function why(sign: WorkedSign, value: OutputValue | undefined, on: Corrid
       return `Moves traffic out of lane ${sign.lane}`;
     case "words":
       return "Tells drivers what is ahead";
+    case "diverts":
+      return `Sends traffic off at ${exit ?? "the next exit"}`;
     case "out_of_use":
       return "Does not work, so it is passed over";
     case "too_far":

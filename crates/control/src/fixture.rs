@@ -31,6 +31,7 @@ pub fn road() -> RoadModel {
         max_distance_m: None,
         joins: None,
         lane_changes: BTreeMap::new(),
+        exits: BTreeMap::new(),
         static_signs: Vec::new(),
         gantries: (1..=10).map(gantry).collect(),
         stations: (1..=10)
