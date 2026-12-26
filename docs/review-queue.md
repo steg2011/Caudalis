@@ -563,3 +563,12 @@ value it takes one from the configuration.
 - **Upgrade first:** an older release refuses a road with the new lines `lanes`, `group-within` and `group` (036 A11).
 - **Changed:** signs and pages say collision and congestion. The names in the protocol and the event log are as before.
 - **Read first:** `crates/control/src/lanes.rs`, then `crates/noded/src/groups.rs` and `LANES` in `data/sef/build.py`.
+
+## A gantry with a dark sign is no step for a later plan either: pull request 47
+
+- **Fixed:** a plan made while another is in force took a gantry of that one as a step, although its speed sign was dark. A sign that came back could
+  then show 80 where the next speed sign that works showed 40 (INV-13). Within one plan this was right already. A property test found it.
+- **Not fixed, for people to know:** with two incidents side by side on different lanes, and a gantry that lacks the sign of one lane, both of its
+  signs can show an arrow. Traffic in the lane without a sign then sees no limit there, and may meet a step that is too large. 20,000 cases of
+  `inv_13_no_lane_has_a_steep_drop` find it. The usual 256 seldom do.
+- **Read first:** `most_for` in `crates/control/src/plan.rs`.
