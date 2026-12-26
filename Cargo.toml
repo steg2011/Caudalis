@@ -20,6 +20,8 @@ caudalis-gateway = { path = "crates/gateway" }
 caudalis-host = { path = "crates/host" }
 caudalis-integration = { path = "crates/integration" }
 caudalis-lease = { path = "crates/lease" }
+caudalis-ntcip-controller = { path = "crates/ntcip-controller" }
+caudalis-ntcip-dms = { path = "plugins/ntcip-dms" }
 caudalis-node = { path = "crates/node" }
 caudalis-noded = { path = "crates/noded" }
 caudalis-plugin-sdk = { path = "crates/plugin-sdk" }

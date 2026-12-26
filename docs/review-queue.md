@@ -607,7 +607,7 @@ value it takes one from the configuration.
 - **Made up:** the message signs, called `SYNTH-VMS-`, and the cabinets `fp4` and on.
 - **Read first:** `data/adelaide/build.py` from `WAYS` to `FORCED`, then `data/adelaide/golden/`.
 
-## The RTA sign driver and simulated signs, spec 039 and ADR 0020: this pull request
+## The RTA sign driver and simulated signs, spec 039 and ADR 0020: pull request 52
 
 - **Added:** `plugins/rta-sign`, the driver, and `crates/rta-controller`, simulated message signs, lane use signs and variable speed signs. The
   demonstration drives all its signs this way, and its simulator page shows the picture on each.
@@ -619,3 +619,17 @@ value it takes one from the configuration.
 - **Confirm:** 039 A3. The driver takes a range of frame numbers for itself, and overwrites what is stored there.
 - **Not encrypted:** the protocol cannot do it, and its password is weak. The line from driver to controller must stay inside the cabinet.
 - **Read first:** `plugins/rta-sign/src/station.rs`, then `plugins/rta-sign/tests/signs.rs`.
+
+## The NTCIP sign driver and simulated signs, spec 040: pull request 53
+
+- **Added:** `plugins/ntcip-dms`, the driver, and `crates/ntcip-controller`, simulated signs of the three kinds. What both sign drivers need is now in
+  `crates/plugin-sdk`: `controllers.rs` and `faces.rs`. In the demonstration the message signs speak NTCIP and all others the RTA protocol. `just demo`
+  takes another choice.
+- **Never tried on a real sign.** Two readings of the same document agree, which is less.
+- **Confirm, provisional:** 040 A3. The red ring and the crosses are in the pixels that the driver draws, so such a sign needs a full matrix with
+  colours and room for graphics.
+- **Confirm:** 040 A7. The driver activates with the highest priority, and with no end.
+- **Confirm:** 040 A10, which faults make a sign faulty: `plugins/ntcip-dms/src/codes.rs`.
+- **To measure:** 040 A12. A sign that is slower than about 12 ms for an answer shows a new text at the second attempt.
+- **Not encrypted:** SNMP version 1 sends the community name as it is. The line from driver to sign must stay inside the cabinet.
+- **Read first:** `plugins/ntcip-dms/src/station.rs`, then `plugins/ntcip-dms/tests/signs.rs`.

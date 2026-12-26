@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use caudalis_host::{Clock, SystemClock, Tls, check_server, token};
-use caudalis_plugin_sdk::{DriverConfig, run_driver};
-use caudalis_rta_sign::{RtaSigns, Station, TcpLine, read_config};
+use caudalis_plugin_sdk::{Controllers, DriverConfig, run_driver};
+use caudalis_rta_sign::{Station, TcpLine, read_config};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -30,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stations = controllers.into_iter();
     let stations =
         stations.map(|(at, config)| Station::new(config, TcpLine::new(at), clock.clone()));
-    let signs = RtaSigns::start(stations.collect(), clock.clone())?;
+    let signs = Controllers::start(stations.collect(), clock.clone())?;
     run_driver(config, clock, signs).await;
     Ok(())
 }

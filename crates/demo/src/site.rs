@@ -14,7 +14,7 @@ use caudalis_sim::{
 };
 use tokio::sync::{broadcast, oneshot};
 
-use crate::controllers::Controllers;
+use crate::controllers::{Controllers, Protocol};
 use crate::faults::{Faults, NotDone};
 
 /// Those that may be in control.
@@ -76,7 +76,7 @@ pub struct Demo {
 
 impl Demo {
     /// Starts it, and returns once it is in control of the signs.
-    pub fn start(clock: Arc<dyn Clock>) -> std::io::Result<Self> {
+    pub fn start(clock: Arc<dyn Clock>, protocol: Protocol) -> std::io::Result<Self> {
         let (actions, inbox) = channel();
         let (events, _) = broadcast::channel(1_000);
         let demo = Self {
@@ -90,7 +90,7 @@ impl Demo {
             config.start = clock.now().wall;
             let version = config.road.version;
             let mut world = World::new(config.clone(), random());
-            let controllers = Controllers::connect(&mut world, &clock);
+            let controllers = Controllers::connect(&mut world, &clock, protocol);
             let faults = Faults::new(&config, &world, &controllers);
             for station in world.stations() {
                 let traffic = busy_hour(&station);

@@ -268,6 +268,7 @@ export interface SignFace {
   lines: string[];
   ring: boolean;
   packets: { sent: boolean; text: string }[];
+  protocol: "RTA" | "NTCIP";
 }
 
 /** The platform refused, or could not be reached. */

@@ -1,0 +1,19 @@
+[package]
+name = "caudalis-ntcip-controller"
+description = "A simulated message sign controller that speaks NTCIP 1203 v03 over SNMP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+caudalis-host.workspace = true
+caudalis-proto.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
+
+[dev-dependencies]
+proptest.workspace = true

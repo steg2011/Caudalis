@@ -41,12 +41,14 @@ message SignFace {
   bool ring = 10;
   // The last packets, oldest first.
   repeated Packet packets = 11;
+  // `RTA` or `NTCIP`. A sign that speaks NTCIP has a controller of its own, and its address and number are 0.
+  string protocol = 12;
 }
 
 message Packet {
   // From the driver to the controller, or back.
   bool sent = 1;
-  // As it is on the line, with the control characters by name.
+  // RTA: as it is on the line, with the control characters by name. NTCIP: in words.
   string text = 2;
 }
 

@@ -5,12 +5,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use caudalis_host::Clock;
-use caudalis_plugin_sdk::{Driver, Refused, Sign};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::{DeviceId, Uptime};
 
-use crate::line::Line;
-use crate::station::Station;
+use crate::{Driver, Refused, Sign};
 
 /// How often each controller is asked how its signs are.
 const ASK_EVERY: Duration = Duration::from_millis(500);
@@ -27,47 +25,68 @@ struct Request {
     reply: Sender<Result<(), Refused>>,
 }
 
+/// One controller and its signs. Every call waits for the line, but for no longer than until the time it is told.
+pub trait Controller {
+    /// Has a sign show a value, and returns once the controller says that it does.
+    fn show(
+        &mut self,
+        device: &DeviceId,
+        value: &OutputValue,
+        until: Uptime,
+    ) -> Result<(), Refused>;
+
+    /// Asks the controller how its signs are.
+    fn poll(&mut self, until: Uptime) -> Result<(), Refused>;
+
+    /// Does a part of what makes the next change quick, such as storing a face. It changes no display. Returns
+    /// whether there may be more to do.
+    fn prepare(&mut self, until: Uptime) -> bool;
+
+    /// Every sign, as the controller last said.
+    fn signs(&self) -> Vec<Sign>;
+}
+
 /// The signs of one controller, as its thread last knew them.
 type View = Arc<Mutex<Vec<Sign>>>;
 
 /// Drives many controllers, each on a thread of its own, so that one that hangs holds up no other.
-pub struct RtaSigns {
-    stations: Vec<View>,
+pub struct Controllers {
+    views: Vec<View>,
     signs: BTreeMap<DeviceId, Sender<Request>>,
     clock: Arc<dyn Clock>,
 }
 
-impl RtaSigns {
+impl Controllers {
     /// Begins to talk to the controllers. It changes no display.
-    pub fn start<L: Line + Send + 'static>(
-        stations: Vec<Station<L>>,
+    pub fn start<C: Controller + Send + 'static>(
+        controllers: Vec<C>,
         clock: Arc<dyn Clock>,
     ) -> io::Result<Self> {
         let mut driver = Self {
-            stations: Vec::new(),
+            views: Vec::new(),
             signs: BTreeMap::new(),
             clock: clock.clone(),
         };
-        for station in stations {
+        for controller in controllers {
             let (requests, inbox) = channel();
-            let signs = station.signs();
+            let signs = controller.signs();
             let devices = signs.iter().map(|sign| sign.device.clone());
             driver
                 .signs
                 .extend(devices.map(|device| (device, requests.clone())));
             let view = View::new(Mutex::new(signs));
-            driver.stations.push(view.clone());
+            driver.views.push(view.clone());
             let clock = clock.clone();
             std::thread::Builder::new()
                 .name("controller".to_owned())
-                .spawn(move || run(station, &inbox, &view, &*clock))?;
+                .spawn(move || run(controller, &inbox, &view, &*clock))?;
         }
         Ok(driver)
     }
 }
 
-fn run<L: Line>(
-    mut station: Station<L>,
+fn run<C: Controller>(
+    mut controller: C,
     inbox: &Receiver<Request>,
     view: &View,
     clock: &dyn Clock,
@@ -81,19 +100,19 @@ fn run<L: Line>(
                 let result = if late {
                     Err(Refused("the controller does not answer".to_owned()))
                 } else {
-                    station.show(&request.device, &request.value, request.until)
+                    controller.show(&request.device, &request.value, request.until)
                 };
                 Some((request.reply, result))
             }
             Err(RecvTimeoutError::Timeout) => {
                 let until = clock.now().uptime + ASK_WITHIN;
-                let more = station.poll(until).is_ok() && station.prepare(until);
+                let more = controller.poll(until).is_ok() && controller.prepare(until);
                 wait = if more { Duration::ZERO } else { ASK_EVERY };
                 None
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        *view.lock().unwrap_or_else(PoisonError::into_inner) = station.signs();
+        *view.lock().unwrap_or_else(PoisonError::into_inner) = controller.signs();
         if let Some((reply, result)) = reply {
             // It may have given up.
             let _ = reply.send(result);
@@ -101,7 +120,7 @@ fn run<L: Line>(
     }
 }
 
-impl Driver for RtaSigns {
+impl Driver for Controllers {
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), Refused> {
         let to = self.signs.get(device);
         let to = to.ok_or_else(|| Refused("there is no such sign".to_owned()))?;
@@ -118,7 +137,7 @@ impl Driver for RtaSigns {
     }
 
     fn signs(&mut self) -> Vec<Sign> {
-        let views = self.stations.iter();
+        let views = self.views.iter();
         views
             .flat_map(|view| view.lock().unwrap_or_else(PoisonError::into_inner).clone())
             .collect()

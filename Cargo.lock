@@ -305,6 +305,9 @@ dependencies = [
  "caudalis-host",
  "caudalis-node",
  "caudalis-noded",
+ "caudalis-ntcip-controller",
+ "caudalis-ntcip-dms",
+ "caudalis-plugin-sdk",
  "caudalis-proto",
  "caudalis-rta-controller",
  "caudalis-rta-sign",
@@ -421,6 +424,31 @@ dependencies = [
  "caudalis-node",
  "caudalis-proto",
  "proptest",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "caudalis-ntcip-controller"
+version = "0.1.0"
+dependencies = [
+ "caudalis-host",
+ "caudalis-proto",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
+name = "caudalis-ntcip-dms"
+version = "0.1.0"
+dependencies = [
+ "caudalis-host",
+ "caudalis-integration",
+ "caudalis-ntcip-controller",
+ "caudalis-plugin-sdk",
+ "caudalis-proto",
+ "proptest",
+ "thiserror",
  "tokio",
  "tracing",
 ]

@@ -1,10 +1,10 @@
-// A simulated sign as somebody in front of it sees it, and what went over the line to its controller (spec 039).
+// A simulated sign as somebody in front of it sees it, and what went over the line to its controller (specs 039, 040).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEvery } from "./App";
 import { type SignFace, signFace } from "./api";
 
-/** The colour codes of the RTA protocol. */
+/** The colour codes of the RTA protocol, which are also those of NTCIP 1203. */
 const COLOURS = ["#1a1a1a", "#ff3b30", "#ffd60a", "#34c759", "#5ac8fa", "#3478f6", "#ff5ac8", "#ffffff", "#ff9500", "#ffb300"];
 
 const KINDS = { VMS: "Variable message sign", LUMS: "Lane use management sign", VSS: "Variable speed sign" };
@@ -61,10 +61,11 @@ export function Controller({ sign, close }: { sign: string; close: () => void })
           {face.lines.length > 0 ? <pre className="matrix">{face.lines.join("\n")}</pre> : <Pixels face={face} />}
           <div>
             <p>
-              <b>{KINDS[face.kind]}</b>, sign {face.number} of controller {face.controller}, address {face.address}.{" "}
+              <b>{KINDS[face.kind]}</b>, {" "}
+              {face.protocol === "NTCIP" ? "with a controller of its own." : `sign ${face.number} of controller ${face.controller}, address ${face.address}.`}{" "}
               <span className={face.online ? "chip ok" : "chip bad"}>{face.online ? "Online" : "Offline"}</span>
             </p>
-            <p>The last packets of the RTA protocol, between the driver and the simulated controller:</p>
+            <p>The last {face.protocol === "NTCIP" ? "messages of NTCIP 1203" : "packets of the RTA protocol"}, between the driver and the simulated controller:</p>
             <ol className="packets">
               {face.packets.map((packet, at) => (
                 <li key={at}>

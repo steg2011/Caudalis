@@ -8,7 +8,7 @@ use std::time::Duration;
 use caudalis_api::{
     Api, ApiConfig, Client, ClientError, Operator, Operators, Role, from_json, token_hash,
 };
-use caudalis_demo::{Demo, pages};
+use caudalis_demo::{Demo, Protocol, pages};
 use caudalis_host::SystemClock;
 use caudalis_proto::api::{
     AdjustIncident, ChangeGroup, Confirm, Confirmed, Done, Layout, OverrideWarnings, PlanProgress,
@@ -64,13 +64,17 @@ fn speeds(proposal: &Proposal) -> Vec<(&str, u32)> {
 
 /// Starts the demonstration with its interface. Returns the address and an operator.
 async fn start(name: &str) -> (Api, String, Client) {
+    start_with(name, Protocol::Rta).await
+}
+
+async fn start_with(name: &str, protocol: Protocol) -> (Api, String, Client) {
     let interface = format!("caudalis-demo-{name}-{}", std::process::id());
     let interface = std::env::temp_dir().join(interface);
     std::fs::create_dir_all(interface.join("assets")).unwrap();
     std::fs::write(interface.join("index.html"), "<p>the page").unwrap();
     std::fs::write(interface.join("assets/a.js"), "0").unwrap();
 
-    let demo = Demo::start(Arc::new(SystemClock::new().unwrap())).unwrap();
+    let demo = Demo::start(Arc::new(SystemClock::new().unwrap()), protocol).unwrap();
     let mut operators = Operators::default();
     let operator = Operator {
         name: "kim".into(),
@@ -241,10 +245,49 @@ async fn face(address: &str, sign: &str) -> SignFace {
 #[tokio::test]
 async fn the_signs_speak_the_rta_protocol() {
     let (_api, address, kim) = start("rta").await;
+    let usual = the_signs_show_a_plan(&address, &kim, "RTA").await;
+    assert_eq!((usual.number, usual.ring), (1, true));
+}
+
+/// Spec 040, AC8.
+#[tokio::test]
+async fn the_signs_speak_ntcip() {
+    let (_api, address, kim) = start_with("ntcip", Protocol::Ntcip).await;
+    the_signs_show_a_plan(&address, &kim, "NTCIP").await;
+    let sent = face(&address, "LUMS-6409-1").await.packets;
+    assert!(sent.iter().any(|p| p.sent && p.text.starts_with("Get ")));
+}
+
+/// Spec 040, AC8: which sign speaks what, if nobody says.
+#[tokio::test]
+async fn the_signs_speak_both_protocols() {
+    let (_api, address, kim) = start_with("mixed", Protocol::default()).await;
+    let mut seen = BTreeSet::new();
+    for sign in ["LUMS-6409-1", "VSS-193", "VMS"] {
+        // Message signs have made-up names.
+        let view: View = kim.get("/v1/view").await.unwrap();
+        let mut signs = view
+            .devices
+            .iter()
+            .filter_map(|d| Some(d.report.as_ref()?.device_id.clone()));
+        let sign = signs.find(|name| name.contains(sign)).unwrap();
+        let face = face(&address, &sign).await;
+        seen.insert((face.kind, face.protocol));
+    }
+    let expected = [("LUMS", "RTA"), ("VMS", "NTCIP"), ("VSS", "RTA")];
+    let expected = expected.map(|(kind, protocol)| (kind.to_owned(), protocol.to_owned()));
+    assert_eq!(seen, expected.into());
+}
+
+/// Returns the usual face of a lane sign.
+async fn the_signs_show_a_plan(address: &str, kim: &Client, protocol: &str) -> SignFace {
     let dark = |face: &SignFace| face.pixels.iter().all(|pixel| *pixel == 0);
-    let usual = face(&address, "LUMS-6409-1").await;
-    assert!(usual.online && usual.ring && !dark(&usual), "{usual:?}");
-    assert_eq!((usual.kind.as_str(), usual.number), ("LUMS", 1));
+    let usual = face(address, "LUMS-6409-1").await;
+    assert!(usual.online && !dark(&usual), "{usual:?}");
+    assert_eq!(
+        (usual.kind.as_str(), usual.protocol.as_str()),
+        ("LUMS", protocol)
+    );
 
     let incident = ReportIncident {
         incident_id: "i1".into(),
@@ -256,17 +299,17 @@ async fn the_signs_speak_the_rta_protocol() {
     let proposal: Proposal = kim.post("/v1/incidents", &incident).await.unwrap();
     let path = format!("/v1/proposals/{}/confirm", proposal.proposal_id);
     let _: Confirmed = kim.post(&path, &Confirm::default()).await.unwrap();
-    wait(&kim, "the plan is on the signs", |view| {
+    wait(kim, "the plan is on the signs", |view| {
         let mut plans = view.plans.iter();
         plans.any(|p| p.progress() == PlanProgress::Applied)
     })
     .await;
     // A red cross over the lane, and 40 with its ring beside it.
-    let cross = face(&address, "LUMS-6409-1").await;
+    let cross = face(address, "LUMS-6409-1").await;
     let colours: BTreeSet<u8> = cross.pixels.iter().copied().collect();
     assert!(!cross.ring && colours == [0, 1].into(), "{colours:?}");
-    let slow = face(&address, "LUMS-6409-2").await;
-    assert!(slow.ring && slow.pixels != usual.pixels && !dark(&slow));
+    let slow = face(address, "LUMS-6409-2").await;
+    assert!(slow.pixels != usual.pixels && !dark(&slow));
     let text = proposal.signs.iter().find_map(|sign| {
         let Some(Value::Text(text)) = sign.value.as_ref()?.value.clone() else {
             return None;
@@ -274,16 +317,17 @@ async fn the_signs_speak_the_rta_protocol() {
         Some((sign.device_id.clone(), text))
     });
     let (sign, text) = text.unwrap();
-    let words = face(&address, &sign).await.lines.join(" ");
+    let words = face(address, &sign).await.lines.join(" ");
     let words: Vec<_> = words.split_whitespace().collect();
     assert_eq!(words, text.split_whitespace().collect::<Vec<_>>());
 
     // The display of one fails, and its controller says so.
     let fault = "/demo/faults/LUMS-6409-2/dark";
-    assert_eq!(stranger(&address, "PUT", fault).await.0, 204);
-    assert!(dark(&face(&address, "LUMS-6409-2").await));
-    let missing = stranger(&address, "GET", "/demo/signs/other").await.0;
+    assert_eq!(stranger(address, "PUT", fault).await.0, 204);
+    assert!(dark(&face(address, "LUMS-6409-2").await));
+    let missing = stranger(address, "GET", "/demo/signs/other").await.0;
     assert_eq!(missing, 404);
+    usual
 }
 
 fn active(simulation: &Simulation) -> Vec<(String, String)> {
