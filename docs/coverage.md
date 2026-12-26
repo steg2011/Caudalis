@@ -236,6 +236,7 @@ In one crate:
 - `control` inv_13_20_the_one_beside_a_dark_sign_is_still_used
 - `control` inv_13_30_queue_protection_gives_both_the_same
 - `control` inv_13_33_a_blank_sign_does_not_end_a_taper
+- `control` inv_13_33_a_gantry_with_a_dark_sign_is_no_step_for_a_later_plan
 - `control` inv_13_33_no_drop_when_signs_come_back
 - `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
 - `control` inv_13_a_ramp_follows_a_limit_that_begins_earlier
@@ -696,6 +697,7 @@ A sign shows blank, and never its default, when the platform does not know what 
 In one crate:
 
 - `control` inv_13_33_a_blank_sign_does_not_end_a_taper
+- `control` inv_13_33_a_gantry_with_a_dark_sign_is_no_step_for_a_later_plan
 - `control` inv_13_33_no_drop_when_signs_come_back
 - `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
 - `core` inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends

@@ -252,6 +252,27 @@ fn any_event() -> impl Strategy<Value = PlanEvent> {
     ]
 }
 
+/// A gantry where one sign was dark for the plan in force is no step. The signs before it were dark too, and
+/// work again: they must not start higher than traffic can follow, for the speed sign after it shows 40.
+#[test]
+fn inv_13_33_a_gantry_with_a_dark_sign_is_no_step_for_a_later_plan() {
+    let broken =
+        |signs: &[&str]| PlanEvent::Unavailable(signs.iter().map(|s| (*s).into()).collect());
+    let at = |position_m| PlanEvent::Incident(incident(IncidentKind::Collision, position_m, &[]));
+    let first = replay([broken(&["l1-1", "l1-2", "l1-3", "s1", "s2"]), at(1_500)]).remove(0);
+    let speed = |plan: &Proposal, sign: &str| plan.devices.get(sign).map(|p| p.value.clone());
+    let kmh = |kmh| Some(OutputValue::from(Value::SpeedKmh(kmh)));
+    assert_eq!(
+        [speed(&first, "l2-1"), speed(&first, "s3")],
+        [kmh(60), kmh(40)]
+    );
+    let active = PlanEvent::Active([("p1".into(), values(&first))].into());
+    let events = || [active.clone(), broken(&["l4-1", "s2"]), at(2_500)];
+    let second = replay(events()).remove(0);
+    assert_eq!(speed(&second, "s1"), kmh(60));
+    assert_eq!(second.to_string(), replay(events()).remove(0).to_string());
+}
+
 proptest! {
     /// INV-17 and INV-30.
     #[test]

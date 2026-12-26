@@ -356,7 +356,7 @@ impl Respond<'_> {
     }
 
     /// The most that a sign may show for a plan in force that has nothing for it: what the plan has
-    /// on other signs of the same gantry, or one step more than on the next one after it.
+    /// on other signs of the same gantry, or one step more than on the next one after it if that is complete.
     fn most_for(&self, plan: &PlanValues, on: &Corridor, gantry: &Gantry) -> Option<u32> {
         let limit_on = |gantry: &Gantry| {
             let values = gantry.with_speeds().filter_map(|sign| plan.get(sign));
@@ -369,8 +369,10 @@ impl Respond<'_> {
         limit_on(gantry).or_else(|| {
             let from_m = gantry.position_m.checked_add(1)?;
             let mut further = self.road.gantries_from(on, from_m).into_iter();
-            let next = further.find_map(|(_, gantry)| limit_on(gantry))?;
-            Some(next.saturating_add(on.max_step_kmh))
+            let (next, kmh) = further.find_map(|(_, next)| Some((next, limit_on(next)?)))?;
+            // One of its signs is dark, so it is no step, as in the plan itself.
+            let step = next.with_speeds().all(|sign| plan.contains_key(sign));
+            Some(kmh.saturating_add(if step { on.max_step_kmh } else { 0 }))
         })
     }
 
