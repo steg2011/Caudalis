@@ -239,6 +239,8 @@ In one crate:
 - `control` inv_13_33_a_gantry_with_a_dark_sign_is_no_step_for_a_later_plan
 - `control` inv_13_33_no_drop_when_signs_come_back
 - `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
+- `control` inv_13_a_lane_without_a_sign_is_slowed_down_before_two_arrows
+- `control` inv_13_a_plan_that_hides_a_limit_slows_traffic_down_instead
 - `control` inv_13_a_ramp_follows_a_limit_that_begins_earlier
 - `control` inv_13_a_road_that_is_not_too_steep_has_no_steep_step
 - `control` inv_13_a_sign_set_by_hand_is_checked

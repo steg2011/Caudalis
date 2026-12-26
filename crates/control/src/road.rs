@@ -211,7 +211,8 @@ impl RoadModel {
             self.gantries_of(corridor).into_iter().find_map(|gantry| {
                 let at = gantry.position_m;
                 let ahead = self.gantries_from(corridor, at.checked_add(1)?);
-                let (kmh, next) = ahead.into_iter().next()?;
+                let (on, next) = ahead.into_iter().next()?;
+                let kmh = on.normal_at(next.position_m);
                 let most = kmh.saturating_add(corridor.max_step_kmh);
                 let steep = corridor.normal_at(at) > most;
                 let signs = gantry.with_speeds().next().zip(next.with_speeds().next());
@@ -249,19 +250,19 @@ impl RoadModel {
         gantries
     }
 
-    /// The gantries with a speed that traffic meets from a position on, with their normal limits.
+    /// The gantries with a speed that traffic meets from a position on, with the corridor of each.
     /// Ramps lead on.
     pub(crate) fn gantries_from<'a>(
         &'a self,
         mut corridor: &'a Corridor,
         mut from_m: u32,
-    ) -> Vec<(u32, &'a Gantry)> {
+    ) -> Vec<(&'a Corridor, &'a Gantry)> {
         let mut found = Vec::new();
         // Ramps that lead in a circle end the search.
         for _ in &self.corridors {
             let gantries = self.gantries_of(corridor).into_iter();
             let ahead = gantries.filter(|g| g.position_m >= from_m);
-            found.extend(ahead.map(|g| (corridor.normal_at(g.position_m), g)));
+            found.extend(ahead.map(|g| (corridor, g)));
             let onto = corridor.joins.as_ref();
             let onto = onto.and_then(|j| Some((self.corridors.get(&j.corridor)?, j.position_m)));
             let Some(onto) = onto else { break };

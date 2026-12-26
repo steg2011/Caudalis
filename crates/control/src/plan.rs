@@ -270,6 +270,7 @@ fn propose(state: &PlanState, incident: Incident, changes: Changes) -> Proposal 
         first: None,
         message_signs: state.rules.message_signs,
         told: BTreeSet::new(),
+        hidden: false,
     };
     let respond = Respond {
         road: &state.road,
@@ -342,6 +343,18 @@ struct Way<'a> {
     message_signs: usize,
     /// The exits at which a message sign sends traffic off.
     told: BTreeSet<u32>,
+    /// Some lane sees no limit at the gantry that comes next, although a plan in force counts on that.
+    hidden: bool,
+}
+
+/// The lowest limit that a plan has at a gantry.
+fn limit_on(plan: &PlanValues, gantry: &Gantry) -> Option<u32> {
+    let values = gantry.with_speeds().filter_map(|sign| plan.get(sign));
+    let limits = values.filter_map(|value| match value.value {
+        Some(Value::SpeedKmh(kmh)) => Some(kmh),
+        _ => None,
+    });
+    limits.min()
 }
 
 impl Respond<'_> {
@@ -435,25 +448,45 @@ impl Respond<'_> {
         true
     }
 
-    /// The most that a sign may show for a plan in force that has nothing for it: what the plan has
-    /// on other signs of the same gantry, or one step more than on the next one after it if that is complete.
-    fn most_for(&self, plan: &PlanValues, on: &Corridor, gantry: &Gantry) -> Option<u32> {
-        let limit_on = |gantry: &Gantry| {
-            let values = gantry.with_speeds().filter_map(|sign| plan.get(sign));
-            let limits = values.filter_map(|value| match value.value {
-                Some(Value::SpeedKmh(kmh)) => Some(kmh),
-                _ => None,
-            });
-            limits.min()
-        };
-        limit_on(gantry).or_else(|| {
-            let from_m = gantry.position_m.checked_add(1)?;
-            let mut further = self.road.gantries_from(on, from_m).into_iter();
-            let (next, kmh) = further.find_map(|(_, next)| Some((next, limit_on(next)?)))?;
-            // One of its signs is dark, so it is no step, as in the plan itself.
-            let step = next.with_speeds().all(|sign| plan.contains_key(sign));
-            Some(kmh.saturating_add(if step { on.max_step_kmh } else { 0 }))
+    /// Whether traffic in every lane has a limit to read at a gantry whose signs all work. In a lane without a sign it
+    /// reads those over the other lanes, and an arrow or a cross of any plan hides the limit on them (spec 033, A1).
+    fn every_lane_sees_a_limit(&self, corridor: &Corridor, gantry: &Gantry) -> bool {
+        let mut lanes = 1..=corridor.lanes_at(gantry.position_m);
+        if !gantry.speed.is_empty() || lanes.all(|lane| gantry.lanes.contains_key(&lane)) {
+            return true;
+        }
+        let is_lane = |value: &OutputValue| matches!(value.value, Some(Value::Lane(_)));
+        gantry.lanes.values().any(|sign| {
+            let here = matches!(self.lanes.signs.get(sign), Some(Some(_)));
+            let mut others = self.active.values().filter_map(|plan| plan.get(sign));
+            !here && !others.any(is_lane)
         })
+    }
+
+    /// The most that a sign may show for a plan in force that has nothing for it: what the plan has
+    /// on other signs of the same gantry, or one step more than on the next one after it that is a step.
+    fn most_for(&self, plan: &PlanValues, on: &Corridor, gantry: &Gantry) -> Option<u32> {
+        limit_on(plan, gantry).or_else(|| self.most_after(plan, on, gantry))
+    }
+
+    /// The most that a sign may show for a plan in force, so that traffic can follow what the plan has further on.
+    fn most_after(&self, plan: &PlanValues, on: &Corridor, gantry: &Gantry) -> Option<u32> {
+        let from_m = gantry.position_m.checked_add(1)?;
+        let mut most: Option<u32> = None;
+        for (corridor, gantry) in self.road.gantries_from(on, from_m) {
+            let Some(kmh) = limit_on(plan, gantry) else {
+                continue;
+            };
+            // Where a sign is dark, or a lane sees no limit, it is no step, as in the plan itself.
+            let whole = gantry.with_speeds().all(|sign| plan.contains_key(sign));
+            let step = whole && self.every_lane_sees_a_limit(corridor, gantry);
+            let kmh = kmh.saturating_add(if step { on.max_step_kmh } else { 0 });
+            most = Some(most.map_or(kmh, |most| most.min(kmh)));
+            if step {
+                break;
+            }
+        }
+        most
     }
 
     fn pass<'a>(&'a self, gantry: &'a Gantry, way: &mut Way<'a>, draft: &mut Draft) {
@@ -482,6 +515,7 @@ impl Respond<'_> {
         if !speeds.is_empty() {
             self.speeds(gantry, &speeds, &place, way, draft);
         }
+        way.hidden |= !self.every_lane_sees_a_limit(way.corridor, gantry);
         let Some(sign) = &gantry.message else { return };
         let closure = self.closure.filter(|_| way.seen.len() == 1);
         let exit = closure.and_then(|closure| closure.exit_after(gantry.position_m));
@@ -519,13 +553,18 @@ impl Respond<'_> {
         way: &mut Way<'a>,
         draft: &mut Draft,
     ) {
-        let Some(kmh) = way.kmh else { return };
+        if way.kmh.is_none() && !way.hidden {
+            return;
+        }
         let limit = way.corridor.normal_at(gantry.position_m);
+        let kmh = way.kmh.unwrap_or(limit);
         let normal = kmh >= limit;
         // A dark sign tells the traffic in its lane nothing, whether it was to show a limit or an arrow.
         let all_work = !gantry
             .with_speeds()
             .any(|sign| draft.unavailable.contains(sign));
+        // Neither does an arrow of another plan, in a lane that has no sign.
+        let all_work = all_work && self.every_lane_sees_a_limit(way.corridor, gantry);
         // Those that are blank do not show the normal limit, so the plan has to give it to them.
         let dark: Vec<_> = signs
             .iter()
@@ -535,8 +574,14 @@ impl Respond<'_> {
         let low_from_m = self.low_from_m.filter(|_| way.seen.len() == 1);
         let rises = low_from_m.is_none_or(|at| gantry.position_m <= at);
 
+        // What plans in force need here because one of their limits is hidden (spec 033, A6).
+        let held = self.active.values().filter(|_| way.hidden);
+        let held = held.filter_map(|v| self.most_after(v, way.corridor, gantry));
+        let held = held.min().filter(|held| *held < limit);
+
         let most = self.max_distance_m.filter(|_| !way.begun);
-        if most.is_some_and(|most| place.distance_m > most) {
+        let too_far = most.is_some_and(|most| place.distance_m > most);
+        if too_far && held.is_none() {
             for sign in signs {
                 draft.note(place, sign, Reason::TooFar);
             }
@@ -544,7 +589,14 @@ impl Respond<'_> {
             way.kmh = None;
             return;
         }
-        if normal && dark.is_empty() {
+        // Too far for its own limit, but not for theirs.
+        let kmh = if too_far {
+            signs_end(way, draft);
+            limit
+        } else {
+            kmh
+        };
+        if normal && dark.is_empty() && held.is_none() {
             // Where a sign does not work, the next gantry still has to slow traffic down.
             if all_work && rises {
                 way.kmh = None;
@@ -564,7 +616,7 @@ impl Respond<'_> {
         let ahead = ahead.filter(|v| signs.iter().any(|sign| !v.contains_key(*sign)));
         let ahead = ahead.filter_map(|v| self.most_for(v, way.corridor, gantry));
         let wanted = kmh.min(limit);
-        let shown = ahead.fold(wanted, u32::min);
+        let shown = ahead.chain(held).fold(wanted, u32::min);
         let reason = if shown < wanted {
             Reason::HeldLow
         } else if normal {
@@ -584,6 +636,7 @@ impl Respond<'_> {
             return;
         }
         way.begun = true;
+        way.hidden &= !all_work;
         way.kmh = Some(kmh.min(shown.saturating_add(step)));
         if all_work {
             way.first = set;
