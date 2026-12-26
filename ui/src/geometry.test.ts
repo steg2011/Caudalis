@@ -40,7 +40,7 @@ test("a heading is clockwise from north", () => {
   const start: LngLat = [138, -35];
   const heading = (east: number, north: number) => {
     const points: LngLat[] = [start, [138 + east, -35 + north]];
-    return at({ corridor: "", name: "", points, positions: [0, 100] }, 50).heading;
+    return at({ corridor: "", name: "", points, positions: [0, 100], road: "", segments: [] }, 50).heading;
   };
   expect(heading(0, 0.01)).toBeCloseTo(0);
   expect(heading(0.01, 0)).toBeCloseTo(90);

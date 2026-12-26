@@ -14,9 +14,11 @@ interface Props {
   signs: Signs;
   selected?: string;
   onSelect: (key: string) => void;
+  open: boolean;
+  setOpen: (open: boolean) => void;
 }
 
-export function Strip({ working, proposal, corridors, names, at, signs, selected, onSelect }: Props) {
+export function Strip({ working, proposal, corridors, names, at, signs, selected, onSelect, open, setOpen }: Props) {
   const values = new Map(proposal.signs.map((sign) => [sign.deviceId, sign.value]));
   const ways = new Map<string, Map<string, WorkedSign>>([[at.corridor, new Map()]]);
   for (const sign of working.signs) {
@@ -24,10 +26,13 @@ export function Strip({ working, proposal, corridors, names, at, signs, selected
     ways.set(sign.corridor, way.set(sign.deviceId, sign));
   }
   return (
-    <section className="strip" aria-label="Signs before the incident">
-      {[...ways].map(([id, way]) => {
+    <section className={open ? "strip" : "strip folded"} aria-label="Signs before the incident">
+      <button type="button" className="fold-strip" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "⌄ Hide the signs of the plan" : "⌃ Show the signs of the plan"}
+      </button>
+      {open && [...ways].map(([id, way]) => {
         const corridor = corridors.get(id);
-        // A card for each gantry, and for each speed sign that stands by itself.
+        // A card for each gantry, and for each group of speed signs.
         const places = [...(corridor?.gantries ?? [])]
           .map((gantry) => ({ gantry, worked: signsOf(gantry).flatMap((sign) => way.get(sign) ?? []) }))
           .filter(({ worked }) => worked.length > 0)
@@ -57,15 +62,21 @@ export function Strip({ working, proposal, corridors, names, at, signs, selected
                             ))}
                           </span>
                         )}
-                        {gantry.speed && has(gantry.speed) && (
-                          <Face id={gantry.speed} kind="speed" shown={signs(gantry.speed)} />
-                        )}
+                        <span className="pair">
+                          {gantry.speeds
+                            .filter(({ deviceId }) => has(deviceId))
+                            .map(({ deviceId }) => (
+                              <Face key={deviceId} id={deviceId} kind="speed" shown={signs(deviceId)} />
+                            ))}
+                        </span>
                         {gantry.message && has(gantry.message) && (
                           <Face id={gantry.message} kind="message" shown={signs(gantry.message)} />
                         )}
                       </span>
                       <b>{distance(worked[0]!.distanceM)}</b>
-                      {gantry.speed && lanes.length === 0 && <small>{gantry.speed}</small>}
+                      {lanes.length === 0 && gantry.speeds.length > 0 && (
+                        <small>{gantry.speeds.map(({ deviceId }) => deviceId).join(" + ")}</small>
+                      )}
                       {lanes.some((lane) => has(lane.deviceId)) && <small>Lane signs</small>}
                       {speeds && corridor && (
                         <small>usual limit {normalAt(corridor, positionM)}</small>

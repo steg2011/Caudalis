@@ -31,7 +31,7 @@ export function ValuePicker({ sign, value, pick }: Props) {
           rows={2}
           maxLength={90}
           aria-label="Message"
-          placeholder="ACCIDENT AHEAD"
+          placeholder="COLLISION AHEAD"
           value={text}
           onChange={(event) => setText(event.target.value)}
         />

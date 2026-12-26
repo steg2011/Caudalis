@@ -11,6 +11,8 @@ export interface Shown {
   dark: boolean;
   /** `proposed` if it would show this, `plan` if a plan makes it show this, `hand` if a person does. */
   by?: "proposed" | "plan" | "hand";
+  /** It belongs to the plan that somebody looks at, or is about to end. */
+  marked?: "chosen" | "ending";
 }
 
 export type Signs = (id: string) => Shown;
@@ -31,10 +33,10 @@ function Lane({ state }: { state?: LaneState }) {
 }
 
 export function Face({ id, kind, shown }: { id: string; kind: Kind; shown: Shown }) {
-  const { value, dark, by } = shown;
+  const { value, dark, by, marked } = shown;
   const says = dark ? "does not work" : said(value);
   return (
-    <span className={`face ${kind} ${by ?? ""} ${dark ? "dark" : ""}`} title={`${id}: ${says}`}>
+    <span className={`face ${kind} ${by ?? ""} ${dark ? "dark" : ""} ${marked ?? ""}`} title={`${id}: ${says}`}>
       {dark ? (
         "?"
       ) : kind === "lane" ? (
@@ -64,7 +66,13 @@ export function GantryFace({ gantry, signs }: { gantry: Gantry; signs: Signs }) 
           ))}
         </span>
       )}
-      {gantry.speed && <Face id={gantry.speed} kind="speed" shown={signs(gantry.speed)} />}
+      {gantry.speeds.length > 0 && (
+        <span className="pair">
+          {gantry.speeds.map(({ deviceId }) => (
+            <Face key={deviceId} id={deviceId} kind="speed" shown={signs(deviceId)} />
+          ))}
+        </span>
+      )}
       {gantry.message && <Face id={gantry.message} kind="message" shown={signs(gantry.message)} />}
     </span>
   );

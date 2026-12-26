@@ -8,12 +8,27 @@ export interface Line {
   name: string;
   points: LngLat[];
   positions: number[];
+  /** The road that it is a part of, such as the M1. */
+  road: string;
+  /** Its parts between interchanges, in the direction of travel. A ramp has none. */
+  segments: Segment[];
+}
+
+export interface Segment {
+  name: string;
+  fromM: number;
 }
 
 export interface MapFile {
   features: {
     geometry: { coordinates: LngLat[] };
-    properties: { corridor: string; name: string; position_m: number[] };
+    properties: {
+      corridor: string;
+      name: string;
+      road: string;
+      position_m: number[];
+      segments?: { from_m: number; name: string }[];
+    };
   }[];
 }
 
@@ -26,10 +41,15 @@ export function lines(file: MapFile): Map<string, Line> {
         name: properties.name,
         points: geometry.coordinates,
         positions: properties.position_m,
+        road: properties.road,
+        segments: (properties.segments ?? []).map(({ from_m, name }) => ({ fromM: from_m, name })),
       },
     ]),
   );
 }
+
+/** How far apart speed signs may be for a page to offer them as one group. */
+export const METRES_NEAR = 1_000;
 
 const METRES_PER_DEGREE = 111_320;
 
