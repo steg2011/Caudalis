@@ -25,7 +25,7 @@ fn corridor(id: &CorridorId, corridor: &Corridor) -> RoadCorridor {
         position_m: *at,
         kmh: *kmh,
     });
-    let mut gantries: Vec<_> = corridor.gantries.iter().map(gantry).collect();
+    let mut gantries: Vec<_> = corridor.gantries.iter().flat_map(gantry).collect();
     gantries.sort_by_key(|g| g.position_m);
     let plates = corridor.static_signs.iter().map(|sign| RoadPlate {
         position_m: sign.position_m,
@@ -51,21 +51,29 @@ fn corridor(id: &CorridorId, corridor: &Corridor) -> RoadCorridor {
     }
 }
 
-fn gantry(gantry: &Gantry) -> RoadGantry {
-    let name = |sign: &Option<DeviceId>| {
-        let name = sign.as_ref().map(|sign| sign.as_str().to_owned());
+/// The signs at one place. Each further speed sign there has an entry of its own (spec 035, A4).
+fn gantry(gantry: &Gantry) -> impl Iterator<Item = RoadGantry> {
+    let name = |sign: Option<&DeviceId>| {
+        let name = sign.map(|sign| sign.as_str().to_owned());
         name.unwrap_or_default()
     };
     let lanes = gantry.lanes.iter().map(|(lane, sign)| RoadLaneSign {
         lane: (*lane).into(),
         device_id: sign.as_str().to_owned(),
     });
-    RoadGantry {
-        position_m: gantry.position_m,
-        speed: name(&gantry.speed),
-        message: name(&gantry.message),
+    let position_m = gantry.position_m;
+    let first = RoadGantry {
+        position_m,
+        speed: name(gantry.speed.first()),
+        message: name(gantry.message.as_ref()),
         lanes: lanes.collect(),
-    }
+    };
+    let further = gantry.speed.iter().skip(1).map(move |sign| RoadGantry {
+        position_m,
+        speed: name(Some(sign)),
+        ..RoadGantry::default()
+    });
+    std::iter::once(first).chain(further)
 }
 
 pub(crate) fn working(proposal: &Proposal) -> Working {

@@ -747,7 +747,7 @@ fn catches_a_step_that_is_too_steep() {
     let road = |max_step_kmh, ramp| {
         let gantry = |position_m, sign: &str| Gantry {
             position_m,
-            speed: Some(sign.into()),
+            speed: vec![sign.into()],
             lanes: [].into(),
             message: None,
         };
@@ -904,8 +904,8 @@ fn catches_a_step_that_is_too_steep() {
         corridor.lanes = crossed;
         for gantry in &mut corridor.gantries {
             let lane = if gantry.position_m == 150 { crossed } else { 1 };
-            let sign = gantry.speed.take();
-            gantry.lanes = sign.map(|sign| (lane, sign)).into_iter().collect();
+            let sign = std::mem::take(&mut gantry.speed);
+            gantry.lanes = sign.into_iter().map(|sign| (lane, sign)).collect();
         }
         let closed: OutputValue = Value::Lane(LaneState::Closed.into()).into();
         let mut claim = on_gap(1, "p1", closed.clone());

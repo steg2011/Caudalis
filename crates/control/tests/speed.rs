@@ -163,7 +163,7 @@ prop_compose! {
     ) -> Corridor {
         let gantry = |(n, (position_m, sign)): (usize, (u32, bool))| Gantry {
             position_m,
-            speed: sign.then(|| DeviceId::new(format!("s{n}"))),
+            speed: sign.then(|| DeviceId::new(format!("s{n}"))).into_iter().collect(),
             ..Gantry::default()
         };
         let station = |(n, at)| (DeviceId::new(format!("d{n}")), at);
@@ -242,7 +242,7 @@ proptest! {
         measurements in prop::collection::vec(any_measurement(), 0..200),
     ) {
         let mut signs: Vec<_> = corridor.gantries.iter()
-            .filter_map(|g| Some((g.position_m, g.speed.clone()?)))
+            .filter_map(|g| Some((g.position_m, g.speed.first()?.clone())))
             .collect();
         signs.sort();
         for (state, limits) in run(&corridor, &measurements) {

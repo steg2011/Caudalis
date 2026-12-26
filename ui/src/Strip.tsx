@@ -1,8 +1,9 @@
 // The signs that traffic passes on its way to the incident, in the order it passes them.
 
 import type { Corridor, Proposal, WorkedSign, Working } from "./api";
+import { gantryKey } from "./RoadMap";
 import { Face, type Signs } from "./faces";
-import { distance, normalAt, why } from "./words";
+import { distance, normalAt, signsOf, why } from "./words";
 
 interface Props {
   working: Working;
@@ -12,38 +13,42 @@ interface Props {
   at: { corridor: string; positionM: number };
   signs: Signs;
   selected?: string;
-  onSelect: (corridor: string, positionM: number) => void;
+  onSelect: (key: string) => void;
 }
 
 export function Strip({ working, proposal, corridors, names, at, signs, selected, onSelect }: Props) {
   const values = new Map(proposal.signs.map((sign) => [sign.deviceId, sign.value]));
-  const ways = new Map<string, Map<number, WorkedSign[]>>([[at.corridor, new Map()]]);
+  const ways = new Map<string, Map<string, WorkedSign>>([[at.corridor, new Map()]]);
   for (const sign of working.signs) {
-    const way = ways.get(sign.corridor) ?? new Map<number, WorkedSign[]>();
-    ways.set(sign.corridor, way);
-    way.set(sign.positionM, [...(way.get(sign.positionM) ?? []), sign]);
+    const way = ways.get(sign.corridor) ?? new Map<string, WorkedSign>();
+    ways.set(sign.corridor, way.set(sign.deviceId, sign));
   }
   return (
     <section className="strip" aria-label="Signs before the incident">
       {[...ways].map(([id, way]) => {
         const corridor = corridors.get(id);
-        const places = [...way].sort(([a], [b]) => a - b);
+        // A card for each gantry, and for each speed sign that stands by itself.
+        const places = [...(corridor?.gantries ?? [])]
+          .map((gantry) => ({ gantry, worked: signsOf(gantry).flatMap((sign) => way.get(sign) ?? []) }))
+          .filter(({ worked }) => worked.length > 0)
+          .sort((a, b) => a.gantry.positionM - b.gantry.positionM);
         return (
           <div key={id} className="way">
             <h3>
               {names(id)} <small>direction of travel →. Click on a sign to change what the plan does with it.</small>
             </h3>
             <ol>
-              {places.map(([positionM, worked]) => {
-                const gantry = corridor?.gantries.find((g) => g.positionM === positionM);
-                const lanes = [...(gantry?.lanes ?? [])].sort((a, b) => a.lane - b.lane);
+              {places.map(({ gantry, worked }) => {
+                const { positionM } = gantry;
+                const key = gantryKey(id, gantry);
+                const lanes = [...gantry.lanes].sort((a, b) => a.lane - b.lane);
                 const has = (sign: string) => worked.some((w) => w.deviceId === sign);
-                const speeds = worked.some((w) => w.deviceId !== gantry?.message);
+                const speeds = worked.some((w) => w.deviceId !== gantry.message);
                 const whys = new Set(worked.map((sign) => why(sign, values.get(sign.deviceId), corridor)));
                 const unused = worked.every((w) => !values.has(w.deviceId));
                 return (
-                  <li key={positionM} className={`${unused ? "unused" : ""} ${selected === `${id}@${positionM}` ? "selected" : ""}`}>
-                    <button type="button" onClick={() => onSelect(id, positionM)}>
+                  <li key={key} className={`${unused ? "unused" : ""} ${selected === key ? "selected" : ""}`}>
+                    <button type="button" onClick={() => onSelect(key)}>
                       <span className="faces">
                         {lanes.some((lane) => has(lane.deviceId)) && (
                           <span className="lanes">
@@ -52,14 +57,16 @@ export function Strip({ working, proposal, corridors, names, at, signs, selected
                             ))}
                           </span>
                         )}
-                        {gantry?.speed && has(gantry.speed) && (
+                        {gantry.speed && has(gantry.speed) && (
                           <Face id={gantry.speed} kind="speed" shown={signs(gantry.speed)} />
                         )}
-                        {gantry?.message && has(gantry.message) && (
+                        {gantry.message && has(gantry.message) && (
                           <Face id={gantry.message} kind="message" shown={signs(gantry.message)} />
                         )}
                       </span>
                       <b>{distance(worked[0]!.distanceM)}</b>
+                      {gantry.speed && lanes.length === 0 && <small>{gantry.speed}</small>}
+                      {lanes.some((lane) => has(lane.deviceId)) && <small>Lane signs</small>}
                       {speeds && corridor && (
                         <small>usual limit {normalAt(corridor, positionM)}</small>
                       )}

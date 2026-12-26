@@ -285,7 +285,7 @@ proptest! {
             let left = plans.iter().enumerate().filter(|(n, _)| Some(*n) != without);
             let left: Vec<_> = left.map(|(_, plan)| plan).collect();
             let limits: Vec<(u32, bool)> = corridor.gantries.iter()
-                .filter_map(|g| g.speed.as_ref())
+                .filter_map(|g| g.speed.first())
                 .filter_map(|sign| {
                     let latest = left.iter().rfind(|p| p.devices.contains_key(sign) || p.skipped.contains(sign));
                     let excused = latest.is_some_and(|p| p.skipped.contains(sign));
@@ -321,7 +321,7 @@ proptest! {
             prop_assert!(plan.devices.keys().all(|d| !broken.contains(d)));
         }
         let limits: Vec<u32> = corridor.gantries.iter()
-            .filter_map(|g| g.speed.as_ref())
+            .filter_map(|g| g.speed.first())
             .filter(|sign| !broken.contains(*sign))
             .map(|sign| {
                 let claims = plans.iter().filter_map(|p| p.devices.get(sign));

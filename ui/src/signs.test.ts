@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { Device, OutputValue, Road, Slots } from "./api";
-import { catalog, health, requested } from "./signs";
+import { gantryKey } from "./RoadMap";
+import { beside, catalog, health, requested } from "./signs";
 
 const road: Road = {
   version: "1",
@@ -21,6 +22,8 @@ const road: Road = {
             { lane: 1, deviceId: "l1" },
           ],
         },
+        { positionM: 700, speed: "left", message: "", lanes: [] },
+        { positionM: 700, speed: "right", message: "", lanes: [] },
       ],
     },
   ],
@@ -34,8 +37,16 @@ const device = (slots: Partial<Slots>, output: OutputValue, rest = {}): Device =
 const plan = (planId: string, value: OutputValue, distanceM = 0) => ({ claim: { planId, priority: 0, distanceM }, value });
 
 test("every sign is found with its lane and its usual limit", () => {
-  expect([...signs.keys()]).toEqual(["l1", "l2", "s", "m"]);
+  expect([...signs.keys()]).toEqual(["l1", "l2", "s", "m", "left", "right"]);
   expect(signs.get("l2")).toMatchObject({ kind: "lane", lane: 2, normalKmh: 80 });
+});
+
+test("two speed signs at one place are two signs", () => {
+  expect(beside(signs, signs.get("left")!)).toEqual(["right"]);
+  expect(beside(signs, signs.get("s")!)).toEqual([]);
+  expect(beside(signs, signs.get("l1")!)).toEqual([]);
+  const keys = road.corridors[0]!.gantries.map((gantry) => gantryKey("a", gantry));
+  expect(new Set(keys).size).toBe(3);
 });
 
 test("an operator outranks every plan, and somebody at the cabinet outranks an operator", () => {

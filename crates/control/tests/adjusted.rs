@@ -107,7 +107,7 @@ fn inv_13_a_ramp_follows_a_limit_that_begins_earlier() {
     ramp.gantries.truncate(3);
     for gantry in &mut ramp.gantries {
         let name = format!("r{}", gantry.position_m);
-        gantry.speed = Some(name.as_str().into());
+        gantry.speed = vec![name.as_str().into()];
         gantry.lanes.clear();
         gantry.message = None;
     }

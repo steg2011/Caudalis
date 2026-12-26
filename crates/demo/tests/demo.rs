@@ -138,7 +138,8 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
         ("LUMS-6409-3", 40),
         ("LUMS-6408-2", 60),
         ("LUMS-6408-3", 60),
-        ("VSS-177-178", 80),
+        ("VSS-177", 80),
+        ("VSS-178", 80),
     ];
     assert_eq!(speeds(&proposal), expected);
     let closed: OutputValue = Value::Lane(LaneState::Closed.into()).into();
@@ -173,15 +174,14 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
     assert_eq!(shown(&kim).await, before);
 
     // AC3: the ramp from Crafers has one sign, which is not enough.
-    let failed = "/demo/faults/VSS-177-178/dark";
-    for unknown in ["nothing/dark", "VSS-177-178/cut", "VSS-177-178/nothing"] {
+    let failed = "/demo/faults/VSS-177/dark";
+    for unknown in ["nothing/dark", "VSS-177/cut", "VSS-177/nothing"] {
         let path = format!("/demo/faults/{unknown}");
         assert_eq!(stranger(&address, "PUT", &path).await.0, 404, "{path}");
     }
     assert_eq!(stranger(&address, "PUT", failed).await.0, 204);
     let dark = |view: &View| {
-        let faulty =
-            |r: &caudalis_proto::field::DeviceReport| r.faulty && r.device_id == "VSS-177-178";
+        let faulty = |r: &caudalis_proto::field::DeviceReport| r.faulty && r.device_id == "VSS-177";
         view.devices
             .iter()
             .filter_map(|d| d.report.as_ref())
@@ -213,9 +213,10 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
     incident.position_m = 68_740;
     incident.incident_id = "i2".into();
     let proposal: Proposal = kim.post("/v1/incidents", &incident).await.unwrap();
-    assert_eq!(proposal.skipped, ["VSS-177-178"]);
-    // The step moves to the next sign that works.
-    assert_eq!(speeds(&proposal)[4], ("VSS-175-176", 80));
+    assert_eq!(proposal.skipped, ["VSS-177"]);
+    // The one beside it still shows 80, and so do the two before, where the step now is.
+    let expected = [("VSS-178", 80), ("VSS-175", 80), ("VSS-176", 80)];
+    assert_eq!(speeds(&proposal)[4..7], expected);
 }
 
 async fn simulation(address: &str) -> Simulation {

@@ -540,3 +540,11 @@ value it takes one from the configuration.
   shows. The operator ends one of them.
 - **The demonstration only:** its operator is a supervisor, so that the handover can be tried, and its switches take no token.
 - **Read first:** `crates/core/src/site/change.rs`, then `crates/control/src/adjust.rs` and `ui/src/Operations.tsx`.
+
+## Speed signs on their own, spec 035: pull request 45
+
+- **Changed:** the two signs of a place, such as VSS 195 and 196, were one device (030 A4). The owner said that this is wrong. Each is
+  now commanded, watched, overridden and drawn by itself.
+- **Confirm:** 035 A2. A plan still gives both the same limit, and if one is dark the step moves on, as with lane-use signs.
+- **Confirm:** 035 A5. An operator may set them to different limits. The interface says so and does not refuse it.
+- **Read first:** `crates/control/tests/side_by_side.rs`, then `Gantry` in `crates/control/src/road.rs`.

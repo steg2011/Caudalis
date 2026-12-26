@@ -15,6 +15,8 @@ LUMS-6419-3 at 2319 m: 40 km/h
 SYNTH-VMS-IN-02 at 1900 m: "ACCIDENT 1.9 KM"
 SYNTH-VMS-IN-03 at 3900 m: "ACCIDENT 3.9 KM"
 VSS-189 at 1571 m: 40 km/h
-VSS-193-194 at 553 m: 40 km/h
-VSS-195-196 at 139 m: 40 km/h
+VSS-193 at 553 m: 40 km/h
+VSS-194 at 553 m: 40 km/h
+VSS-195 at 139 m: 40 km/h
+VSS-196 at 139 m: 40 km/h
 warning: sef-mount-osmond-ramp-inbound has no speed sign: its traffic joins at 100 km/h where the limit is 40

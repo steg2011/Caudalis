@@ -34,7 +34,7 @@ signs. The simulator and the lab run on it, and golden files say what is propose
   positions. 73.74 km is where the freeway ends.
 - **A3** `sef-outbound-approach` is a corridor of its own for VSS 053 and 054, which stand in the 60 km/h zone
   before the freeway. In `sef-outbound` a plan could show 80 there.
-- **A4** Variable speed signs stand in pairs, one on the left and one in the median. A pair is one device, named
+- **A4** (Replaced by 035: each sign is a device of its own.) Variable speed signs stand in pairs, one on the left and one in the median. A pair is one device, named
   after both, for example `VSS-055-056`: two signs side by side must never show different limits, and the road
   model has one speed sign for each place. The pairs are written out in `build.py`. The left sign gives the place.
 - **A5** A site of lane-use signs has one sign over each lane: `LUMS-072-1` is lane 1 of site 072. The dataset gives

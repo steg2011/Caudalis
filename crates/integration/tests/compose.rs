@@ -13,13 +13,13 @@ use caudalis_proto::field::LaneState;
 use caudalis_proto::field::output_value::Value;
 
 // Signs of the South Eastern Freeway, on which the lab runs (spec 030). The first three are on fp1.
-const OUTBOUND: &str = "VSS-055-056";
+const OUTBOUND: &str = "VSS-055";
 const LANE: &str = "LUMS-6111-1";
 const MESSAGE: &str = "SYNTH-VMS-OUT-01";
 /// On fp2.
-const INBOUND: &str = "VSS-177-178";
+const INBOUND: &str = "VSS-177";
 /// On fp3, which only the second version of the road has.
-const NEW: &str = "VSS-157-158";
+const NEW: &str = "VSS-157";
 
 struct Lab {
     project: String,
@@ -510,7 +510,7 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
         .iter()
         .find(|(name, _)| *name == holder)
         .unwrap();
-    let release = client.delete::<CommandSent>("/v1/devices/VSS-157-158/override");
+    let release = client.delete::<CommandSent>("/v1/devices/VSS-157/override");
     lab.runtime.block_on(release).unwrap();
     // The published limit where it stands (spec 031, A1).
     lab.wait_until("the sign is released", 10, || {
@@ -697,7 +697,7 @@ fn inv_18_26_the_history_tells_what_happened() {
     let told = history(&["events", "yesterday", "tomorrow"]).unwrap();
     let count = |text: &str| told.matches(text).count();
     for value in ["60", "70", "80"] {
-        let set = format!("lab: VSS-055-056 set to speed {value} ");
+        let set = format!("lab: VSS-055 set to speed {value} ");
         assert_eq!(count(&set), 1, "{set}{told}");
     }
     let asked = "lab asked for a handover to site";

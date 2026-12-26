@@ -58,7 +58,19 @@ const collection = (parts: Part[]) => ({
   })),
 });
 
-export const gantryKey = (corridor: string, gantry: Gantry) => `${corridor}@${gantry.positionM}`;
+type Box = { x: number; y: number; wide: number; high: number };
+
+/** About how much room the signs of a place take on the map, in pixels. */
+function boxOf({ speed, message, lanes }: Gantry, [x, y]: readonly [number, number]): Box {
+  const wide = Math.max(lanes.length * 23 + 4, speed ? 40 : 0, message ? 60 : 0);
+  return { x, y, wide, high: (lanes.length > 0 ? 26 : 0) + (speed ? 40 : 0) + (message ? 20 : 0) };
+}
+
+const overlap = (a: Box, b: Box) =>
+  Math.abs(a.x - b.x) < (a.wide + b.wide) / 2 && Math.abs(a.y - b.y) < (a.high + b.high) / 2;
+
+/** Speed signs that stand side by side are entries of their own at one position, so a sign has to tell them apart. */
+export const gantryKey = (corridor: string, gantry: Gantry) => `${corridor}@${gantry.positionM}@${signsOf(gantry)[0] ?? ""}`;
 
 export function RoadMap(props: Props) {
   const { road, map: linesOf, signs, incidents, draft, focus, selected, streets, whole } = props;
@@ -264,7 +276,11 @@ export function RoadMap(props: Props) {
       road.corridors.flatMap((corridor) => {
         const line = linesOf.get(corridor.id);
         if (!line) return [];
+        const besides = (gantry: Gantry) => corridor.gantries.filter((g) => g.positionM === gantry.positionM);
         return corridor.gantries.map((gantry) => ({
+          // From the left, as traffic sees them.
+          nth: besides(gantry).indexOf(gantry),
+          count: besides(gantry).length,
           key: gantryKey(corridor.id, gantry),
           lanes: corridor.lanes,
           gantry,
@@ -279,25 +295,45 @@ export function RoadMap(props: Props) {
     if (!map) return null;
     const zoom = map.getZoom();
     const { clientWidth: width, clientHeight: height } = map.getContainer();
-    return gantries.map(({ key, lanes, gantry, ids, point, heading }) => {
-      const { x, y } = map.project(point);
-      if (x < -80 || y < -80 || x > width + 80 || y > height + 80) return null;
-      const states = ids.map(signs);
-      const used = states.some((state) => state.by);
-      const full = zoom >= ALL_FROM || (used && zoom >= USED_FROM);
-      // Signs stand on the left of their carriageway, so that both directions can be read.
+    const near = gantries.flatMap((place) => {
+      const { x, y } = map.project(place.point);
+      if (x < -80 || y < -80 || x > width + 80 || y > height + 80) return [];
+      const states = place.ids.map(signs);
+      return [{ ...place, x, y, states, used: states.some((state) => state.by) || place.key === selected }];
+    });
+    /** Where the signs of a place go. They stand on the left of their carriageway, so that both directions can be read. */
+    const spot = ({ x, y, nth, count, lanes, gantry, point, heading }: (typeof near)[number], full: boolean) => {
       const turn = (heading * Math.PI) / 180;
       const wide = zoom < LANES_FROM ? 0 : (lanePixels(zoom, point[1]) * lanes) / 2;
-      const away = full ? 20 + wide + gantry.lanes.length * 7 * Math.abs(Math.cos(turn)) : 5;
-      const left = [x - Math.cos(turn) * away, y - Math.sin(turn) * away] as const;
+      const beside = full ? 20 + wide + gantry.lanes.length * 7 * Math.abs(Math.cos(turn)) : 5;
+      // Of two speed signs, one is in the median. Further out that would be on the other carriageway, so there both are
+      // on the left, with a gap.
+      const median = zoom >= LANES_FROM && nth > 0;
+      const away = median ? -beside : beside + (zoom >= LANES_FROM ? 0 : (count - 1 - nth) * (full ? 46 : 12));
+      return [x - Math.cos(turn) * away, y - Math.sin(turn) * away] as const;
+    };
+    // Those that a plan uses are always drawn. Another one that would cover a sign is a dot.
+    const shown: Box[] = [];
+    const drawnFull = new Set<string>();
+    for (const place of [...near].sort((a, b) => Number(b.used) - Number(a.used))) {
+      if (zoom < (place.used ? USED_FROM : ALL_FROM)) continue;
+      const box = boxOf(place.gantry, spot(place, true));
+      if (!place.used && shown.some((other) => overlap(box, other))) continue;
+      shown.push(box);
+      drawnFull.add(place.key);
+    }
+    return near.map((place) => {
+      const { key, gantry, ids, states, used } = place;
+      const full = drawnFull.has(key);
+      const [left, top] = spot(place, full);
       const state = states.some((s) => s.dark) ? "dark" : (states.find((s) => s.by)?.by ?? "");
       return (
         <button
           key={key}
           type="button"
           className={`${full ? "post" : "dot"} ${state} ${key === selected ? "selected" : ""}`}
-          style={{ left: left[0], top: left[1], zIndex: used ? 2 : 1 }}
-          title={full ? undefined : ids.join(", ")}
+          style={{ left, top, zIndex: used ? 2 : 1 }}
+          title={ids.join(", ")}
           aria-label={`Signs ${ids.join(", ")}`}
           onClick={() => props.onSelect(key)}
         >

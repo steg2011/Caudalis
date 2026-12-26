@@ -8,7 +8,7 @@ import { type Line, type LngLat, nearest } from "./geometry";
 import { Override } from "./Override";
 import { type Place, RoadMap, gantryKey } from "./RoadMap";
 import { Strip } from "./Strip";
-import { type Sign, same, usual } from "./signs";
+import { type Sign, beside, same, usual } from "./signs";
 import { ValuePicker } from "./ValuePicker";
 import { KINDS, conflictText, distance, kindName, lanesBlocked, named, said, sentence, signsOf } from "./words";
 
@@ -289,7 +289,7 @@ export function Operations({ site, hidden, editing }: Props) {
             at={fresh.draft.incident}
             signs={signs}
             selected={selected}
-            onSelect={(corridor, positionM) => setSelected(`${corridor}@${positionM}`)}
+            onSelect={setSelected}
           />
         )}
       </main>
@@ -314,6 +314,7 @@ export function Operations({ site, hidden, editing }: Props) {
             )}
             {signsOf(gantry.gantry).map((id) => {
               const sign = known.get(id)!;
+              const other = beside(known, sign).find((other) => !same(signs(other).value, signs(id).value));
               return (
                 <details key={`${id} ${draft !== undefined}`}>
                   <summary>
@@ -326,6 +327,11 @@ export function Operations({ site, hidden, editing }: Props) {
                     )}
                     <small>{id}</small>
                   </summary>
+                  {other && (
+                    <p className="tip">
+                      Beside it, {other} shows something else: {said(signs(other).value)}.
+                    </p>
+                  )}
                   {draft ? (
                     <InPlan sign={sign} draft={draft} calculated={proposed.get(id)} set={(to) => setSign(id, to)} />
                   ) : (

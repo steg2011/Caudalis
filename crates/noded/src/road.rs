@@ -217,7 +217,7 @@ fn corridor<'a>(
     corridor.ok_or_else(|| line.wrong(format!("no corridor {id} before this line")))
 }
 
-/// `speed ID`, `message ID` and `lane NUMBER ID`, in any order.
+/// `speed ID`, `message ID` and `lane NUMBER ID`, in any order. Several speed signs stand from left to right (spec 035).
 fn gantry(line: &Line, position: &str, signs: &[String], lanes: u8) -> Result<Gantry, BadSettings> {
     let mut gantry = Gantry {
         position_m: line.parse(position)?,
@@ -227,7 +227,10 @@ fn gantry(line: &Line, position: &str, signs: &[String], lanes: u8) -> Result<Ga
     while let Some(kind) = words.next() {
         let mut next = || words.next().ok_or_else(|| line.wrong("a sign is missing"));
         let replaced = match kind {
-            "speed" => gantry.speed.replace(identifier(line, next()?)?.into()),
+            "speed" => {
+                gantry.speed.push(identifier(line, next()?)?.into());
+                None
+            }
             "message" => gantry.message.replace(identifier(line, next()?)?.into()),
             "lane" => {
                 let lane = line.parse(next()?)?;
@@ -280,8 +283,12 @@ mod tests {
             ("gantry n 100 lane 0 l\nfield-processor f l", "no lane 0"),
             ("gantry n 100 lane 1", "a sign is missing"),
             (
-                "gantry n 100 speed s speed t\nfield-processor f s t",
-                "second speed",
+                "gantry n 100 speed s speed s\nfield-processor f s",
+                "somewhere else",
+            ),
+            (
+                "gantry n 100 message s message t\nfield-processor f s t",
+                "second message",
             ),
             ("gantry n 100 door d", "door"),
             ("gantry n 100 speed s", "line 3: gantry: s is not wired"),

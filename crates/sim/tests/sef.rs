@@ -50,7 +50,7 @@ fn inv_12_19_a_plan_on_the_descent_comes_and_goes() {
     };
     let node = world.controller().unwrap();
     let (id, proposal) = world.propose(&node, incident).unwrap();
-    assert_eq!(proposal.devices.len(), 9);
+    assert_eq!(proposal.devices.len(), 10);
     let plan = world.confirm(&node, id, false).unwrap();
     world.run_for(seconds(2));
     for (device, proposed) in &proposal.devices {

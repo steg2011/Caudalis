@@ -21,7 +21,7 @@ LANES, STEP = 3, 20  # A7
 OUT, IN = "sef-outbound", "sef-inbound"
 MAX_DISTANCE_M = 5_000  # Provisional (spec 031, A5).
 
-# Variable speed signs that stand side by side, the left one first (A4).
+# Variable speed signs that stand side by side, the left one first. Each is a device of its own (spec 035).
 PAIRS = [
     ("053", "054"), ("055", "056"), ("059", "060"), ("067", "068"), ("069", "070"), ("073", "074"),
     ("075", "076"), ("195", "196"), ("193", "194"), ("177", "178"), ("175", "176"), ("173", "174"),
@@ -187,10 +187,10 @@ def signs(road):
             corridor = IN if side == "R" else OUT
         lanes_here = LANES if corridor in (OUT, IN) else 1
         if kind == "VSS":
-            both = [left, pairs[left]] if left in pairs else [left]
-            devices = ["-".join(["VSS", *both])]
+            devices = [f"VSS-{number}"]
             if number == left:
-                road.gantry(corridor, running_m, [("speed", devices[0])])
+                both = [left, pairs[left]] if left in pairs else [left]
+                road.gantry(corridor, running_m, [("speed", f"VSS-{one}") for one in both])
         elif kind == "LUMS":
             count = re.search(r"(\d) Signs?\b", comment)
             count = int(count[1]) if count else lanes_here

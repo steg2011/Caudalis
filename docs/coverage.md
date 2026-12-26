@@ -233,6 +233,8 @@ Once every active plan is fully acknowledged, speeds on consecutive lit signs in
 In one crate:
 
 - `control` inv_13_17_30_no_big_drop_goes_unnoticed
+- `control` inv_13_20_the_one_beside_a_dark_sign_is_still_used
+- `control` inv_13_30_queue_protection_gives_both_the_same
 - `control` inv_13_33_a_blank_sign_does_not_end_a_taper
 - `control` inv_13_33_no_drop_when_signs_come_back
 - `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
@@ -245,6 +247,7 @@ In one crate:
 - `control` inv_13_no_drop_on_a_road_with_zones_and_ramps
 - `control` inv_13_no_lane_has_a_steep_drop
 - `control` inv_13_the_limit_at_the_incident_and_where_it_begins
+- `control` inv_13_two_signs_at_one_place_are_one_step
 - `core` inv_13_14_an_alarm_when_a_sign_stops_following_its_plan
 - `core` inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends
 - `core` inv_13_a_proposal_goes_out_of_date_when_a_skipped_sign_returns
@@ -428,6 +431,7 @@ A proposal that would conflict with an active plan, such as opposing merge arrow
 In one crate:
 
 - `api` inv_20_conflicts_have_to_be_accepted
+- `control` inv_13_20_the_one_beside_a_dark_sign_is_still_used
 - `control` inv_20_an_arrow_under_a_closed_sign_is_no_conflict
 - `control` inv_20_golden_arrow_into_closed_lane
 - `control` inv_20_golden_opposing_arrows
@@ -629,12 +633,14 @@ In one crate:
 - `cli` inv_30_a_road_is_newer_if_it_was_assigned_later
 - `cli` inv_30_nothing_newer_goes_through_a_gate_that_is_shut
 - `control` inv_13_17_30_no_big_drop_goes_unnoticed
+- `control` inv_13_30_queue_protection_gives_both_the_same
 - `control` inv_17_30_two_replays_are_identical
 - `control` inv_17_30_two_replays_on_a_road_with_ramps
 - `control` inv_17_30_two_replays_over_lanes
 - `control` inv_30_golden_queue
 - `control` inv_30_same_rounds_same_bytes
 - `control` inv_30_the_behaviour_is_that_of_the_last_release
+- `control` inv_30_the_same_events_give_the_same_bytes
 - `core` inv_30_a_corridor_that_has_changed_asks_for_new_evidence
 - `core` inv_30_a_corridor_that_is_the_same_is_compared_across_versions
 - `core` inv_30_a_new_corridor_opens_the_gate_as_well
