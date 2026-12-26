@@ -16,7 +16,7 @@
 | Database | any Postgres 17 with TimescaleDB, one writable server and replicas | `database/` |
 | Administrator's | none, the program `caudalis` | `cli.conf` |
 | Probe, one at each site | `caudalis-probe` | `probe.conf` |
-| Field processor | `caudalis-cabinet-nats`, one unit for each driver, `caudalis-fp-agent` | `cabinet-nats.conf`, `fp-agent.conf`, `driver-sample.env` |
+| Field processor | `caudalis-cabinet-nats`, one unit for each driver, `caudalis-fp-agent` | `cabinet-nats.conf`, `fp-agent.conf`, `driver-sample.env`; for signs with the RTA protocol `driver-rta.env` and `rta-sign.conf`, which only root may read |
 
 Programs go to `/usr/bin`, units to `/etc/systemd/system`, Quadlet files to
 `/etc/containers/systemd`, `caudalis.sysusers` to `/etc/sysusers.d/caudalis.conf`,

@@ -606,3 +606,16 @@ value it takes one from the configuration.
 - **Left out:** 14 speed signs at rural junctions that work by themselves (038 A3), and detectors (038 A12).
 - **Made up:** the message signs, called `SYNTH-VMS-`, and the cabinets `fp4` and on.
 - **Read first:** `data/adelaide/build.py` from `WAYS` to `FORCED`, then `data/adelaide/golden/`.
+
+## The RTA sign driver and simulated signs, spec 039 and ADR 0020: this pull request
+
+- **Added:** `plugins/rta-sign`, the driver, and `crates/rta-controller`, simulated message signs, lane use signs and variable speed signs. The
+  demonstration drives all its signs this way, and its simulator page shows the picture on each.
+- **Never tried on a real controller.** Two readings of the same document agree, which is less.
+- **Decided** by the owner: issue 5.0, without the extensions of TCS 060 (ADR 0020).
+- **Confirm, provisional:** 039 A4. The driver draws the faces itself. An authority may prescribe the pixels.
+- **Confirm, provisional:** 039 A5. The document does not say how text falls on lines.
+- **Confirm:** 039 A8, which faults make a sign faulty: `plugins/rta-sign/src/codes.rs`.
+- **Confirm:** 039 A3. The driver takes a range of frame numbers for itself, and overwrites what is stored there.
+- **Not encrypted:** the protocol cannot do it, and its password is weak. The line from driver to controller must stay inside the cabinet.
+- **Read first:** `plugins/rta-sign/src/station.rs`, then `plugins/rta-sign/tests/signs.rs`.

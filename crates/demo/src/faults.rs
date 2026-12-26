@@ -9,10 +9,12 @@ use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{DeviceId, FieldProcessorId};
 use caudalis_sim::{Endpoint, WITNESS, World, WorldConfig};
 
+use crate::controllers::Controllers;
+
 const SITES: [(&str, [&str; 2]); 2] = [("a", ["a1", "a2"]), ("b", ["b1", "b2"])];
 
 /// Breaks this part of the world, or repairs it.
-type Switch = Box<dyn Fn(&mut World, bool) + Send>;
+type Switch = Box<dyn Fn(&mut World, bool)>;
 
 struct Thing {
     kind: &'static str,
@@ -38,7 +40,7 @@ pub enum NotDone {
 }
 
 impl Faults {
-    pub fn new(config: &WorldConfig, world: &World) -> Self {
+    pub fn new(config: &WorldConfig, world: &World, controllers: &Controllers) -> Self {
         let mut faults = Self {
             things: BTreeMap::new(),
             order: Vec::new(),
@@ -110,14 +112,20 @@ impl Faults {
         for (field, devices) in &config.fields {
             for (sign, device) in devices {
                 if config.road.canary.as_ref() != Some(sign) {
-                    faults.add_sign(field, sign, device.kind);
+                    faults.add_sign(field, sign, device.kind, controllers.clone());
                 }
             }
         }
         faults
     }
 
-    fn add_sign(&mut self, field: &FieldProcessorId, sign: &DeviceId, kind: DeviceKind) {
+    fn add_sign(
+        &mut self,
+        field: &FieldProcessorId,
+        sign: &DeviceId,
+        kind: DeviceKind,
+        controllers: Controllers,
+    ) {
         let (dark, refuses, local) = (sign.clone(), sign.clone(), sign.clone());
         // What somebody at the cabinet might set for a test.
         let value: OutputValue = match kind {
@@ -126,7 +134,13 @@ impl Faults {
             _ => Value::Text("TEST".to_owned()).into(),
         };
         let switches: Vec<(_, Switch)> = vec![
-            ("dark", Box::new(move |world, on| world.set_dark(&dark, on))),
+            (
+                "dark",
+                Box::new(move |world, on| {
+                    controllers.set_dark(&dark, on);
+                    world.set_dark(&dark, on);
+                }),
+            ),
             (
                 "refuses",
                 Box::new(move |world, on| world.block_sign(&refuses, on)),

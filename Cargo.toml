@@ -23,6 +23,8 @@ caudalis-lease = { path = "crates/lease" }
 caudalis-node = { path = "crates/node" }
 caudalis-noded = { path = "crates/noded" }
 caudalis-plugin-sdk = { path = "crates/plugin-sdk" }
+caudalis-rta-controller = { path = "crates/rta-controller" }
+caudalis-rta-sign = { path = "plugins/rta-sign" }
 caudalis-sim = { path = "crates/sim" }
 caudalis-proto = { path = "crates/proto" }
 

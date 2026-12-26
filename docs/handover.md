@@ -78,7 +78,9 @@ Kept by the session that works on ADR 0017.
   <https://www.vicroads.vic.gov.au/-/media/files/technical-documents-new/its-specifications-tcs/specification-tcs-060--vr-extensions-to-rta-protocol.ashx>.
   It extends version 2.1 of TSI-SP-003.
 - The documents are in `refs/` on the laptop only. Git ignores that folder there, and none of them may be committed.
-- So no driver for a real sign protocol exists, and none has ever driven a real controller.
+- **The RTA driver** is `plugins/rta-sign`, for TSI-SP-003 issue 5.0 (ADR 0020, `specs/039-rta-sign-driver.md`). It has **never driven a
+  real controller**, only the simulated ones of `crates/rta-controller`, which were written apart from it. The extensions of TCS 060 are
+  not in it, because that document could not be had. Nobody has confirmed which protocol the signs of South Australia speak.
 - **The South Eastern Freeway** is in `data/sef/`, made from public data: `specs/030-sef-corridor.md`. The simulator and
   the lab run on it (pull requests 34 to 36). `data/sef/NOTICE.md` has the sources and licences.
 - **All motorways of Adelaide** are in `data/adelaide/`, the freeway among them, and the demonstration runs on them:
@@ -131,7 +133,7 @@ messages cut down to an earlier schema, because there is no previous release (00
 - **Detectors cannot be connected.** The contract for drivers (spec 007) has no message for what they measure,
   so the agent uses `NoDetectors`, and the algorithm sees nothing in a real installation.
 - The unit and Quadlet files are checked by `systemd-analyze` and Podman's generator only.
-- No real sign protocol, no signed plugins, no break-glass procedure: out of scope or undecided.
+- No sign protocol tried on a real sign, no signed plugins, no break-glass procedure: out of scope or undecided.
 - A blank sign can stand inside a speed taper (ADR 0013). What that means to a driver has to be confirmed with the
   first road authority.
 - A speed sign that an earlier plan holds and a later plan skipped can be more than one step above the next limit

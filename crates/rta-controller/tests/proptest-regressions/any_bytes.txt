@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2b218b040d699177a7d851294b1d02424748767e8ae0af6a6a29fa18015dd9f0 # shrinks to sign = Vms { lines: 3, columns: 6 }, messages = [([8], 0), ([5], 0)]

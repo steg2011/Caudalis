@@ -306,6 +306,8 @@ dependencies = [
  "caudalis-node",
  "caudalis-noded",
  "caudalis-proto",
+ "caudalis-rta-controller",
+ "caudalis-rta-sign",
  "caudalis-sim",
  "tokio",
 ]
@@ -455,6 +457,31 @@ dependencies = [
  "prost-build",
  "prost-types",
  "thiserror",
+]
+
+[[package]]
+name = "caudalis-rta-controller"
+version = "0.1.0"
+dependencies = [
+ "caudalis-host",
+ "caudalis-proto",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
+name = "caudalis-rta-sign"
+version = "0.1.0"
+dependencies = [
+ "caudalis-host",
+ "caudalis-integration",
+ "caudalis-plugin-sdk",
+ "caudalis-proto",
+ "caudalis-rta-controller",
+ "proptest",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

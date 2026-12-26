@@ -182,6 +182,10 @@ In one crate:
 - `fp-agent` inv_10_nothing_is_said_of_a_sign_that_is_not_so
 - `fp-agent` inv_10_the_centre_does_not_take_it_back
 - `fp-agent` inv_10_the_highest_occupied_slot_drives_the_sign
+- `rta-sign` inv_10_33_every_face_is_shown_and_read_back
+- `rta-sign` inv_10_a_bad_line_tells_no_lie
+- `rta-sign` inv_10_a_frame_without_an_answer_is_unknown
+- `rta-sign` inv_10_an_acknowledgement_is_not_a_display
 - `sample-sign` inv_10_15_a_driver_that_starts_late
 - `sample-sign` inv_10_the_agent_does_not_undo_its_own_command
 
@@ -285,6 +289,7 @@ In one crate:
 - `fp-agent` inv_12_14_a_command_is_not_blamed_for_what_the_cabinet_wants
 - `fp-agent` inv_14_a_claim_that_was_hidden_is_reported_when_it_is_refused
 - `fp-agent` inv_14_a_refused_frame_is_reported_against_its_plan_and_leaves_no_claim
+- `rta-sign` inv_14_a_refusal_has_a_reason
 - `sample-sign` inv_14_15_33_a_driver_in_a_process_of_its_own
 - `sample-sign` inv_14_an_answer_of_another_driver_does_not_count
 
@@ -311,6 +316,7 @@ In one crate:
 - `fp-agent` inv_15_a_restarted_driver_is_told_only_what_is_not_so
 - `fp-agent` inv_15_a_saved_value_refused_at_the_restart_is_asked_for_again
 - `fp-agent` inv_15_restart_changes_no_display_and_keeps_the_fence
+- `rta-sign` inv_15_a_start_changes_no_display
 - `sample-sign` inv_10_15_a_driver_that_starts_late
 - `sample-sign` inv_14_15_33_a_driver_in_a_process_of_its_own
 
@@ -725,6 +731,7 @@ In one crate:
 - `fp-agent` inv_29_33_a_site_of_the_previous_release_leaves_no_sign_blank
 - `fp-agent` inv_33_a_dark_sign_takes_blank_and_never_shows_its_default
 - `fp-agent` inv_33_a_field_processor_with_nothing_saved_starts_blank
+- `rta-sign` inv_10_33_every_face_is_shown_and_read_back
 - `sample-sign` inv_14_15_33_a_driver_in_a_process_of_its_own
 
 In simulation:

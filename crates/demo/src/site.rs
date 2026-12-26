@@ -7,13 +7,14 @@ use caudalis_core::{Dispatch, SiteCore};
 use caudalis_host::{Clock, random};
 use caudalis_node::{NodeEvent, Stopped};
 use caudalis_noded::regroup;
-use caudalis_proto::demo::Simulation;
+use caudalis_proto::demo::{SignFace, Simulation};
 use caudalis_proto::{DeviceId, Now};
 use caudalis_sim::{
     ADELAIDE_ROAD, Endpoint, Event, LinkProfile, SimLogDisk, World, WorldConfig, busy_hour,
 };
 use tokio::sync::{broadcast, oneshot};
 
+use crate::controllers::Controllers;
 use crate::faults::{Faults, NotDone};
 
 /// Those that may be in control.
@@ -31,6 +32,7 @@ type Action = Box<dyn FnOnce(&mut Stage) + Send>;
 struct Stage {
     world: World,
     faults: Faults,
+    controllers: Controllers,
     /// The road, as a file, and its version.
     road: (String, u64),
     /// The node whose operator API is served.
@@ -88,7 +90,8 @@ impl Demo {
             config.start = clock.now().wall;
             let version = config.road.version;
             let mut world = World::new(config.clone(), random());
-            let faults = Faults::new(&config, &world);
+            let controllers = Controllers::connect(&mut world, &clock);
+            let faults = Faults::new(&config, &world, &controllers);
             for station in world.stations() {
                 let traffic = busy_hour(&station);
                 world.set_traffic(&station, traffic);
@@ -101,6 +104,7 @@ impl Demo {
             let mut stage = Stage {
                 world,
                 faults,
+                controllers,
                 road: (ADELAIDE_ROAD.to_owned(), version),
                 node: None,
             };
@@ -137,6 +141,11 @@ impl Demo {
             stage.faults.show(&node.unwrap_or_default())
         })
         .await
+    }
+
+    /// What somebody in front of a sign sees. `None` if there is no such sign.
+    pub async fn sign_face(&self, sign: DeviceId) -> Result<Option<SignFace>, Stopped> {
+        self.on(move |stage| stage.controllers.face(&sign)).await
     }
 
     async fn on<T: Send + 'static>(

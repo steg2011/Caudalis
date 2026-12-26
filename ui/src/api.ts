@@ -254,6 +254,22 @@ export interface Part {
   faults: { name: string; active: boolean }[];
 }
 
+/** What somebody in front of a simulated sign sees, and the line to its controller. */
+export interface SignFace {
+  controller: string;
+  address: number;
+  number: number;
+  kind: "VMS" | "LUMS" | "VSS";
+  online: boolean;
+  rows: number;
+  columns: number;
+  /** A colour code for each pixel, in base64. */
+  pixels: string;
+  lines: string[];
+  ring: boolean;
+  packets: { sent: boolean; text: string }[];
+}
+
 /** The platform refused, or could not be reached. */
 export class Refused extends Error {
   constructor(
@@ -334,6 +350,12 @@ export async function simulation(): Promise<Simulation> {
   const answer = await fetch("/demo/simulation", { signal: AbortSignal.timeout(5_000) });
   if (!answer.ok) throw new Refused(answer.status, "", "The demonstration does not answer.");
   return (await answer.json()) as Simulation;
+}
+
+export async function signFace(sign: string): Promise<SignFace> {
+  const answer = await fetch(`/demo/signs/${part(sign)}`, { signal: AbortSignal.timeout(5_000) });
+  if (!answer.ok) throw new Refused(answer.status, "", "The demonstration does not answer.");
+  return (await answer.json()) as SignFace;
 }
 
 export async function setFault(name: string, fault: string, broken: boolean): Promise<void> {
