@@ -28,7 +28,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let interface = arguments.next().unwrap_or_else(|| "ui/dist".to_owned());
 
-    println!("Starting the simulated freeway...");
+    println!("Starting the simulated motorways...");
     let demo = Demo::start(Arc::new(SystemClock::new()?))?;
     let pages = pages(demo.clone(), Path::new(&interface))?;
     // Another one each time, so that a page of somebody else cannot know it.

@@ -96,7 +96,7 @@ ui:
     npm test
     npm run build
 
-# The operator interface on a simulated freeway, for trying it. Prints the link to open.
+# The operator interface on the simulated motorways of Adelaide, for trying it. Prints the link to open.
 demo address="127.0.0.1:8080": ui
     cargo run --release --locked -p caudalis-demo -- {{address}}
 
@@ -104,4 +104,4 @@ _hooks:
     scripts/test-claude-hooks.sh
     scripts/test-control-lints.sh
     scripts/test-units.sh
-    scripts/test-sef.sh
+    scripts/test-roads.sh

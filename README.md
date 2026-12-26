@@ -17,5 +17,5 @@ In development, in simulation only. Progress is in the Handoff section of each f
 - `docs/adr/`: the 12 accepted decisions and the alternatives that were rejected.
 - `docs/invariants.md`: the 32 rules every change must keep.
 - `scripts/setup.sh` then `just check`: install the tools and run every check.
-- `just demo`: try the operator interface on a simulated freeway, in a browser.
+- `just demo`: try the operator interface on the simulated motorways of Adelaide, in a browser.
 - `CLAUDE.md`: conventions and workflow for building with Claude Code.

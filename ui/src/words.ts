@@ -59,6 +59,15 @@ export function why(sign: WorkedSign, value: OutputValue | undefined, on: Corrid
   }
 }
 
+/** Of the places before an incident, in the direction of travel, those worth showing: from two before the first that a plan
+ * does something with, or that it cannot use. Those further back only keep what they show (spec 038, A13). */
+export function worthShowing<T extends { worked: WorkedSign[] }>(places: T[], used: (sign: string) => boolean): T[] {
+  const idle = ({ worked }: T) =>
+    worked.every((sign) => !used(sign.deviceId) && ["normal", "too_far"].includes(sign.reason));
+  const first = places.findIndex((place) => !idle(place));
+  return places.slice(Math.max(0, (first < 0 ? places.length : first) - 2));
+}
+
 /** What the platform says, with the names of roads instead of their IDs. */
 export function named(detail: string, names: Iterable<[string, string]>): string {
   const longestFirst = [...names].sort(([a], [b]) => b.length - a.length);

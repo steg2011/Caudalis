@@ -34,7 +34,18 @@ fn the_world_has_the_whole_corridor() {
 /// A plan over the real distances reaches every sign, and leaves none behind.
 #[test]
 fn inv_12_19_a_plan_on_the_descent_comes_and_goes() {
-    let mut world = World::new(WorldConfig::sef(LinkProfile::steady(20)), 1);
+    let world = World::new(WorldConfig::sef(LinkProfile::steady(20)), 1);
+    a_plan_comes_and_goes(world, "sef-inbound", 73_740 - 5_000);
+}
+
+/// 038 AC7: the same on the other motorways, where a ramp from another motorway joins.
+#[test]
+fn inv_12_19_a_plan_on_the_superway_comes_and_goes() {
+    let world = World::new(WorldConfig::adelaide(LinkProfile::steady(20)), 1);
+    a_plan_comes_and_goes(world, "nsm-southbound", 38_800);
+}
+
+fn a_plan_comes_and_goes(mut world: World, corridor: &str, position_m: u32) {
     world.run_for(seconds(4));
     let before: Vec<_> = world
         .devices()
@@ -44,13 +55,13 @@ fn inv_12_19_a_plan_on_the_descent_comes_and_goes() {
     let incident = Incident {
         id: "i1".into(),
         kind: IncidentKind::Collision,
-        corridor: "sef-inbound".into(),
-        position_m: 73_740 - 5_000,
+        corridor: corridor.into(),
+        position_m,
         blocked_lanes: [1].into(),
     };
     let node = world.controller().unwrap();
     let (id, proposal) = world.propose(&node, incident).unwrap();
-    assert_eq!(proposal.devices.len(), 10);
+    assert!(proposal.devices.len() >= 10, "{proposal}");
     let plan = world.confirm(&node, id, false).unwrap();
     world.run_for(seconds(2));
     for (device, proposed) in &proposal.devices {

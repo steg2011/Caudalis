@@ -10,7 +10,7 @@ use caudalis_noded::regroup;
 use caudalis_proto::demo::Simulation;
 use caudalis_proto::{DeviceId, Now};
 use caudalis_sim::{
-    Endpoint, Event, LinkProfile, SEF_ROAD, SimLogDisk, World, WorldConfig, busy_hour,
+    ADELAIDE_ROAD, Endpoint, Event, LinkProfile, SimLogDisk, World, WorldConfig, busy_hour,
 };
 use tokio::sync::{broadcast, oneshot};
 
@@ -64,7 +64,7 @@ impl Stage {
     }
 }
 
-/// The platform on a simulated South Eastern Freeway, in real time, on a thread of its own. It stops
+/// The platform on the simulated motorways of Adelaide (spec 038), in real time, on a thread of its own. It stops
 /// when the last of its clones is gone.
 #[derive(Clone)]
 pub struct Demo {
@@ -84,7 +84,7 @@ impl Demo {
         let thread = std::thread::Builder::new().name("world".to_owned());
         let (ready, started) = channel();
         thread.spawn(move || {
-            let mut config = WorldConfig::sef(LinkProfile::steady(10));
+            let mut config = WorldConfig::adelaide(LinkProfile::steady(10));
             config.start = clock.now().wall;
             let version = config.road.version;
             let mut world = World::new(config.clone(), random());
@@ -101,7 +101,7 @@ impl Demo {
             let mut stage = Stage {
                 world,
                 faults,
-                road: (SEF_ROAD.to_owned(), version),
+                road: (ADELAIDE_ROAD.to_owned(), version),
                 node: None,
             };
             stage.connect();

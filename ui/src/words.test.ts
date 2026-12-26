@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Corridor, WorkedSign } from "./api";
-import { lanesBlocked, named, normalAt, why } from "./words";
+import { lanesBlocked, named, normalAt, why, worthShowing } from "./words";
 
 const road: Corridor = {
   id: "a",
@@ -49,4 +49,18 @@ test("each limit says how it came about", () => {
   expect(why({ ...sign, kmh: 80 }, { speedKmh: 90 }, road)).toBe("Next is 80, and the usual limit here is 90");
   expect(why({ ...sign, reason: "closes_lane" }, { lane: "LANE_STATE_CLOSED" }, road)).toBe("Closes lane 1");
   expect(why({ ...sign, reason: "normal", kmh: 60 }, undefined, road)).toContain("usual limit of 60");
+});
+
+test("signs far before an incident that keep what they show are left out", () => {
+  const place = (deviceId: string, reason: string) => ({
+    worked: [{ deviceId, reason, corridor: "a", positionM: 0, distanceM: 0, kmh: 110, lane: 0 }],
+  });
+  const places = [place("s1", "normal"), place("s2", "too_far"), place("s3", "normal"), place("s4", "step_above"), place("s5", "normal")];
+  const shown = (used: string[]) => worthShowing(places, (sign) => used.includes(sign)).map((p) => p.worked[0]!.deviceId);
+  expect(shown(["s4"])).toEqual(["s2", "s3", "s4", "s5"]);
+  // Set by hand, whatever the reason was.
+  expect(shown(["s1", "s4"])).toHaveLength(5);
+  const broken = [...places.slice(0, 3), place("s9", "out_of_use"), place("s5", "normal")];
+  expect(worthShowing(broken, () => false).map((p) => p.worked[0]!.deviceId)).toEqual(["s2", "s3", "s9", "s5"]);
+  expect(worthShowing(places.slice(0, 3), () => false)).toHaveLength(2);
 });

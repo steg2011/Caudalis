@@ -1,0 +1,10 @@
+Collision on nsm-northbound at 20500 m, lanes blocked {1, 2, 3}
+road model 1, priority 40
+SYNTH-VMS-NSM-N-05 at 4040 m: "COLLISION AHEAD EXIT NOW"
+SYNTH-VMS-NSM-N-06 at 286 m: "COLLISION 300 M ROAD CLOSED"
+VSS-909 at 2539 m: 100 km/h
+VSS-911 at 1377 m: 80 km/h
+VSS-912 at 1038 m: 60 km/h
+VSS-913 at 285 m: 40 km/h
+warning: nsm-bolivar-ramp-northbound leads into the closure, and has no sign to close it: somebody has to
+warning: no lane-use sign on nsm-northbound after the last exit shows that the road is closed

@@ -1,0 +1,11 @@
+Collision on sx-northbound at 16700 m, lanes blocked {3}
+road model 1, priority 40
+SYNTH-VMS-SX-N-03 at 3840 m: "COLLISION 3.8 KM"
+SYNTH-VMS-SX-N-04 at 175 m: "COLLISION 200 M"
+VSS-480-1 at 708 m: 60 km/h
+VSS-480-2 at 708 m: 60 km/h
+VSS-480-3 at 708 m: 60 km/h
+VSS-481-1 at 73 m: 40 km/h
+VSS-481-2 at 73 m: 40 km/h
+VSS-481-3 at 73 m: 40 km/h
+warning: no lane-use sign on sx-northbound is near enough to close lane 3

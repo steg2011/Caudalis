@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Site } from "./App";
 import { type Adjusted, type Gantry, type IncidentKind, type OutputValue, type PlanSigns, type Proposal, Refused, type Working } from "./api";
 import { Face, type Shown } from "./faces";
-import { type Line, type LngLat, exitAfter, nearest } from "./geometry";
+import { type Line, type LngLat, exitAfter, goals, nearest } from "./geometry";
 import { Override, Whom } from "./Override";
 import { useKept } from "./kept";
 import { type Place, RoadMap, gantryKey } from "./RoadMap";
@@ -321,6 +321,7 @@ export function Operations({ site, hidden, request }: Props) {
     // The view changes every second, and the plan or incident does not.
   }, [fresh, chosen, lookedIncident, lookedSigns, shown, known]);
 
+  const places = useMemo(() => goals(map.values()), [map]);
   const exits = useMemo(() => exitsOf(map, fresh?.working), [map, fresh]);
   const open = view.incidents.filter((i) => i.incident && i.incident.incidentId !== draft?.incident.incidentId);
   const gantry = road.corridors
@@ -353,6 +354,33 @@ export function Operations({ site, hidden, request }: Props) {
           <label>
             <input type="checkbox" checked={streets} onChange={(event) => setStreets(event.target.checked)} /> Street map
           </label>
+          {!draft && (
+            <select
+              aria-label="Go to"
+              value=""
+              onChange={(event) => {
+                const goal = places[Number(event.target.value)]!;
+                setChosen(undefined);
+                setShown({ what: "show", name: goal.name === goal.road ? goal.road : `${goal.road}, ${goal.name}`, places: goal.places });
+                setWhole((n) => n + 1);
+              }}
+            >
+              <option value="" disabled>
+                Go to…
+              </option>
+              {[...new Set(places.map((goal) => goal.road))].map((road) => (
+                <optgroup key={road} label={road}>
+                  {places.map((goal, i) =>
+                    goal.road === road ? (
+                      <option key={goal.name} value={i}>
+                        {goal.name === road ? "All of it" : goal.name}
+                      </option>
+                    ) : null,
+                  )}
+                </optgroup>
+              ))}
+            </select>
+          )}
           {(draft || looked) && (
             <button type="button" onClick={() => setWhole((n) => n + 1)}>
               Show the whole plan

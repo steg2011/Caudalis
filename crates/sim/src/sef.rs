@@ -1,4 +1,4 @@
-//! The South Eastern Freeway as the simulator's road (spec 030).
+//! The South Eastern Freeway as the simulator's road (spec 030), and all motorways of Adelaide (spec 038).
 
 use std::collections::BTreeMap;
 
@@ -12,6 +12,8 @@ use crate::{LinkProfile, WorldConfig};
 
 /// The road version of the freeway, as a file.
 pub const SEF_ROAD: &str = include_str!("../../../data/sef/road.conf");
+/// The road version of all motorways of Adelaide, the freeway among them, as a file.
+pub const ADELAIDE_ROAD: &str = include_str!("../../../data/adelaide/road.conf");
 const PLACES: &str = include_str!("../../../data/sef/places.csv");
 
 impl WorldConfig {
@@ -20,9 +22,22 @@ impl WorldConfig {
     /// # Panics
     ///
     /// If the road version in `data/sef` cannot be read, which its own tests rule out.
-    #[allow(clippy::expect_used)]
     pub fn sef(field_links: LinkProfile) -> Self {
-        let (road, routes) = read_road(SEF_ROAD).expect("data/sef/road.conf is tested");
+        Self::on_file(SEF_ROAD, field_links)
+    }
+
+    /// The motorways of Adelaide, with the cabinets that their road version names.
+    ///
+    /// # Panics
+    ///
+    /// If the road version in `data/adelaide` cannot be read, which its own tests rule out.
+    pub fn adelaide(field_links: LinkProfile) -> Self {
+        Self::on_file(ADELAIDE_ROAD, field_links)
+    }
+
+    #[allow(clippy::expect_used)]
+    fn on_file(text: &str, field_links: LinkProfile) -> Self {
+        let (road, routes) = read_road(text).expect("the road versions in data/ are tested");
         let mut devices: BTreeMap<DeviceId, DeviceConfig> = devices_of(&road)
             .map(|(_, id, device)| (id, device))
             .collect();

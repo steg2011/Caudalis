@@ -1,0 +1,263 @@
+site,corridor,position_m,limit_kmh,aadt,devices
+LUMS 070,sef-crafers-ramp-outbound,58,50,,LUMS-070-1
+LUMS 071,sef-outbound,8372,100,,LUMS-071-1 LUMS-071-2
+LUMS 072,sef-outbound,8802,100,,LUMS-072-1 LUMS-072-2 LUMS-072-3
+LUMS 073,sef-outbound,9176,100,,LUMS-073-1 LUMS-073-2
+LUMS 177,sef-stirling-ramp-inbound,185,90,,LUMS-177-1
+LUMS 178,sef-inbound,64495,90,,LUMS-178-1 LUMS-178-2
+LUMS 179,sef-inbound,65018,90,,LUMS-179-1 LUMS-179-2 LUMS-179-3
+LUMS 180,sef-inbound,65553,90,,LUMS-180-1 LUMS-180-2 LUMS-180-3
+LUMS 6107,sef-outbound,2191,100,,LUMS-6107-1 LUMS-6107-2 LUMS-6107-3
+LUMS 6108,sef-inbound,70836,90,,LUMS-6108-1 LUMS-6108-2 LUMS-6108-3
+LUMS 6110,sef-outbound,2916,100,,LUMS-6110-1 LUMS-6110-2 LUMS-6110-3
+LUMS 6111,sef-outbound,3407,100,,LUMS-6111-1 LUMS-6111-2 LUMS-6111-3
+LUMS 6112,sef-outbound,3922,100,,LUMS-6112-1 LUMS-6112-2 LUMS-6112-3
+LUMS 6113,sef-outbound,4076,90,,LUMS-6113-1 LUMS-6113-2 LUMS-6113-3
+LUMS 6114,sef-outbound,4133,90,,LUMS-6114-1 LUMS-6114-2 LUMS-6114-3
+LUMS 6115,sef-outbound,4249,90,,LUMS-6115-1 LUMS-6115-2 LUMS-6115-3
+LUMS 6116,sef-outbound,4369,90,,LUMS-6116-1 LUMS-6116-2 LUMS-6116-3
+LUMS 6117,sef-outbound,4489,90,,LUMS-6117-1 LUMS-6117-2 LUMS-6117-3
+LUMS 6118,sef-outbound,4556,90,,LUMS-6118-1 LUMS-6118-2 LUMS-6118-3
+LUMS 6119,sef-outbound,4693,100,,LUMS-6119-1 LUMS-6119-2 LUMS-6119-3
+LUMS 6120,sef-outbound,5035,100,,LUMS-6120-1 LUMS-6120-2 LUMS-6120-3
+LUMS 6408,sef-inbound,68278,90,,LUMS-6408-1 LUMS-6408-2 LUMS-6408-3
+LUMS 6409,sef-inbound,68687,90,,LUMS-6409-1 LUMS-6409-2 LUMS-6409-3
+LUMS 6410,sef-inbound,69018,90,,LUMS-6410-1 LUMS-6410-2 LUMS-6410-3
+LUMS 6411,sef-inbound,69177,90,,LUMS-6411-1 LUMS-6411-2 LUMS-6411-3
+LUMS 6412,sef-inbound,69260,90,,LUMS-6412-1 LUMS-6412-2 LUMS-6412-3
+LUMS 6413,sef-inbound,69346,90,,LUMS-6413-1 LUMS-6413-2 LUMS-6413-3
+LUMS 6414,sef-inbound,69431,90,,LUMS-6414-1 LUMS-6414-2 LUMS-6414-3
+LUMS 6415,sef-inbound,69515,90,,LUMS-6415-1 LUMS-6415-2 LUMS-6415-3
+LUMS 6416,sef-inbound,69588,90,,LUMS-6416-1 LUMS-6416-2 LUMS-6416-3
+LUMS 6417,sef-inbound,69656,90,,LUMS-6417-1 LUMS-6417-2 LUMS-6417-3
+LUMS 6418,sef-inbound,69814,90,,LUMS-6418-1 LUMS-6418-2 LUMS-6418-3
+LUMS 6419,sef-inbound,70321,90,,LUMS-6419-1 LUMS-6419-2 LUMS-6419-3
+VSS 053,sef-outbound,551,60,,VSS-053
+VSS 054,sef-outbound,560,60,,VSS-054
+VSS 055,sef-outbound,1694,100,,VSS-055
+VSS 056,sef-outbound,1695,100,,VSS-056
+VSS 059,sef-outbound,2688,100,,VSS-059
+VSS 060,sef-outbound,2689,100,,VSS-060
+VSS 067,sef-outbound,5371,100,,VSS-067
+VSS 068,sef-outbound,5373,100,,VSS-068
+VSS 069,sef-outbound,6073,100,,VSS-069
+VSS 070,sef-outbound,6058,100,,VSS-070
+VSS 073,sef-outbound,6872,100,,VSS-073
+VSS 074,sef-outbound,6874,100,,VSS-074
+VSS 075,sef-outbound,7664,100,,VSS-075
+VSS 076,sef-outbound,7635,100,,VSS-076
+VSS 151,sef-inbound,62080,110,,VSS-151
+VSS 152,sef-inbound,62082,110,,VSS-152
+VSS 153,sef-inbound,62528,110,,VSS-153
+VSS 154,sef-inbound,62527,110,,VSS-154
+VSS 155,sef-inbound,63024,110,,VSS-155
+VSS 156,sef-inbound,63022,110,,VSS-156
+VSS 157,sef-inbound,63522,110,,VSS-157
+VSS 158,sef-inbound,63522,110,,VSS-158
+VSS 159,sef-inbound,64075,100,,VSS-159
+VSS 160,sef-inbound,64076,100,,VSS-160
+VSS 170,sef-crafers-ramp-inbound,229,90,,VSS-170
+VSS 173,sef-inbound,66334,90,,VSS-173
+VSS 174,sef-inbound,66326,90,,VSS-174
+VSS 175,sef-inbound,66878,90,,VSS-175
+VSS 176,sef-inbound,66878,90,,VSS-176
+VSS 177,sef-inbound,67615,90,,VSS-177
+VSS 178,sef-inbound,67662,90,,VSS-178
+VSS 189,sef-inbound,71069,90,,VSS-189
+VSS 193,sef-inbound,72087,90,,VSS-193
+VSS 194,sef-inbound,72016,90,,VSS-194
+VSS 195,sef-inbound,72501,80,,VSS-195
+VSS 196,sef-inbound,72478,90,,VSS-196
+BT 4054,both,,,53800,BT-4054-OUT BT-4054-IN
+BT 4060,both,,,52900,BT-4060-OUT BT-4060-IN
+BT 4063,both,,,52900,BT-4063-OUT BT-4063-IN
+BT 4072,both,,,55800,BT-4072-OUT BT-4072-IN
+BT 4078,both,,,44500,BT-4078-OUT BT-4078-IN
+LUMS 253,nsm-northbound,5786,80,,LUMS-253-1 LUMS-253-2 LUMS-253-3
+LUMS 254,nsm-northbound,6405,90,,LUMS-254-1 LUMS-254-2 LUMS-254-3
+LUMS 255,nsm-northbound,6832,90,,LUMS-255-1 LUMS-255-2 LUMS-255-3
+LUMS 256,nsm-northbound,7343,90,,LUMS-256-1 LUMS-256-2 LUMS-256-3
+LUMS 257,nsm-northbound,7987,90,,LUMS-257-1 LUMS-257-2 LUMS-257-3
+LUMS 258,nsm-south-road-at-wingfield-ramp-northbound,2006,60,,LUMS-258-1 LUMS-258-2
+LUMS 259,nsm-northbound,8678,90,,LUMS-259-1 LUMS-259-2 LUMS-259-3 LUMS-259-4
+LUMS 260,nsm-northbound,9050,90,,LUMS-260-1 LUMS-260-2 LUMS-260-3 LUMS-260-4
+LUMS 261,nsm-southbound,35963,90,,LUMS-261-1 LUMS-261-2 LUMS-261-3
+LUMS 262,nsm-northbound,9752,90,,LUMS-262-1 LUMS-262-2 LUMS-262-3
+LUMS 263,nsm-port-river-expressway-ramp-northbound,134,90,,LUMS-263-1 LUMS-263-2
+LUMS 264,nsm-port-river-expressway-ramp-northbound,633,90,,LUMS-264-1 LUMS-264-2
+LUMS 265,nsm-northbound,10479,90,,LUMS-265-1 LUMS-265-2 LUMS-265-3
+LUMS 275,nsm-southbound,33471,110,,LUMS-275-1 LUMS-275-2 LUMS-275-3
+LUMS 276,nsm-southbound,34142,110,,LUMS-276-1 LUMS-276-2 LUMS-276-3
+LUMS 277,nsm-southbound,34889,90,,LUMS-277-1 LUMS-277-2 LUMS-277-3
+LUMS 278,nsm-southbound,35618,90,,LUMS-278-1 LUMS-278-2 LUMS-278-3
+LUMS 279,nsm-port-river-expressway-ramp-southbound,153,60,,LUMS-279-1
+LUMS 280,nsm-port-river-expressway-ramp-southbound,757,60,,LUMS-280-1
+LUMS 281,nsm-salisbury-highway-ramp-southbound,526,90,,LUMS-281-1
+LUMS 282,nsm-southbound,36325,90,,LUMS-282-1 LUMS-282-2 LUMS-282-3 LUMS-282-4
+LUMS 283,nsm-southbound,36703,90,,LUMS-283-1 LUMS-283-2 LUMS-283-3 LUMS-283-4
+LUMS 284,nsm-southbound,37404,90,,LUMS-284-1 LUMS-284-2 LUMS-284-3
+LUMS 285,nsm-southbound,38056,90,,LUMS-285-1 LUMS-285-2 LUMS-285-3
+LUMS 286,nsm-southbound,38571,90,,LUMS-286-1 LUMS-286-2 LUMS-286-3
+LUMS 287,nsm-southbound,38998,90,,LUMS-287-1 LUMS-287-2 LUMS-287-3
+LUMS 288,nsm-southbound,39040,90,,LUMS-288-1 LUMS-288-2 LUMS-288-3
+LUMS 289,nsm-southbound,39633,90,,LUMS-289-1 LUMS-289-2 LUMS-289-3
+LUMS 551,nsm-northbound,227,60,,LUMS-551-1 LUMS-551-2 LUMS-551-3
+LUMS 552,nsm-northbound,446,60,,LUMS-552-1 LUMS-552-2 LUMS-552-3
+LUMS 553,nsm-northbound,852,60,,LUMS-553-1 LUMS-553-2
+LUMS 554,nsm-northbound,1048,60,,LUMS-554-1 LUMS-554-2 LUMS-554-3
+LUMS 555,nsm-northbound,1590,80,,LUMS-555-1 LUMS-555-2 LUMS-555-3
+LUMS 556,nsm-south-road-at-croydon-ramp-northbound,45,60,,LUMS-556-1
+LUMS 557,nsm-south-road-at-croydon-ramp-northbound,303,60,,LUMS-557-1
+LUMS 558,nsm-south-road-at-croydon-ramp-northbound,404,80,,LUMS-558-1
+LUMS 559,nsm-northbound,2688,80,,LUMS-559-1 LUMS-559-2 LUMS-559-3
+LUMS 560,nsm-northbound,3148,80,,LUMS-560-1 LUMS-560-2 LUMS-560-3
+LUMS 561,nsm-northbound,3411,80,,LUMS-561-1 LUMS-561-2 LUMS-561-3
+LUMS 562,nsm-northbound,3675,80,,LUMS-562-1 LUMS-562-2 LUMS-562-3
+LUMS 563,nsm-northbound,4095,80,,LUMS-563-1 LUMS-563-2 LUMS-563-3
+LUMS 564,nsm-northbound,4659,80,,LUMS-564-1 LUMS-564-2 LUMS-564-3
+LUMS 565,nsm-regency-road-ramp-northbound,2052,60,,LUMS-565-1
+LUMS 566,nsm-northbound,5292,80,,LUMS-566-1 LUMS-566-2 LUMS-566-3
+LUMS 576,nsm-southbound,40232,90,,LUMS-576-1 LUMS-576-2 LUMS-576-3
+LUMS 577,nsm-southbound,40740,80,,LUMS-577-1 LUMS-577-2 LUMS-577-3
+LUMS 578,nsm-regency-road-ramp-southbound,22,60,,LUMS-578-1
+LUMS 579,nsm-regency-road-ramp-southbound,340,60,,LUMS-579-1
+LUMS 580,nsm-regency-road-ramp-southbound,485,60,,LUMS-580-1
+LUMS 581,nsm-southbound,41298,80,,LUMS-581-1 LUMS-581-2 LUMS-581-3
+LUMS 582,nsm-southbound,41844,80,,LUMS-582-1 LUMS-582-2 LUMS-582-3
+LUMS 583,nsm-southbound,42160,80,,LUMS-583-1 LUMS-583-2 LUMS-583-3
+LUMS 584,nsm-southbound,42664,80,,LUMS-584-1 LUMS-584-2 LUMS-584-3
+LUMS 585,nsm-southbound,43137,80,,LUMS-585-1 LUMS-585-2 LUMS-585-3
+LUMS 586,nsm-southbound,43605,80,,LUMS-586-1 LUMS-586-2 LUMS-586-3
+LUMS 587,nsm-southbound,43983,80,,LUMS-587-1 LUMS-587-2 LUMS-587-3
+LUMS 588,nsm-southbound,44514,60,,LUMS-588-1 LUMS-588-2
+LUMS 589,nsm-south-road-at-hindmarsh-ramp-southbound,451,60,,LUMS-589-1 LUMS-589-2
+LUMS 651,main-south-road-southbound,107,60,,LUMS-651-1
+LUMS 652,sx-southbound,42,60,,LUMS-652-1 LUMS-652-2 LUMS-652-3
+LUMS 653,sx-southbound,452,80,,LUMS-653-1 LUMS-653-2 LUMS-653-3
+LUMS 654,sx-ayliffes-road-ramp-southbound,225,60,,LUMS-654-1 LUMS-654-2
+LUMS 655,sx-southbound,769,80,,LUMS-655-1 LUMS-655-2 LUMS-655-3
+LUMS 656,sx-southbound,1265,80,,LUMS-656-1 LUMS-656-2 LUMS-656-3 LUMS-656-4
+LUMS 657,sx-southbound,1512,80,,LUMS-657-1 LUMS-657-2 LUMS-657-3 LUMS-657-4
+LUMS 658,sx-flinders-drive-ramp-southbound,260,60,,LUMS-658-1
+LUMS 659,sx-southbound,1950,80,,LUMS-659-1 LUMS-659-2 LUMS-659-3
+LUMS 660,sx-southbound,2463,80,,LUMS-660-1 LUMS-660-2
+LUMS 661,sx-marion-road-ramp-southbound,243,100,,LUMS-661-1 LUMS-661-2
+LUMS 662,sx-southbound,2850,100,,LUMS-662-1 LUMS-662-2
+LUMS 663,sx-northbound,16821,80,,LUMS-663-1 LUMS-663-2 LUMS-663-3
+LUMS 664,sx-northbound,17163,80,,LUMS-664-1 LUMS-664-2 LUMS-664-3
+LUMS 665,sx-northbound,17385,80,,LUMS-665-1 LUMS-665-2 LUMS-665-3
+LUMS 666,sx-northbound,17731,80,,LUMS-666-1 LUMS-666-2 LUMS-666-3
+LUMS 667,sx-northbound,18119,80,,LUMS-667-1 LUMS-667-2 LUMS-667-3
+LUMS 668,sx-northbound,18336,80,,LUMS-668-1 LUMS-668-2
+LUMS 669,main-south-road-northbound,561,70,,LUMS-669-1 LUMS-669-2 LUMS-669-3
+LUMS 670,sx-bedford-park-ramp-northbound,307,60,,LUMS-670-1
+LUMS 671,sx-main-south-road-ramp-northbound,311,60,,LUMS-671-1 LUMS-671-2
+LUMS 672,sx-northbound,18626,80,,LUMS-672-1 LUMS-672-2
+LUMS 673,sx-northbound,19068,80,,LUMS-673-1 LUMS-673-2 LUMS-673-3 LUMS-673-4 LUMS-673-5
+LUMS 674,sx-northbound,19318,80,,LUMS-674-1 LUMS-674-2 LUMS-674-3 LUMS-674-4 LUMS-674-5
+LUMS 675,sx-ayliffes-road-off-ramp-northbound,321,60,,LUMS-675-1 LUMS-675-2
+LUMS 676,sx-northbound,19815,80,,LUMS-676-1 LUMS-676-2 LUMS-676-3 LUMS-676-4
+LUMS 677,sx-northbound,20113,60,,LUMS-677-1 LUMS-677-2 LUMS-677-3
+LUMS 801,obahn-outbound,90,40,,LUMS-801-1
+LUMS 802,obahn-inbound,167,40,,LUMS-802-1
+VSS 221,pre-eastbound,5045,90,,VSS-221-1 VSS-221-2
+VSS 222,pre-eastbound,5598,90,,VSS-222-1 VSS-222-2
+VSS 289,pre-south-road-off-ramp-westbound,136,60,,VSS-289
+VSS 290,pre-south-road-off-ramp-westbound,137,60,,VSS-290
+VSS 291,pre-westbound,4895,90,,VSS-291
+VSS 292,pre-westbound,4895,90,,VSS-292
+VSS 293,pre-westbound,4400,90,,VSS-293
+VSS 294,pre-eastbound,6500,90,,VSS-294
+VSS 295,pre-westbound,3955,90,,VSS-295
+VSS 296,pre-eastbound,6944,90,,VSS-296
+VSS 297,pre-westbound,3453,90,,VSS-297
+VSS 298,pre-eastbound,7442,90,,VSS-298
+VSS 301,pwr-outbound,417,80,,VSS-301
+VSS 302,pwr-outbound,418,80,,VSS-302
+VSS 303,pwr-outbound,1308,80,,VSS-303
+VSS 304,pwr-outbound,1308,80,,VSS-304
+VSS 305,pwr-inbound,3396,80,,VSS-305
+VSS 306,pwr-inbound,3394,80,,VSS-306
+VSS 307,pwr-inbound,2935,80,,VSS-307
+VSS 308,pwr-inbound,2936,80,,VSS-308
+VSS 309,pwr-inbound,1984,80,,VSS-309
+VSS 310,pwr-inbound,1984,80,,VSS-310
+VSS 311,pwr-inbound,851,90,,VSS-311
+VSS 312,pwr-inbound,851,90,,VSS-312
+VSS 477,sx-northbound,14049,100,,VSS-477-1 VSS-477-2 VSS-477-3
+VSS 478,sx-northbound,14706,80,,VSS-478-1 VSS-478-2 VSS-478-3
+VSS 479,sx-northbound,15387,80,,VSS-479-1 VSS-479-2 VSS-479-3
+VSS 480,sx-northbound,15992,80,,VSS-480-1 VSS-480-2 VSS-480-3
+VSS 481,sx-northbound,16627,80,,VSS-481-1 VSS-481-2 VSS-481-3
+VSS 501,adam-street-outbound,67,60,,VSS-501
+VSS 503,adam-street-outbound,276,60,,VSS-503
+VSS 504,adam-street-outbound,277,60,,VSS-504
+VSS 511,port-road-outbound,184,60,,VSS-511
+VSS 512,port-road-outbound,183,60,,VSS-512
+VSS 513,port-road-outbound,416,60,,VSS-513
+VSS 514,port-road-outbound,418,60,,VSS-514
+VSS 519,port-road-inbound,494,60,,VSS-519
+VSS 520,port-road-inbound,493,60,,VSS-520
+VSS 521,port-road-inbound,780,60,,VSS-521
+VSS 522,port-road-inbound,780,60,,VSS-522
+VSS 531,adam-street-inbound,637,60,,VSS-531
+VSS 533,adam-street-inbound,874,60,,VSS-533
+VSS 534,adam-street-inbound,873,60,,VSS-534
+VSS 571,,,,,
+VSS 572,,,,,
+VSS 573,,,,,
+VSS 574,,,,,
+VSS 577,,,,,
+VSS 578,,,,,
+VSS 579,,,,,
+VSS 580,,,,,
+VSS 581,,,,,
+VSS 582,,,,,
+VSS 583,,,,,
+VSS 584,,,,,
+VSS 585,,,,,
+VSS 586,,,,,
+VSS 901,nsm-northbound,11207,110,,VSS-901
+VSS 902,nsm-northbound,12067,110,,VSS-902
+VSS 903,nsm-northbound,12907,110,,VSS-903
+VSS 904,nsm-northbound,13677,110,,VSS-904
+VSS 905,nsm-northbound,14470,110,,VSS-905
+VSS 906,nsm-northbound,15247,110,,VSS-906
+VSS 907,nsm-northbound,16215,110,,VSS-907
+VSS 908,nsm-northbound,16939,110,,VSS-908
+VSS 909,nsm-northbound,17961,110,,VSS-909
+VSS 910,nsm-bolivar-ramp-northbound,437,60,,VSS-910
+VSS 911,nsm-northbound,19123,110,,VSS-911
+VSS 912,nsm-northbound,19462,110,,VSS-912
+VSS 913,nsm-northbound,20215,110,,VSS-913
+VSS 914,nsm-northbound,21019,110,,VSS-914
+VSS 915,nsm-northbound,21864,110,,VSS-915
+VSS 916,nsm-waterloo-corner-ramp-northbound,289,60,,VSS-916
+VSS 917,nsm-northbound,22592,110,,VSS-917
+VSS 918,nsm-northbound,23116,110,,VSS-918
+VSS 919,nsm-northbound,23740,110,,VSS-919
+VSS 920,nsm-northbound,24769,110,,VSS-920
+VSS 921,nsm-northbound,25163,110,,VSS-921
+VSS 977,nsm-southbound,19886,110,,VSS-977
+VSS 978,nsm-southbound,20469,110,,VSS-978
+VSS 979,nsm-southbound,21655,110,,VSS-979
+VSS 980,nsm-port-wakefield-road-ramp-southbound,493,80,,VSS-980
+VSS 981,nsm-port-wakefield-road-ramp-southbound,872,80,,VSS-981
+VSS 982,nsm-southbound,22460,110,,VSS-982
+VSS 983,nsm-southbound,23091,110,,VSS-983
+VSS 984,nsm-southbound,23931,110,,VSS-984
+VSS 985,nsm-waterloo-corner-ramp-southbound,322,110,,VSS-985
+VSS 986,nsm-southbound,24828,110,,VSS-986
+VSS 987,nsm-southbound,25293,110,,VSS-987
+VSS 988,nsm-southbound,26239,110,,VSS-988
+VSS 989,nsm-southbound,26941,110,,VSS-989
+VSS 990,nsm-southbound,27690,110,,VSS-990
+VSS 991,nsm-southbound,28155,110,,VSS-991
+VSS 992,nsm-bolivar-ramp-southbound,417,60,,VSS-992
+VSS 993,nsm-bolivar-connector-ramp-southbound,104,90,,VSS-993
+VSS 994,nsm-bolivar-ramp-southbound,1111,90,,VSS-994
+VSS 995,nsm-southbound,29218,110,,VSS-995
+VSS 996,nsm-southbound,30185,110,,VSS-996
+VSS 997,nsm-southbound,31040,110,,VSS-997
+VSS 998,nsm-southbound,31734,110,,VSS-998
+VSS 999,nsm-southbound,32546,110,,VSS-999

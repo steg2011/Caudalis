@@ -4,7 +4,7 @@ import { Fragment, type ReactNode, useCallback, useState } from "react";
 import { type Site, useEvery } from "./App";
 import type { Corridor, SiteNode } from "./api";
 import { Face } from "./faces";
-import { type Line, METRES_NEAR } from "./geometry";
+import { type Line, METRES_NEAR, along } from "./geometry";
 import { type Request, progressText } from "./Operations";
 import { Override } from "./Override";
 import { lanesAt, stretches } from "./road";
@@ -560,8 +560,22 @@ function PartCells({ parts, longM }: { parts: Part[]; longM?: number }) {
 /** The road, its carriageways, and their segments with the ramps that join there. */
 export function RoadPage({ site, onMap }: { site: Site; onMap: (request: Request) => void }) {
   const { road, map, view } = site;
-  const [closed, setClosed] = useState<Set<string>>(new Set());
+  // With many roads, each is folded until somebody opens it.
+  const [closed, setClosed] = useState<Set<string>>(() => {
+    const names = new Set([...map.values()].map((line) => line.road));
+    return names.size > 2 ? names : new Set();
+  });
   const version = view.status?.road;
+  /** Where a ramp meets another corridor: where its traffic joins, or else where it leaves. */
+  const touches = ({ id, joins }: Corridor) => {
+    const leaves = map.get(id)?.leaves;
+    return joins ?? (leaves && { corridor: leaves.corridor, positionM: leaves.atM });
+  };
+  /** The carriageway that a ramp is at the side of, also by way of another ramp. */
+  const wayOf = (ramp: Corridor): string => {
+    const next = road.corridors.find((c) => c.id === touches(ramp)?.corridor);
+    return next && touches(next) ? wayOf(next) : (next?.id ?? "");
+  };
   const wholeOf = (corridor: Corridor): Part => {
     const positions = map.get(corridor.id)?.positions;
     return { corridor, fromM: positions?.[0] ?? 0, toM: positions?.at(-1) ?? 0 };
@@ -572,6 +586,9 @@ export function RoadPage({ site, onMap }: { site: Site; onMap: (request: Request
     const name = line?.road || "Other roads";
     roads.set(name, [...(roads.get(name) ?? []), { corridor, line }]);
   }
+  // As the map file has them, and not by the IDs of their corridors.
+  const order = [...new Set([...map.values()].map((line) => line.road))];
+  const inOrder = [...roads].sort(([a], [b]) => (order.indexOf(a) + 1 || Infinity) - (order.indexOf(b) + 1 || Infinity));
   const show = (name: string, parts: Part[]) => (
     <td className="actions">
       <button
@@ -580,13 +597,7 @@ export function RoadPage({ site, onMap }: { site: Site; onMap: (request: Request
           onMap({
             what: "show",
             name,
-            // Enough places to see a bend.
-            places: parts.flatMap(({ corridor, fromM, toM }) =>
-              Array.from({ length: 11 }, (_, i) => ({
-                corridor: corridor.id,
-                positionM: Math.round(fromM + ((toM - fromM) * i) / 10),
-              })),
-            ),
+            places: parts.flatMap(({ corridor, fromM, toM }) => along(corridor.id, fromM, toM)),
           })
         }
       >
@@ -610,7 +621,7 @@ export function RoadPage({ site, onMap }: { site: Site; onMap: (request: Request
   };
   const rowsOf = (corridor: Corridor, line: Line | undefined, ramps: Corridor[]): ReactNode[] => {
     const whole = wholeOf(corridor);
-    const name = line?.name ?? corridor.id;
+    const name = line?.way ?? corridor.id;
     const starts = line?.segments ?? [];
     const segments = starts.map((segment, i) => ({ ...segment, toM: starts[i + 1]?.fromM ?? whole.toM }));
     const rampRow = (ramp: Corridor) => {
@@ -618,7 +629,10 @@ export function RoadPage({ site, onMap }: { site: Site; onMap: (request: Request
       return (
         <tr key={ramp.id} className="ramp">
           <td className="deep">
-            {name} <small>joins at {distance(ramp.joins!.positionM)}</small>
+            {name}{" "}
+            <small>
+              {ramp.joins ? "joins" : "leaves"} at {distance(touches(ramp)!.positionM)}
+            </small>
           </td>
           <PartCells parts={[wholeOf(ramp)]} />
           {show(name, [wholeOf(ramp)])}
@@ -627,14 +641,14 @@ export function RoadPage({ site, onMap }: { site: Site; onMap: (request: Request
     };
     const joinsIn = (fromM: number, toM: number) =>
       ramps
-        .filter(({ joins }) => joins!.positionM >= fromM && joins!.positionM < toM)
-        .sort((a, b) => a.joins!.positionM - b.joins!.positionM);
+        .filter((ramp) => touches(ramp)!.positionM >= fromM && touches(ramp)!.positionM < toM)
+        .sort((a, b) => touches(a)!.positionM - touches(b)!.positionM);
     const placed = new Set(segments.flatMap(({ fromM, toM }) => joinsIn(fromM, toM)));
     const reach = corridor.maxDistanceM ? `, plans reach back ${distance(corridor.maxDistanceM)}` : "";
     return [
       <tr key={corridor.id} className="way-row">
         <td className="child">
-          {folder(corridor.id, name, `${segments.length} segments, ${line?.exits.length ?? 0} exits, ${ramps.length} on-ramps${reach}`)}
+          {folder(corridor.id, name, `${segments.length} segments, ${line?.exits.length ?? 0} exits, ${ramps.filter((ramp) => ramp.joins).length} on-ramps${reach}`)}
         </td>
         <PartCells parts={[whole]} />
         {show(name, [whole])}
@@ -669,12 +683,12 @@ export function RoadPage({ site, onMap }: { site: Site; onMap: (request: Request
         heads={["Road", "From and to", "Length", "Lanes", "Usual limits", "Speed signs", "Lane signs", "Message signs", ""]}
         none="There is no road."
       >
-        {[...roads].flatMap(([name, corridors]) => {
+        {inOrder.flatMap(([name, corridors]) => {
           const ids = new Set(corridors.map(({ corridor }) => corridor.id));
-          const isRamp = ({ joins }: Corridor) => joins !== undefined && joins !== null && ids.has(joins.corridor);
+          const isRamp = (corridor: Corridor) => ids.has(touches(corridor)?.corridor ?? "");
           const ways = corridors.filter(({ corridor }) => !isRamp(corridor));
           const rampsOf = (id: string) =>
-            corridors.map(({ corridor }) => corridor).filter((ramp) => isRamp(ramp) && ramp.joins!.corridor === id);
+            corridors.map(({ corridor }) => corridor).filter((ramp) => isRamp(ramp) && wayOf(ramp) === id);
           const wholes = ways.map(({ corridor }) => wholeOf(corridor));
           return [
             <tr key={name} className="road-row">
