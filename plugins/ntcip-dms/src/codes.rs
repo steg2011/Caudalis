@@ -1,5 +1,7 @@
 //! What the numbers of a sign mean for the platform.
 
+use std::net::Ipv4Addr;
+
 /// The number for `syntaxMULTI`, which has details in another object.
 const SYNTAX_IN_ACTIVATION: i64 = 8;
 const SYNTAX_IN_VALIDATION: i64 = 5;
@@ -19,6 +21,19 @@ pub(crate) fn activation(error: i64, syntax: i64) -> String {
 /// Whether it is worth defining the message and its picture once more.
 pub(crate) fn is_lost(error: i64, syntax: i64) -> bool {
     matches!(error, 4..=7) || error == SYNTAX_IN_ACTIVATION && matches!(syntax, 14 | 15)
+}
+
+/// What has a sign show a message (5.6.8.5 and 5.7.3): for how many minutes, how important it is, the memory, row and
+/// checksum of the message, and who asks.
+pub(crate) fn activation_code(
+    minutes: u16,
+    priority: u8,
+    (memory, row, sum): (u8, u16, u16),
+    address: Ipv4Addr,
+) -> Vec<u8> {
+    let (minutes, row, sum) = (minutes.to_be_bytes(), row.to_be_bytes(), sum.to_be_bytes());
+    let head = [minutes[0], minutes[1], priority, memory];
+    [&head[..], &row, &sum, &address.octets()].concat()
 }
 
 /// Why a sign did not accept a message (5.6.9).

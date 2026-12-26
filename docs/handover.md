@@ -69,11 +69,11 @@ milestone.
 
 Kept by the session that works on ADR 0017.
 
-- **`plugins/ntcip-dms` has not been started, and can be.** NTCIP 1203 version 03, which ADR 0017 names, is published at
-  <https://www.ntcip.org/file/2018/11/NTCIP1203v03f.pdf>.
-- **`plugins/rta-sign` has not been started.** Transport for NSW publishes TSI-SP-003, but in version 5.0 of 28 June 2017,
-  and ADR 0017 names 3.1: <https://standards.transport.nsw.gov.au/_entity/annotation/80962df5-b735-ed11-9db1-000d3ae011f9>.
-  Its record of amendments lists what changed since 3.1. The owner decides which version the driver is written for.
+- **The NTCIP driver** is `plugins/ntcip-dms`, for NTCIP 1203 version 03 (`specs/040-ntcip-sign-driver.md`), published at
+  <https://www.ntcip.org/file/2018/11/NTCIP1203v03f.pdf>. It has **never driven a real sign**, only the simulated ones of
+  `crates/ntcip-controller`, which were written apart from it.
+- TSI-SP-003 is published by Transport for NSW, in issue 5.0 of 28 June 2017, which the owner has chosen (ADR 0020):
+  <https://standards.transport.nsw.gov.au/_entity/annotation/80962df5-b735-ed11-9db1-000d3ae011f9>.
 - TCS 060 could not be downloaded: the site of VicRoads answers 403 to a program. A person can open it in a browser:
   <https://www.vicroads.vic.gov.au/-/media/files/technical-documents-new/its-specifications-tcs/specification-tcs-060--vr-extensions-to-rta-protocol.ashx>.
   It extends version 2.1 of TSI-SP-003.

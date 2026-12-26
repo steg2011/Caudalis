@@ -526,14 +526,9 @@ impl<L: Line> Station<L> {
         };
         // Until the sign says so, nobody knows whether it has carried this out.
         self.heard = None;
-        let code: Vec<u8> = FOR_EVER
-            .to_be_bytes()
-            .into_iter()
-            .chain([ACTIVATION_PRIORITY, memory])
-            .chain(row.to_be_bytes())
-            .chain(sum.to_be_bytes())
-            .chain(self.line.address().octets())
-            .collect();
+        let address = self.line.address();
+        let code =
+            codes::activation_code(FOR_EVER, ACTIVATION_PRIORITY, (memory, row, sum), address);
         if self
             .set(&[(objects::activate(), Value::Octets(code))], until)?
             .is_err()

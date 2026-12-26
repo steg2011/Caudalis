@@ -1,7 +1,7 @@
 # Spec 040: The NTCIP 1203 sign driver, and simulated signs behind it
 
 - Branch: `ntcip/sign-driver`
-- Status: In progress
+- Status: Done, not tried on a real sign
 - ADRs relied on: 0010, 0013, 0017, 0018
 
 ## Goal
@@ -41,8 +41,9 @@ on, as spec 039 does for the RTA protocol.
 - A10. A sign is faulty if its summary (DMS 5.11.2.1.1) tells of a fault of power, lamps, controller, rotor or critical temperature, or if more than one pixel in a
   hundred has failed. Doors, humidity, light sensors, attached devices, climate, and a message that was refused before are logged only. **To confirm.**
 - A11. A request without an answer is sent again with the same number. Each does no harm if it is carried out twice.
-- A12. The contract of drivers leaves 200 ms for a value. A face that is prepared takes two exchanges, and a new text eight. A sign that takes longer than
-  about 20 ms for each cannot show a new text in time, and the operator gets a refusal. **To measure** on a real sign.
+- A12. The contract of drivers leaves 200 ms for a value. A face that is prepared takes three exchanges, and a new text up to eleven. A sign that takes
+  longer than about 12 ms for each cannot show a new text at the first attempt. The operator gets a refusal, the driver goes on where it stopped, and the
+  text is on the sign when the platform asks again. **To measure** on a real sign.
 - A13. The community name counts as a secret, though the protocol does not protect it. It is in the driver's configuration file and never in a log.
 - A14. The simulated signs were written by another agent, who had the document and not the driver.
 
@@ -57,25 +58,25 @@ on, as spec 039 does for the RTA protocol.
 
 ## Acceptance criteria
 
-- [ ] AC1: checksums, graphic IDs and activation codes match the examples of the document.
+- [x] AC1: checksums, graphic IDs and activation codes match the examples of the document.
   Test: `ntcip-dms the_examples_of_the_document`.
-- [ ] AC2 (INV-10, INV-33): every speed, lane state, text and blank is shown by a simulated sign of each kind, and is read back as
+- [x] AC2 (INV-10, INV-33): every speed, lane state, text and blank is shown by a simulated sign of each kind, and is read back as
   what it is, also by a driver that has just started.
   Test: `ntcip-dms inv_10_33_every_face_is_shown_and_read_back`.
-- [ ] AC3 (INV-15): a driver that starts changes no display.
+- [x] AC3 (INV-15): a driver that starts changes no display.
   Test: `ntcip-dms inv_15_a_start_changes_no_display`.
-- [ ] AC4 (INV-14): whatever the sign refuses is refused with a reason, and the sign keeps what it showed. In local control too.
+- [x] AC4 (INV-14): whatever the sign refuses is refused with a reason, and the sign keeps what it showed. In local control too.
   Test: `ntcip-dms inv_14_a_refusal_has_a_reason`.
-- [ ] AC5 (INV-10): with datagrams lost, damaged, repeated and late, an accepted value is on the sign, and once the line is good again the
+- [x] AC5 (INV-10): with datagrams lost, damaged, repeated and late, an accepted value is on the sign, and once the line is good again the
   sign can be driven.
   Test: `ntcip-dms inv_10_a_bad_line_tells_no_lie` (property test).
-- [ ] AC6: a sign that restarts, or is gone, is faulty and not known, and comes back by itself.
+- [x] AC6: a sign that restarts, or is gone, is faulty and not known, and comes back by itself.
   Test: `ntcip-dms a_sign_that_restarts`.
-- [ ] AC7: over UDP and in processes of their own, the driver passes the conformance check with a sign of each kind.
+- [x] AC7: over UDP and in processes of their own, the driver passes the conformance check with a sign of each kind.
   Test: `ntcip-dms the_driver_in_a_process_of_its_own` (needs Docker), and the same over a wire in memory without it.
-- [ ] AC8: the demonstration can run its signs over this protocol instead of the RTA protocol, and the simulator page shows the picture on
+- [x] AC8: the demonstration can run its signs over this protocol instead of the RTA protocol, and the simulator page shows the picture on
   each and the last messages.
-  Test: `demo the_signs_speak_ntcip`.
+  Test: `demo the_signs_speak_ntcip`, `demo the_signs_speak_both_protocols`.
 
 ## Plan
 
@@ -87,11 +88,24 @@ on, as spec 039 does for the RTA protocol.
 
 ## Handoff
 
-- **Done:** step 1, on this branch. The RTA driver passes its tests on the shared code.
-- **Written, and not tested:** the driver in `plugins/ntcip-dms` and its tests, the choice of protocol in the demonstration, and the
-  deployment files. The driver compiles.
-- **Next:** the simulated signs in `crates/ntcip-controller`, which another agent is writing from the document. Then run the tests of
-  the driver and of the demonstration for the first time.
-- **Failing:** `just check`. The workspace does not compile, because `crates/ntcip-controller/src/lib.rs` names modules that are not
-  written yet (`activation`, `controller`, `messages`, `mib`, `read`, `requests`, `write`). None of it is committed.
+- **Done:** all steps. The driver has never driven a real sign.
+- **Next:** nothing that this spec asks for. To confirm on a real sign: A1, A3, A4, A7, A10, A12.
+- **Failing:** nothing.
 - **Blocked:** nothing.
+
+`just demo 127.0.0.1:8080 ntcip` has every sign of the demonstration speak NTCIP, `rta` none, and `mixed`, the default, the message signs
+only.
+
+What the tests against signs of another hand found, and is corrected:
+
+- A picture in 24 bits has blue first (DMS 5.12.7). The driver had red first, so that a red ring was blue on a sign of full colour.
+- Running out of time was taken for silence, and the driver began again from nothing. A slow sign never got a new text.
+- If the row of a face had an old picture that was still on the sign, the driver stored the new one in a spare row, and then asked for the old one.
+
+What the document leaves open, and how the simulated signs read it. A real one may differ at each:
+
+- The document does not give the order of octets in `dmsSupportedMultiTags`. The driver does not read it.
+- `[jp]` after text on the same line is refused. An example in DMS 6.4.11.1 has it. The driver writes it first.
+- A set of an object that can only be read gives `noSuchName`, as in RFC 1157.
+- In a table of graphics the object identifiers in the comments lack a number that the definitions have. Both sides use the definitions.
+- The simulated signs have no beacon and no pixel service, so nothing has tried how the driver switches these off.

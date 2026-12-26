@@ -32,5 +32,11 @@ mod tests {
         for (head, pixels, expected) in graphics {
             assert_eq!(checksum([head, pixels].concat()), expected);
         }
+        let activation = [
+            0x01, 0x0B, 0x37, 0x04, 0x00, 0x05, 0x95, 0xF9, 0x67, 0x08, 0x09, 0x0A,
+        ];
+        let address = [103, 8, 9, 10].into();
+        let code = crate::codes::activation_code(267, 55, (4, 5, 0x95F9), address);
+        assert_eq!(code, activation);
     }
 }
