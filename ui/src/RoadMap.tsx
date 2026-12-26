@@ -382,7 +382,7 @@ export function RoadMap(props: Props) {
   return (
     <div className="map">
       <div ref={box} className="canvas" />
-      <div className="over">
+      <div className="over" onWheel={(event) => map?.getCanvas().dispatchEvent(new WheelEvent("wheel", event.nativeEvent))}>
         {numbers()}
         {drawn()}
         {incidents.map((place, i) => pin(place, "known", `known${i}`))}
