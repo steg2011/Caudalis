@@ -33,13 +33,15 @@ and so on until the limit is back to normal. The owner explained it so on 26 Dec
   gantry before that cross.
 - **A4** If a sign that should show the limit, an arrow or a cross does not work, the others show what they should, but the
   limit does not rise there: the next gantry has the same again. So traffic in that lane meets no step that is too large either.
-- **A5** A gantry on which no lane is left to show a speed, because all are closed, is no step.
+- **A5** A gantry on which no lane is left to show a speed, because all are closed, is no step. Nor is one where a lane has no sign
+  of its own, and the arrows and crosses of all plans together leave it no limit to read. A plan that hides a limit in this
+  way sees to it that the signs before are low enough for the other plans too.
 - **A6** INV-13 holds for each lane by itself, along the speed signs and the signs over that lane. A cross or an arrow
   begins anew, because the lane is to be empty behind it.
 - **A7** Usually a lane-use sign shows the normal limit of its place, as the owner decided. The configuration of a field processor takes
   a number for it. `open`, the green arrow, still exists for an installation that wants it.
 - **A8** The largest distance (spec 032, A1) is as before. A sign that is too far away for its arrow or cross shows the limit, if
-  the slow-down reaches as far.
+  the slow-down reaches as far. A sign further away than that is set only if the plan hides a limit that another plan counts on (A5).
 - **A9** PROVISIONAL: every gantry is a step, however near the next one is. Towards Adelaide in the Heysen Tunnels the
   gantries stand about 70 to 90 m apart. For an accident at 69,700 m, 80 is at 69,515 m, 60 at 69,588 m and 40 at
   69,656 m: from 90 to 40 in 141 m, which a car at 90 km/h drives in under 6 seconds. A least distance is for a
@@ -73,6 +75,8 @@ and so on until the limit is back to normal. The owner explained it so on 26 Dec
 - **Done:** the roadside program, the planner, the simulator, the freeway, the lab and the interface.
 - **Found on the way:** without ADR 0018 the order was wrong, not just missing: a 40 from one plan would have hidden the
   cross of another. `inv_11_12_a_speed_never_opens_a_closed_lane` fails on the earlier code.
+- **Fixed later:** two plans that together leave a lane without a sign no limit to read (A5). No gantry of the freeway lacks the sign of
+  a lane, so its plans are the same.
 - **Before an upgrade:** field processors first. One of an earlier release refuses a speed over a lane, and the plan is
   then partly applied. A configuration with `lane open` still works, and shows a green arrow when nothing happens.
 - **For people to decide:** A3 and A9 (`docs/review-queue.md`).

@@ -568,9 +568,7 @@ value it takes one from the configuration.
 
 - **Fixed:** a plan made while another is in force took a gantry of that one as a step, although its speed sign was dark. A sign that came back could
   then show 80 where the next speed sign that works showed 40 (INV-13). Within one plan this was right already. A property test found it.
-- **Not fixed, for people to know:** with two incidents side by side on different lanes, and a gantry that lacks the sign of one lane, both of its
-  signs can show an arrow. Traffic in the lane without a sign then sees no limit there, and may meet a step that is too large. 20,000 cases of
-  `inv_13_no_lane_has_a_steep_drop` find it. The usual 256 seldom do.
+- **Found then, and fixed in pull request 49:** the same for a lane without a sign of its own.
 - **Read first:** `most_for` in `crates/control/src/plan.rs`.
 
 ## Road closures and hazards, spec 037: pull request 48
@@ -585,3 +583,11 @@ value it takes one from the configuration.
 - **Added:** `exit` lines in `road.conf`, from the off-ramps in the State Maintained Roads.
 - **Upgrade first:** an older release refuses a road with an `exit` line, and does not know the new kind (037 A11, A12).
 - **Read first:** `crates/control/tests/closures.rs`, then `crates/control/src/closure.rs`.
+
+## A lane without a sign, and two plans that hide its limit: pull request 49
+
+- **Fixed:** traffic in a lane that has no sign at a gantry reads the signs beside it. Two plans together could put arrows or crosses on all of
+  those, and the lane met a step that was too large (INV-13). Such a gantry is no step now, and the newer plan slows traffic down before it.
+- **Confirm:** 033 A8. For this a plan may set a sign that is further away than its own largest distance.
+- **Not on the freeway today:** each of its gantries with lane signs has one for every lane.
+- **Read first:** `every_lane_sees_a_limit` and `most_after` in `crates/control/src/plan.rs`.

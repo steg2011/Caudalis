@@ -237,6 +237,101 @@ fn a_speed_over_an_arrow_is_no_conflict() {
     assert_ne!(conflicts(&[2, 3]), []);
 }
 
+/// Two plans for one place on the road, one for each blocked lane, on a road where lane 1 has no sign at 3,000 m. Both
+/// signs there show an arrow, so lane 1 sees no limit, and the sign before has to slow it down.
+#[test]
+fn inv_13_a_lane_without_a_sign_is_slowed_down_before_two_arrows() {
+    let mut road = road(
+        70,
+        3,
+        &[
+            (1_000, true, false),
+            (2_000, true, false),
+            (3_000, false, true),
+            (4_000, true, true),
+        ],
+    );
+    let gantries = &mut road.corridors.get_mut("a").unwrap().gantries;
+    gantries[2].lanes.remove(&1);
+    let made = || {
+        let mut state = PlanState {
+            road: road.clone(),
+            ..PlanState::default()
+        };
+        let first = step(state.clone(), PlanEvent::Incident(collision(4_500, &[3])))
+            .1
+            .remove(0);
+        let values = first
+            .devices
+            .iter()
+            .map(|(d, p)| (d.clone(), p.value.clone()));
+        state.active = [("p1".into(), values.collect())].into();
+        let second = step(state, PlanEvent::Incident(collision(4_500, &[2])))
+            .1
+            .remove(0);
+        [first, second]
+    };
+    let [first, second] = made();
+    let shown = |plan: &Proposal, sign: &str| face(plan.devices.get(sign).map(|p| &p.value));
+    let faces = |plan| ["s2000", "l3000-2", "l3000-3", "s4000"].map(|sign| shown(plan, sign));
+    // By itself, the first one has a limit at 3,000 m for lane 1 to read, over lane 2.
+    assert_eq!(faces(&first), ["-", "60", "<", "40"]);
+    assert_eq!(faces(&second), ["60", "<", "60", "40"]);
+    assert_eq!(shown(&second, "s1000"), "-");
+    assert_eq!(
+        made().map(|p| p.to_string()),
+        [first, second].map(|p| p.to_string())
+    );
+}
+
+/// A cross of the second plan hides the limit of the first at 3,000 m, where only lane 1 has a sign. The sign before it is
+/// too far away for the second plan by itself, but it has to do what the first one counts on.
+#[test]
+fn inv_13_a_plan_that_hides_a_limit_slows_traffic_down_instead() {
+    let mut road = road(
+        90,
+        3,
+        &[
+            (1_000, true, false),
+            (3_000, false, true),
+            (3_500, false, true),
+            (4_000, true, true),
+        ],
+    );
+    let corridor = road.corridors.get_mut("a").unwrap();
+    corridor.max_distance_m = Some(500);
+    corridor.gantries[1].lanes.retain(|lane, _| *lane == 1);
+    let state = PlanState {
+        road,
+        ..PlanState::default()
+    };
+    let first = step(state.clone(), PlanEvent::Incident(collision(4_000, &[])))
+        .1
+        .remove(0);
+    let shown = |plan: &Proposal, sign: &str| face(plan.devices.get(sign).map(|p| &p.value));
+    let faces = |plan| ["s1000", "l3000-1", "l3500-2", "s4000"].map(|sign| shown(plan, sign));
+    assert_eq!(faces(&first), ["-", "80", "60", "40"]);
+    let values = first
+        .devices
+        .iter()
+        .map(|(d, p)| (d.clone(), p.value.clone()));
+    let active = [("p1".into(), values.collect())].into();
+    let second = PlanEvent::Incident(collision(3_100, &[1]));
+    let second = step(
+        PlanState {
+            active,
+            ..state.clone()
+        },
+        second,
+    )
+    .1
+    .remove(0);
+    assert_eq!(faces(&second), ["80", "x", "-", "-"]);
+    // By itself it is as before.
+    let alone = PlanEvent::Incident(collision(3_100, &[1]));
+    assert_eq!(faces(&step(state, alone).1.remove(0)), ["-", "x", "-", "-"]);
+}
+
 /// What a sign shows of several plans (ADR 0018), in the order in which the best one wins.
 fn strength(value: &OutputValue) -> (u8, u32) {
     match value.value {
