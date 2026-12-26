@@ -12,11 +12,11 @@ use bench::{
     values,
 };
 use caudalis_host::{Clock, Incoming, SystemClock};
-use caudalis_plugin_sdk::{Wire, check_driver, serve_driver};
+use caudalis_plugin_sdk::{Controller, Controllers, Wire, check_driver, serve_driver};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_rta_controller::Annulus;
-use caudalis_rta_sign::{Kind, RtaSigns, Station, TcpLine};
+use caudalis_rta_sign::{Kind, Station, TcpLine};
 use proptest::prelude::*;
 use tokio::sync::mpsc;
 
@@ -377,7 +377,7 @@ fn the_driver_keeps_to_the_contract(sign: &str) {
     let (at, _controller) = serve();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new().unwrap());
     let station = Station::new(station_config(), TcpLine::new(at), clock.clone());
-    let signs = RtaSigns::start(vec![station], clock).unwrap();
+    let signs = Controllers::start(vec![station], clock).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -6,7 +6,6 @@
 
 mod codes;
 mod config;
-mod driver;
 mod face;
 mod line;
 mod message;
@@ -14,7 +13,6 @@ mod packet;
 mod station;
 
 pub use config::read_config;
-pub use driver::RtaSigns;
 pub use face::Kind;
 pub use line::{Line, TcpLine};
 pub use station::{SignConfig, Station, StationConfig};

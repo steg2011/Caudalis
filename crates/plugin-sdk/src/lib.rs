@@ -5,13 +5,19 @@
 //! node, and one of them is active. [`check_driver`] tells whether a driver in any language
 //! keeps to the contract.
 //!
+//! For a driver whose signs sit behind controllers, [`Controllers`] has a thread for each, and [`faces`] has what a sign
+//! shows, pixel by pixel.
+//!
 //! What does not: anything about a particular device or system. That is the plugin.
 
 mod conformance;
+mod controllers;
 mod driver;
+pub mod faces;
 mod single;
 
 pub use conformance::{TestSign, check_driver, check_driver_at};
+pub use controllers::{Controller, Controllers};
 pub use driver::{Driver, DriverConfig, Refused, Sign, run_driver, serve_driver};
 pub use single::{Guard, Integration, IntegrationConfig, SingleActive, run_integration};
 

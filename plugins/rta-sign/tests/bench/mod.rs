@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use caudalis_host::{Clock, SystemClock};
-use caudalis_plugin_sdk::TestSign;
+use caudalis_plugin_sdk::{Controller as _, TestSign};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{Now, Timestamp, Uptime};

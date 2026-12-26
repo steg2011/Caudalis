@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use caudalis_host::Clock;
-use caudalis_plugin_sdk::{Refused, Sign};
+use caudalis_plugin_sdk::{Controller, Refused, Sign};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::{DeviceId, Uptime};
 use tracing::{info, warn};
@@ -171,27 +171,6 @@ impl<L: Line> Station<L> {
         until.since(self.clock.now().uptime)
     }
 
-    /// Has a sign show a value, and returns once the controller says that it does.
-    pub fn show(
-        &mut self,
-        device: &DeviceId,
-        value: &OutputValue,
-        until: Uptime,
-    ) -> Result<(), Refused> {
-        let sign = self.config.signs.get(device);
-        let sign = *sign.ok_or_else(|| Refused("there is no such sign".to_owned()))?;
-        let picture = sign.kind.draw(value)?;
-        self.ask(until)?;
-        if !self.is_shown(sign.number, &picture) {
-            if !self.is_enabled(sign.number) {
-                return Err(Refused("the sign is disabled at its controller".to_owned()));
-            }
-            self.display(sign.number, &picture, until)?;
-        }
-        self.asked.insert(device.clone(), (picture, value.clone()));
-        Ok(())
-    }
-
     fn display(&mut self, sign: u8, picture: &Picture, until: Uptime) -> Result<(), Trouble> {
         let frame = self.store(picture, until)?;
         // Until the controller says so, nobody knows whether it has carried this out.
@@ -292,44 +271,6 @@ impl<L: Line> Station<L> {
         };
         free.filter(|frame| !in_use.contains(frame) && !needed(frame))
             .min_by_key(used)
-    }
-
-    /// Stores a face that the controller does not have yet. Returns whether there may be more to do.
-    pub fn prepare(&mut self, until: Uptime) -> bool {
-        if self.faces_refused || self.session.is_none() {
-            return false;
-        }
-        let known: Vec<_> = self
-            .frames
-            .values()
-            .filter_map(|s| s.picture.as_ref())
-            .collect();
-        let missing = self
-            .faces
-            .iter()
-            .find(|face| !known.contains(face))
-            .cloned();
-        let Some(face) = missing else {
-            return false;
-        };
-        match self.store(&face, until) {
-            Ok(_) => true,
-            Err(Trouble::Rejected(code)) if code != OFFLINE => {
-                let (address, reason) = (self.config.address, rejection(code));
-                warn!(
-                    address,
-                    reason, "the controller does not take the faces of its signs"
-                );
-                self.faces_refused = true;
-                false
-            }
-            Err(_) => false,
-        }
-    }
-
-    /// Asks the controller how its signs are. Opens a session first if there is none.
-    pub fn poll(&mut self, until: Uptime) -> Result<(), Refused> {
-        Ok(self.ask(until)?)
     }
 
     fn ask(&mut self, until: Uptime) -> Result<(), Trouble> {
@@ -508,9 +449,66 @@ impl<L: Line> Station<L> {
             }
         }
     }
+}
 
-    /// Every sign, as the controller last said.
-    pub fn signs(&self) -> Vec<Sign> {
+impl<L: Line + Send + 'static> Controller for Station<L> {
+    fn show(
+        &mut self,
+        device: &DeviceId,
+        value: &OutputValue,
+        until: Uptime,
+    ) -> Result<(), Refused> {
+        let sign = self.config.signs.get(device);
+        let sign = *sign.ok_or_else(|| Refused("there is no such sign".to_owned()))?;
+        let picture = sign.kind.draw(value)?;
+        self.ask(until)?;
+        if !self.is_shown(sign.number, &picture) {
+            if !self.is_enabled(sign.number) {
+                return Err(Refused("the sign is disabled at its controller".to_owned()));
+            }
+            self.display(sign.number, &picture, until)?;
+        }
+        self.asked.insert(device.clone(), (picture, value.clone()));
+        Ok(())
+    }
+
+    fn poll(&mut self, until: Uptime) -> Result<(), Refused> {
+        Ok(self.ask(until)?)
+    }
+
+    fn prepare(&mut self, until: Uptime) -> bool {
+        if self.faces_refused || self.session.is_none() {
+            return false;
+        }
+        let known: Vec<_> = self
+            .frames
+            .values()
+            .filter_map(|s| s.picture.as_ref())
+            .collect();
+        let missing = self
+            .faces
+            .iter()
+            .find(|face| !known.contains(face))
+            .cloned();
+        let Some(face) = missing else {
+            return false;
+        };
+        match self.store(&face, until) {
+            Ok(_) => true,
+            Err(Trouble::Rejected(code)) if code != OFFLINE => {
+                let (address, reason) = (self.config.address, rejection(code));
+                warn!(
+                    address,
+                    reason, "the controller does not take the faces of its signs"
+                );
+                self.faces_refused = true;
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn signs(&self) -> Vec<Sign> {
         let now = self.clock.now().uptime;
         let heard = self.heard.as_ref();
         let heard = heard.filter(|(at, _)| now.since(*at) < FRESH);

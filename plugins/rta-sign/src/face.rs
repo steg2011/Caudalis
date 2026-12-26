@@ -1,8 +1,9 @@
 //! What each value looks like on a sign, and back (spec 039, A4 to A6).
 
 use caudalis_plugin_sdk::Refused;
+use caudalis_plugin_sdk::faces::{self, Colour};
+use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{LaneState, OutputValue};
 
 use crate::message::Picture;
 
@@ -38,9 +39,6 @@ const GREEN: u8 = 3;
 /// The red ring around a speed is on, and the lanterns are off.
 const RING: u8 = 0b0001_0000;
 
-/// A stroke from one point to another, on a grid of 24 by 24. The interface draws the same ones.
-type Stroke = [(f32, f32); 2];
-
 impl Kind {
     /// Whether every face fits on a sign of this size, and in one frame.
     pub(crate) fn fits(self) -> Result<(), &'static str> {
@@ -70,56 +68,30 @@ impl Kind {
             (
                 Kind::Speed { rows, columns } | Kind::Lane { rows, columns },
                 Some(Value::Blank(_)),
-            ) => Ok(graphics(rows, columns, USUAL, 0, |_, _| false)),
+            ) => Ok(graphics(
+                rows,
+                columns,
+                USUAL,
+                0,
+                &vec![false; usize::from(rows) * usize::from(columns)],
+            )),
             (
                 Kind::Speed { rows, columns } | Kind::Lane { rows, columns },
                 Some(Value::SpeedKmh(kmh)),
             ) => {
-                if !(10..=130).contains(kmh) || kmh % 10 != 0 {
-                    return Err(Refused(format!("the sign has no face for {kmh} km/h")));
-                }
-                Ok(number(*kmh, rows, columns))
+                let size = (rows.into(), columns.into());
+                let fits = |width, height| width <= columns.into() && height <= rows.into();
+                let lit = faces::speed(*kmh, size, fits)?;
+                Ok(graphics(rows, columns, USUAL, RING, &lit))
             }
             (Kind::Lane { rows, columns }, Some(Value::Lane(state))) => {
-                let (colour, strokes): (_, &[Stroke]) = match LaneState::try_from(*state) {
-                    Ok(LaneState::Closed) => {
-                        (RED, &[[(6., 6.), (18., 18.)], [(18., 6.), (6., 18.)]])
-                    }
-                    Ok(LaneState::Open) => (
-                        GREEN,
-                        &[
-                            [(12., 4.), (12., 19.)],
-                            [(6., 13.), (12., 19.)],
-                            [(18., 13.), (12., 19.)],
-                        ],
-                    ),
-                    Ok(LaneState::MergeLeft) => (
-                        USUAL,
-                        &[
-                            [(18., 5.), (6., 18.)],
-                            [(6., 9.), (6., 18.)],
-                            [(15., 18.), (6., 18.)],
-                        ],
-                    ),
-                    Ok(LaneState::MergeRight) => (
-                        USUAL,
-                        &[
-                            [(6., 5.), (18., 18.)],
-                            [(18., 9.), (18., 18.)],
-                            [(9., 18.), (18., 18.)],
-                        ],
-                    ),
-                    Ok(LaneState::Unspecified) | Err(_) => {
-                        return Err(Refused(
-                            "the sign has no face for this lane state".to_owned(),
-                        ));
-                    }
+                let (colour, lit) = faces::lane(*state, (rows.into(), columns.into()))?;
+                let colour = match colour {
+                    Colour::Usual => USUAL,
+                    Colour::Red => RED,
+                    Colour::Green => GREEN,
                 };
-                Ok(graphics(rows, columns, colour, 0, |row, column| {
-                    strokes
-                        .iter()
-                        .any(|s| touches(s, row, column, rows, columns))
-                }))
+                Ok(graphics(rows, columns, colour, 0, &lit))
             }
             _ => Err(Refused("this kind of sign cannot show that".to_owned())),
         }
@@ -127,21 +99,11 @@ impl Kind {
 
     /// Every value of a sign that has only so many. A message sign has none but blank.
     pub(crate) fn values(self) -> Vec<OutputValue> {
-        let speeds = (1..=13).map(|tens| Value::SpeedKmh(tens * 10).into());
-        let states = [
-            LaneState::Closed,
-            LaneState::MergeLeft,
-            LaneState::MergeRight,
-            LaneState::Open,
-        ];
-        let states = states.map(|state| Value::Lane(state.into()).into());
-        let mut values = vec![OutputValue::blank()];
         match self {
-            Kind::Message { .. } => {}
-            Kind::Speed { .. } => values.extend(speeds),
-            Kind::Lane { .. } => values.extend(speeds.chain(states)),
+            Kind::Message { .. } => vec![OutputValue::blank()],
+            Kind::Speed { .. } => faces::speeds(),
+            Kind::Lane { .. } => faces::lanes(),
         }
-        values
     }
 
     /// The value that looks like this. `None` if the driver would not have drawn it.
@@ -154,17 +116,10 @@ impl Kind {
             return None;
         };
         let text = str::from_utf8(text).ok()?;
-        let words: Vec<_> = text.split_whitespace().collect();
-        // Words that were broken at a line of their own accord look the same as words that had to be.
-        let value = Value::Text(words.join(" ")).into();
-        if is(&value) {
-            return Some(value);
-        }
         let lines = text.as_bytes().chunks(columns.into());
         let lines = lines.map(|line| String::from_utf8_lossy(line).trim().to_owned());
         let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
-        let value = Value::Text(lines.join("\n")).into();
-        is(&value).then_some(value)
+        faces::words(&lines, is)
     }
 }
 
@@ -179,31 +134,10 @@ fn text(text: Vec<u8>) -> Picture {
 
 /// Fills the lines with words, each line in the middle, and the lines in the middle of the sign.
 fn lay_out(words: &str, lines: usize, columns: usize) -> Result<Vec<u8>, Refused> {
-    let mut laid: Vec<String> = Vec::new();
-    for line in words.lines() {
-        let mut current = String::new();
-        for word in line.split_whitespace() {
-            if !word.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err(Refused(format!("the sign has no letters for {word:?}")));
-            }
-            if !current.is_empty() && current.len() + 1 + word.len() > columns {
-                laid.push(std::mem::take(&mut current));
-            }
-            if !current.is_empty() {
-                current.push(' ');
-            }
-            current.push_str(word);
-        }
-        laid.push(current);
-    }
-    laid.retain(|line| !line.is_empty());
+    let mut laid = faces::lines(words, lines, columns)?;
     if laid.is_empty() {
         // The usual display of a message sign is no words at all. A frame needs one character.
         return Ok(b" ".to_vec());
-    }
-    if laid.len() > lines || laid.iter().any(|line| line.len() > columns) {
-        let size = format!("{lines} lines of {columns} characters");
-        return Err(Refused(format!("the text does not fit on {size}")));
     }
     laid.splice(0..0, vec![String::new(); (lines - laid.len()) / 2]);
     laid.resize(lines, String::new());
@@ -212,16 +146,8 @@ fn lay_out(words: &str, lines: usize, columns: usize) -> Result<Vec<u8>, Refused
 }
 
 /// A frame with these pixels lit, the first of each eight in the lowest bit (3.6.3.12).
-fn graphics(
-    rows: u8,
-    columns: u8,
-    colour: u8,
-    lanterns: u8,
-    lit: impl Fn(u8, u8) -> bool,
-) -> Picture {
-    let all = (0..rows).flat_map(|row| (0..columns).map(move |column| (row, column)));
-    let all: Vec<_> = all.map(|(row, column)| lit(row, column)).collect();
-    let bytes = all.chunks(8).map(|eight| {
+fn graphics(rows: u8, columns: u8, colour: u8, lanterns: u8, lit: &[bool]) -> Picture {
+    let bytes = lit.chunks(8).map(|eight| {
         let bits = eight.iter().rev();
         bits.fold(0, |byte, lit| byte << 1 | u8::from(*lit))
     });
@@ -234,55 +160,10 @@ fn graphics(
     }
 }
 
-/// Digits of 5 by 7 pixels, the left one in the highest of five bits.
-const DIGITS: [[u8; 7]; 10] = [
-    [14, 17, 19, 21, 25, 17, 14],
-    [4, 12, 4, 4, 4, 4, 14],
-    [14, 17, 1, 2, 4, 8, 31],
-    [31, 2, 4, 2, 1, 17, 14],
-    [2, 6, 10, 18, 31, 2, 2],
-    [31, 16, 30, 1, 1, 17, 14],
-    [6, 8, 16, 30, 17, 17, 14],
-    [31, 1, 2, 4, 8, 8, 8],
-    [14, 17, 17, 14, 17, 17, 14],
-    [14, 17, 17, 15, 1, 2, 12],
-];
-
-/// As large as fits, in the middle.
-fn number(kmh: u32, rows: u8, columns: u8) -> Picture {
-    let digits: Vec<usize> = kmh.to_string().bytes().map(|b| (b - b'0').into()).collect();
-    let (rows_, columns_) = (usize::from(rows), usize::from(columns));
-    let width = digits.len() * 6 - 1;
-    let scale = (columns_ / width).min(rows_ / 7).max(1);
-    let (top, left) = (
-        rows_.saturating_sub(7 * scale) / 2,
-        columns_.saturating_sub(width * scale) / 2,
-    );
-    graphics(rows, columns, USUAL, RING, |row, column| {
-        let at = |from: u8, start: usize| Some(usize::from(from).checked_sub(start)? / scale);
-        let (Some(y), Some(x)) = (at(row, top), at(column, left)) else {
-            return false;
-        };
-        let line = digits.get(x / 6).and_then(|digit| DIGITS[*digit].get(y));
-        x % 6 < 5 && line.is_some_and(|line| line >> (4 - x % 6) & 1 == 1)
-    })
-}
-
-/// Whether a stroke of the grid runs over this pixel, with the grid in the middle of the sign.
-fn touches(stroke: &Stroke, row: u8, column: u8, rows: u8, columns: u8) -> bool {
-    let scale = f32::from(rows.min(columns)) / 24.0;
-    let place = |at: u8, of: u8| (f32::from(at) + 0.5 - f32::from(of) / 2.0) / scale + 12.0;
-    let (x, y) = (place(column, columns), place(row, rows));
-    let [(ax, ay), (bx, by)] = *stroke;
-    let (dx, dy) = (bx - ax, by - ay);
-    let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
-    let along = along.clamp(0.0, 1.0);
-    let (nx, ny) = (ax + along * dx - x, ay + along * dy - y);
-    nx * nx + ny * ny <= 1.5 * 1.5
-}
-
 #[cfg(test)]
 mod tests {
+    use caudalis_proto::field::LaneState;
+
     use super::*;
 
     const MESSAGE: Kind = Kind::Message {
