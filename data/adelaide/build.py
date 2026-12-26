@@ -43,7 +43,7 @@ WAYS = {
 }
 
 # The lanes from each place on, as State road, km and number. A6 of the spec says where each comes from: all are
-# provisional but those with a "department" or "signs" beside them.
+# provisional but those with a "department", "owner" or "signs" beside them.
 LANES = {
     "nsm-southbound": [
         ("05300", 0, 2),
@@ -71,7 +71,8 @@ LANES = {
     ],
     "sx-northbound": [
         ("06780", 20.58, 2),  # Department.
-        ("06780", 8.778, 3),
+        ("06780", 8.778, 3),  # Owner: from Reynella to Majors Road.
+        ("06780", 6.061, 4),  # Owner: after Majors Road.
         ("06780", 2.26, 2),
         ("06780", 1.724, 5),
         ("06780", 1.074, 4),
