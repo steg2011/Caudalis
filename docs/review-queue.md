@@ -620,7 +620,7 @@ value it takes one from the configuration.
 - **Not encrypted:** the protocol cannot do it, and its password is weak. The line from driver to controller must stay inside the cabinet.
 - **Read first:** `plugins/rta-sign/src/station.rs`, then `plugins/rta-sign/tests/signs.rs`.
 
-## The NTCIP sign driver and simulated signs, spec 040: this pull request
+## The NTCIP sign driver and simulated signs, spec 040: pull request 53
 
 - **Added:** `plugins/ntcip-dms`, the driver, and `crates/ntcip-controller`, simulated signs of the three kinds. What both sign drivers need is now in
   `crates/plugin-sdk`: `controllers.rs` and `faces.rs`. In the demonstration the message signs speak NTCIP and all others the RTA protocol. `just demo`
