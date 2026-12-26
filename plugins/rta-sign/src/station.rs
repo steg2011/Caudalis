@@ -397,6 +397,17 @@ impl<L: Line> Station<L> {
 
     /// 3.4.1.
     fn open(&mut self, until: Uptime) -> Result<(), Trouble> {
+        let first = self.log_in(until);
+        if !matches!(first, Err(Trouble::Rejected(_))) {
+            return first;
+        }
+        // The seed may have been the answer to an earlier question, so what is still on its way must not count.
+        self.packets.clear();
+        self.line.reset();
+        self.log_in(until)
+    }
+
+    fn log_in(&mut self, until: Uptime) -> Result<(), Trouble> {
         let seed = self.exchange(&[message::START], &[message::SEED], until)?;
         let [_, seed] = seed[..] else {
             return Err(Trouble::Nonsense);

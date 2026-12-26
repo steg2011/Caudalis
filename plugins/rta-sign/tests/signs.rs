@@ -276,6 +276,17 @@ fn frames_are_used_again() {
     bench.show("lane1", &lane(LaneState::Closed)).unwrap();
 }
 
+/// The line repeats the question for a seed, so the controller sends two and waits for the password of the second. The
+/// driver must not stay one seed behind for ever.
+#[test]
+fn a_seed_too_many_does_not_lock_the_driver_out() {
+    let mut bench = Bench::new();
+    bench.station.line().harm = vec![Harm::Twice];
+    for kmh in [60, 80] {
+        assert_eq!(bench.show("speed1", &speed(kmh)), Ok(()));
+    }
+}
+
 /// Longer than the 255 numbers of a session (TSI-SP-003 5.0, 3.3.2.1).
 #[test]
 fn a_session_goes_round_the_numbers() {
