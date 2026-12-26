@@ -3,12 +3,12 @@
 use caudalis_control::{
     Changes, Corridor, Gantry, Incident, Plate, Proposal, Reason, RoadModel, Side, Warning,
 };
-use caudalis_core::{LogStore, STALE_AFTER, SiteCore, incident_event};
+use caudalis_core::{LogStore, OrderState, STALE_AFTER, SiteCore, incident_event, order_text};
 use caudalis_proto::DeviceId;
 use caudalis_proto::api::{
-    AdjustIncident, AdjustedSign, Cabinets, CorridorLayout, LaneChange, Layout, Node, Nodes,
-    ReportIncident, Road, RoadCorridor, RoadGantry, RoadJoin, RoadLaneSign, RoadLimit, RoadPlate,
-    SpeedGroup, SpeedSign, WorkedSign, Working, road_plate,
+    AdjustIncident, AdjustedSign, Cabinets, CorridorLayout, LaneChange, Layout, Machines, Node,
+    Nodes, ReportIncident, Road, RoadCorridor, RoadGantry, RoadJoin, RoadLaneSign, RoadLimit,
+    RoadPlate, SpeedGroup, SpeedSign, WorkedSign, Working, road_plate,
 };
 use caudalis_proto::{CorridorId, Now, api};
 
@@ -207,6 +207,38 @@ pub(crate) fn cabinets<S: LogStore>(core: &SiteCore<S>, now: Now) -> Cabinets {
     });
     Cabinets {
         cabinets: cabinets.collect(),
+    }
+}
+
+/// The field processors as machines, and the last orders to them (spec 041, A9).
+pub(crate) fn machines<S: LogStore>(core: &SiteCore<S>, now: Now) -> Machines {
+    let known = core.machines().known().iter();
+    let machines = known.map(|(field, machine)| {
+        let orders = core.machines().orders(field).map(|given| {
+            let (state, problem) = match given.state(now.uptime) {
+                OrderState::Waiting => ("waiting", String::new()),
+                OrderState::Done => ("done", String::new()),
+                OrderState::Refused(why) => ("refused", why),
+                OrderState::Unanswered => ("unanswered", String::new()),
+            };
+            api::FieldOrderState {
+                order_id: given.order.order_id.clone(),
+                what: order_text(given.order.what.as_ref()),
+                operator: given.order.operator.clone(),
+                given_ms_ago: now.uptime.since(given.given_at).as_millis() as u64,
+                state: state.to_owned(),
+                problem,
+            }
+        });
+        api::Machine {
+            report: Some(machine.report.clone()),
+            heard_ms_ago: now.uptime.since(machine.heard_at).as_millis() as u64,
+            silent: machine.silent(now.uptime),
+            orders: orders.collect(),
+        }
+    });
+    Machines {
+        machines: machines.collect(),
     }
 }
 

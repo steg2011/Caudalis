@@ -19,8 +19,11 @@ use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{
     Comparison, Deletion, Event, Overridden, Override, PeerMessage, Plan, Standing, StandingRoad,
 };
+use caudalis_proto::manage::field_order::What;
+use caudalis_proto::manage::{FieldOrder, FieldOrderAnswer, MachineReport};
 use caudalis_proto::{
-    CorridorId, DeviceId, EventId, IncidentId, NodeId, Now, PlanId, SiteId, Timestamp, Uptime,
+    CorridorId, DeviceId, EventId, FieldProcessorId, IncidentId, NodeId, Now, PlanId, SiteId,
+    Timestamp, Uptime,
 };
 use tracing::{error, info, warn};
 
@@ -29,8 +32,8 @@ use crate::projection::{incident_entity, override_entity, plan_entity};
 use crate::shadow::Shadow;
 use crate::{
     CommandDesk, CommandId, CommandStatus, Commander, Dispatch, FORGET_AFTER, Gate, LiveState,
-    LogStore, NotInControl, Order, Probe, Projection, Question, Replica, STALE_AFTER, ShadowCounts,
-    gate,
+    LogStore, Machines, NotInControl, Order, OrderError, Probe, Projection, Question, Replica,
+    STALE_AFTER, ShadowCounts, gate, order_text,
 };
 
 /// The default of `plan_timeout` (ADR 0016).
@@ -344,11 +347,21 @@ pub enum Alarm {
         /// The one that it should have replaced.
         before: PlanId,
     },
+    /// An administrator has given an order to the manager of a field processor (spec 041, A8). No
+    /// fault: every operator should know.
+    FieldOrdered {
+        /// The field processor.
+        field: FieldProcessorId,
+        /// Who did.
+        operator: String,
+        /// What they want of it, such as "restart agent".
+        what: String,
+    },
 }
 
 impl Alarm {
     /// Every kind there is.
-    pub const KINDS: [&'static str; 18] = [
+    pub const KINDS: [&'static str; 19] = [
         "not_acknowledged",
         "rejected",
         "sign_lost",
@@ -367,6 +380,7 @@ impl Alarm {
         "warnings_overridden",
         "plan_replaced",
         "change_incomplete",
+        "field_ordered",
     ];
 
     /// What kind it is, for programs. Operators and the metrics call it that.
@@ -390,6 +404,7 @@ impl Alarm {
             Self::WarningsOverridden { .. } => "warnings_overridden",
             Self::PlanReplaced { .. } => "plan_replaced",
             Self::ChangeIncomplete { .. } => "change_incomplete",
+            Self::FieldOrdered { .. } => "field_ordered",
         }
     }
 }
@@ -469,6 +484,7 @@ pub struct SiteCore<S> {
     /// Commands that this node decided on by itself.
     dispatches: Vec<Dispatch>,
     road_source: RoadSource,
+    machines: Machines,
 }
 
 impl<S: LogStore> SiteCore<S> {
@@ -499,6 +515,7 @@ impl<S: LogStore> SiteCore<S> {
             alarms: Vec::new(),
             dispatches: Vec::new(),
             road_source: RoadSource::default(),
+            machines: Machines::default(),
             operator: String::new(),
         };
         // It may answer another node before its first tick.
@@ -684,6 +701,48 @@ impl<S: LogStore> SiteCore<S> {
     /// Takes a report from a field processor.
     pub fn on_report(&mut self, now: Uptime, report: &StateReport) {
         self.live.on_report(now, report);
+    }
+
+    /// The field processors as machines (spec 041).
+    pub fn machines(&self) -> &Machines {
+        &self.machines
+    }
+
+    /// Takes what the manager of a field processor says of its machine.
+    pub fn on_machine_report(&mut self, now: Uptime, report: MachineReport) {
+        self.machines.on_report(now, report);
+    }
+
+    /// Takes what came of an order to a manager.
+    pub fn on_order_answer(&mut self, answer: &FieldOrderAnswer) {
+        self.machines.on_answer(answer);
+    }
+
+    /// Gives an order to the manager of a field processor. Returns its ID.
+    pub fn order_field(
+        &mut self,
+        now: Now,
+        field: &FieldProcessorId,
+        what: What,
+    ) -> Result<String, OrderError> {
+        self.authority(now.uptime)?;
+        let node = self.replica.node();
+        let names = format!("{node}-{}", self.replica.started_at().as_millis());
+        let text = order_text(Some(&what));
+        let id = self
+            .machines
+            .order(now, &names, &self.operator, field, what)?;
+        self.alarms.push(Alarm::FieldOrdered {
+            field: field.clone(),
+            operator: self.operator.clone(),
+            what: text,
+        });
+        Ok(id)
+    }
+
+    /// Takes the orders for managers. Every node of both sites passes them on.
+    pub fn take_orders(&mut self) -> Vec<FieldOrder> {
+        self.machines.take_orders()
     }
 
     /// Whether an operator may set this device. One that has left the road can only be released:

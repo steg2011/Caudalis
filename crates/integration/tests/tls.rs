@@ -95,7 +95,7 @@ const FROM_FIELD: [&str; 4] = [
 ];
 
 /// Everything on the bus of a node that somebody might want.
-const EVERYTHING: [&str; 26] = [
+const EVERYTHING: [&str; 34] = [
     "field.fp1.hello",
     "field.fp1.ack",
     "field.fp1.report",
@@ -116,6 +116,14 @@ const EVERYTHING: [&str; 26] = [
     "node.a1.telemetry",
     "node.a1.peer",
     "node.a2.peer",
+    "node.a1.order.a1",
+    "node.a1.order.b1",
+    "node.a1.machine",
+    "node.a1.answer",
+    "manager.fp1.report",
+    "manager.fp1.answer",
+    "manager.fp1.order",
+    "manager.fp2.report",
     "plugin.single.lease",
     "plugin.single.answer",
     "plugin.other.lease",
@@ -207,6 +215,18 @@ fn inv_05_21_each_user_of_the_bus_has_its_own_rights() {
             these(["field.fp1.command", "field.fp1.welcome"])
         );
 
+        // Spec 041, AC5: the manager cannot speak for a sign, and gives no order.
+        let manager = pki.issue("a", "manager-fp1", &[]);
+        let manager = User::known(&server, &manager).await;
+        assert_eq!(
+            manager.may_publish(&EVERYTHING).await,
+            these(["manager.fp1.report", "manager.fp1.answer"])
+        );
+        assert_eq!(
+            manager.may_subscribe(&all).await,
+            these(["manager.fp1.order"])
+        );
+
         let plugin = User::known(&server, &pki.of(&format!("plugin-{PLUGIN}"))).await;
         assert_eq!(
             plugin.may_publish(&EVERYTHING).await,
@@ -227,6 +247,9 @@ fn inv_05_21_each_user_of_the_bus_has_its_own_rights() {
                 "node.a1.report",
                 "node.a1.telemetry",
                 "node.a1.peer",
+                "node.a1.order.b1",
+                "node.a1.machine",
+                "node.a1.answer",
             ])
         );
         assert_eq!(node.may_subscribe(&all).await, these([]));

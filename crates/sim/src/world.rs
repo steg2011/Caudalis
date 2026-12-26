@@ -11,6 +11,7 @@ use caudalis_fp_agent::{
     ALGORITHM_HOLD, Agent, AgentConfig, CLAIM_HOLD, DeviceConfig, DeviceKind, Reading, SignDriver,
     Stations,
 };
+use caudalis_fp_manager::Manager;
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId, to_keep};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_proto::field::output_value::Value;
@@ -24,6 +25,7 @@ use caudalis_proto::{
 
 use crate::etcd::EtcdCluster;
 use crate::log_disk::deadly;
+use crate::managers::SimMachine;
 use crate::sessions::{Session, SessionChange};
 use crate::signs::SignChange;
 use crate::versions::translate;
@@ -182,7 +184,7 @@ impl WorldConfig {
 
 /// What a message is, which on the real bus is given by its subject.
 #[derive(Clone, Copy, Debug)]
-enum Channel {
+pub(crate) enum Channel {
     CoreToGateway,
     GatewayToField,
     FieldToGateway,
@@ -191,6 +193,12 @@ enum Channel {
     ReportToCore,
     TelemetryToGateway,
     TelemetryToCore,
+    OrderToGateway,
+    OrderToManager,
+    MachineToGateway,
+    MachineToCore,
+    AnswerToGateway,
+    AnswerToCore,
     Peer,
 }
 
@@ -202,6 +210,9 @@ impl Channel {
             Self::FieldToGateway | Self::GatewayToCore => ".caudalis.field.v1.CommandAck",
             Self::ReportToGateway | Self::ReportToCore => ".caudalis.field.v1.StateReport",
             Self::TelemetryToGateway | Self::TelemetryToCore => ".caudalis.field.v1.Telemetry",
+            Self::OrderToGateway | Self::OrderToManager => ".caudalis.manage.v1.FieldOrder",
+            Self::MachineToGateway | Self::MachineToCore => ".caudalis.manage.v1.MachineReport",
+            Self::AnswerToGateway | Self::AnswerToCore => ".caudalis.manage.v1.FieldOrderAnswer",
             Self::Peer => ".caudalis.log.v1.PeerMessage",
         }
     }
@@ -245,7 +256,7 @@ struct SiteNode {
     look: u8,
 }
 
-struct FieldNode {
+pub(crate) struct FieldNode {
     clock: NodeClock,
     config: AgentConfig,
     signs: SimSigns,
@@ -260,6 +271,10 @@ struct FieldNode {
     unsaved: bool,
     /// One per site.
     sessions: Vec<Session>,
+    /// The machine itself, if somebody looks after it (spec 041).
+    pub(crate) manager: Option<Manager<SimMachine>>,
+    /// The machine is on. The agent may be stopped all the same.
+    pub(crate) on: bool,
 }
 
 /// What a node has on its disk of the versions of the road (spec 011, A8).
@@ -321,7 +336,7 @@ pub struct World {
     injected: Vec<LogRecord>,
     /// Present while the machine is up.
     nodes: BTreeMap<Endpoint, SiteNode>,
-    fields: BTreeMap<Endpoint, FieldNode>,
+    pub(crate) fields: BTreeMap<Endpoint, FieldNode>,
 }
 
 impl World {
@@ -382,6 +397,8 @@ impl World {
                 sessions: ["a", "b"]
                     .map(|site| Session::new(nodes_at(site), start))
                     .into(),
+                manager: None,
+                on: true,
             };
             fields.insert(Endpoint::new(field.as_str()), node);
         }
@@ -577,7 +594,7 @@ impl World {
     }
 
     /// Calls a node's core, if the node runs.
-    fn ask<R>(
+    pub(crate) fn ask<R>(
         &mut self,
         node: &Endpoint,
         question: impl FnOnce(&mut SiteCore<SimLogDisk>, Now) -> R,
@@ -1273,6 +1290,7 @@ impl World {
         }
         let ended = node.core.take_ended();
         let messages = node.core.take_messages();
+        let orders = node.core.take_orders();
         for event in events {
             self.record(event);
         }
@@ -1282,6 +1300,11 @@ impl World {
         }
         for (to, message) in messages {
             self.send(name, &to.as_str().into(), Channel::Peer, &message);
+        }
+        for order in orders {
+            for (gateway, _) in NODES {
+                self.send(name, &gateway.into(), Channel::OrderToGateway, &order);
+            }
         }
     }
 
@@ -1382,6 +1405,14 @@ impl World {
 
     /// Stops a field processor's agent. Its signs keep their frames.
     pub fn stop_field(&mut self, field: &Endpoint) {
+        if let Some(node) = self.fields.get_mut(field) {
+            node.on = false;
+        }
+        self.stop_agent(field);
+    }
+
+    /// Stops the program that drives the signs, on a machine that stays on.
+    pub(crate) fn stop_agent(&mut self, field: &Endpoint) {
         if let Some(node) = self.fields.get_mut(field)
             && node.agent.take().is_some()
         {
@@ -1396,6 +1427,19 @@ impl World {
 
     /// Starts a stopped agent from its disk.
     pub fn start_field(&mut self, field: &Endpoint) {
+        let now = self.now;
+        if let Some(node) = self.fields.get_mut(field)
+            && !std::mem::replace(&mut node.on, true)
+            && let Some(manager) = &mut node.manager
+        {
+            // The program starts with the machine.
+            let machine = manager.machine().restarted(now);
+            node.manager = Some(Manager::new(
+                node.config.id.clone(),
+                manager.listed().to_vec(),
+                machine,
+            ));
+        }
         if self.fields.get(field).is_some_and(|f| f.agent.is_none()) {
             self.record(Event::Starting {
                 field: field.clone(),
@@ -1463,7 +1507,13 @@ impl World {
             .unwrap_or_default()
     }
 
-    fn send(&mut self, from: &Endpoint, to: &Endpoint, channel: Channel, message: &impl Message) {
+    pub(crate) fn send(
+        &mut self,
+        from: &Endpoint,
+        to: &Endpoint,
+        channel: Channel,
+        message: &impl Message,
+    ) {
         let (sender, receiver) = (self.release_of(from), self.release_of(to));
         let mut bytes = message.encode_to_vec();
         if from != to && (sender, receiver) != (Release::Current, Release::Current) {
@@ -1499,7 +1549,11 @@ impl World {
             // Everything for a node comes through its own server, and a gateway sends to a
             // field processor through it too.
             Payload::Bus(..) if self.busless.contains(&to) => return,
-            Payload::Bus(Channel::GatewayToField, _) if self.busless.contains(&from) => return,
+            Payload::Bus(Channel::GatewayToField | Channel::OrderToManager, _)
+                if self.busless.contains(&from) =>
+            {
+                return;
+            }
             Payload::Bus(channel, bytes) => (channel, bytes),
             Payload::StoreRequest(request) => return self.store_request(&to, &from, &request),
             Payload::StoreReply(reply) => return self.store_reply(&to, &reply),
@@ -1547,6 +1601,16 @@ impl World {
                     Err(error) => self.note(format!("undecodable telemetry: {error}")),
                 }
             }
+            Channel::OrderToGateway
+            | Channel::OrderToManager
+            | Channel::MachineToGateway
+            | Channel::MachineToCore
+            | Channel::AnswerToGateway
+            | Channel::AnswerToCore => {
+                if let Err(error) = self.deliver_managing(channel, &from, &to, bytes) {
+                    self.note(format!("undecodable message of a manager: {error}"));
+                }
+            }
             Channel::Peer => match PeerMessage::decode(bytes) {
                 Ok(message) => {
                     self.ask(&to, |core, now| core.on_peer(now.uptime, &message));
@@ -1568,8 +1632,20 @@ impl World {
         runs(a) && runs(b) && net.connected(a, b)
     }
 
+    /// True time.
+    pub(crate) fn now(&self) -> Timestamp {
+        self.now
+    }
+
+    /// Whether a field processor can reach the bus server of this node.
+    pub(crate) fn serves_field(&self, field: &Endpoint, server: &Endpoint) -> bool {
+        Self::linked(&self.net, &self.down, &self.paused, field, server)
+            && !self.busless.contains(server)
+            && self.nodes.contains_key(server)
+    }
+
     /// The etcd leader's uptime. Its clock is as good as true time.
-    fn etcd_uptime(&self) -> Uptime {
+    pub(crate) fn etcd_uptime(&self) -> Uptime {
         Uptime::default() + self.now.since(self.start)
     }
 
@@ -1583,6 +1659,7 @@ impl World {
         self.tick_nodes();
         self.tick_sessions();
         self.tick_agents();
+        self.tick_managers();
     }
 
     fn tick_agents(&mut self) {
@@ -1936,7 +2013,7 @@ fn owned(names: BTreeSet<&str>) -> BTreeSet<String> {
 }
 
 /// The nodes at the site of this one, itself included.
-fn peers_of(node: &Endpoint) -> Vec<Endpoint> {
+pub(crate) fn peers_of(node: &Endpoint) -> Vec<Endpoint> {
     let site = NODES.iter().find(|(name, _)| *name == node.as_str());
     site.map(|(_, site)| nodes_at(site)).unwrap_or_default()
 }

@@ -118,6 +118,41 @@ pub mod subject {
         subject.strip_prefix("plugin.")?.split('.').next()
     }
 
+    /// Manager of a field processor to gateway: how the machine is (spec 041). `*` for any of them.
+    pub fn machine_report(field: impl Display) -> String {
+        format!("manager.{field}.report")
+    }
+
+    /// Gateway to manager: the report has come.
+    pub fn machine_heard(field: impl Display) -> String {
+        format!("manager.{field}.heard")
+    }
+
+    /// Gateway to manager: an order.
+    pub fn field_order(field: impl Display) -> String {
+        format!("manager.{field}.order")
+    }
+
+    /// Manager to gateway: what came of an order. `*` for any of them.
+    pub fn field_order_answer(field: impl Display) -> String {
+        format!("manager.{field}.answer")
+    }
+
+    /// Core to a node's gateway: an order from the named node for the manager of a field processor.
+    pub fn node_order(node: impl Display, from: impl Display) -> String {
+        format!("node.{node}.order.{from}")
+    }
+
+    /// Gateway to a node's core: how a field processor is.
+    pub fn node_machine(node: impl Display) -> String {
+        format!("node.{node}.machine")
+    }
+
+    /// Gateway to a node's core: what came of an order.
+    pub fn node_order_answer(node: impl Display) -> String {
+        format!("node.{node}.answer")
+    }
+
     /// Core to core: replication of the event log.
     pub fn node_peer(node: impl Display) -> String {
         format!("node.{node}.peer")

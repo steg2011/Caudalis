@@ -139,6 +139,8 @@ In one crate:
 - `fp-agent` inv_05_06_07_09_match_the_reference
 - `fp-agent` inv_07_expiry_boundary
 - `fp-agent` inv_07_tolerance_moves_the_boundary
+- `fp-manager` inv_07_a_late_order_does_nothing
+- `fp-manager` inv_07_the_program_manages_a_real_machine
 
 ## INV-08
 
@@ -330,6 +332,7 @@ In one crate:
 In simulation:
 
 - `sim` inv_15_16_restarts_do_not_stop_the_clock
+- `sim` inv_15_a_restart_from_the_interface_changes_no_sign
 - `sim` inv_15_a_restart_in_the_middle_of_a_plan
 - `sim` inv_15_restart_changes_no_display
 

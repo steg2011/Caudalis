@@ -14,6 +14,7 @@ workspace = true
 caudalis-control.workspace = true
 caudalis-core.workspace = true
 caudalis-fp-agent.workspace = true
+caudalis-fp-manager.workspace = true
 caudalis-gateway.workspace = true
 caudalis-lease.workspace = true
 caudalis-noded.workspace = true

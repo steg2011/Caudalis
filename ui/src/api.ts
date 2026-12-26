@@ -229,6 +229,63 @@ export interface Cabinet {
   revision: string;
 }
 
+/** What the manager of a field processor says of its machine (spec 041). What it could not read is absent. */
+export interface MachineReport {
+  fieldProcessorId: string;
+  model: string;
+  system: string;
+  kernel: string;
+  architecture: string;
+  processors: number;
+  loadPermille?: number;
+  memoryBytes?: string;
+  memoryAvailableBytes?: string;
+  storageBytes?: string;
+  storageFreeBytes?: string;
+  temperatureC?: number;
+  upMs?: string;
+  addresses: { interface: string; address: string }[];
+  services: MachineService[];
+  release: string;
+  simulated: boolean;
+}
+
+export interface MachineService {
+  name: string;
+  title: string;
+  feature: boolean;
+  enabled: boolean;
+  state: string;
+  sinceMs?: string;
+  restarts: number;
+  memoryBytes?: string;
+  loadPermille?: number;
+  deviceIds: string[];
+}
+
+export interface FieldOrderState {
+  orderId: string;
+  what: string;
+  operator: string;
+  givenMsAgo: string;
+  state: "waiting" | "done" | "refused" | "unanswered";
+  problem: string;
+}
+
+export interface Machine {
+  report: MachineReport;
+  heardMsAgo: string;
+  silent: boolean;
+  orders: FieldOrderState[];
+}
+
+/** One of the three. */
+export interface FieldOrder {
+  restartService?: string;
+  restartMachine?: true;
+  switchFeature?: { name: string; on: boolean };
+}
+
 export interface SiteNode {
   nodeId: string;
   siteId: string;
@@ -320,6 +377,9 @@ export class Api {
   setGroup = (deviceIds: string[], byDistance = false) =>
     this.ask<{ version: string }>("PUT", "/v1/groups", { deviceIds, byDistance });
   cabinets = () => this.ask<{ cabinets: Cabinet[] }>("GET", "/v1/cabinets");
+  machines = () => this.ask<{ machines: Machine[] }>("GET", "/v1/machines");
+  orderField = (field: string, order: FieldOrder) =>
+    this.ask<{ orderId: string }>("POST", `/v1/cabinets/${part(field)}/orders`, order);
   nodes = () => this.ask<{ nodes: SiteNode[] }>("GET", "/v1/nodes");
   propose = (wanted: Adjusted) => this.ask<Proposal>("POST", "/v1/adjustments", wanted);
   adjustments = (plan: string) => this.ask<Adjusted>("GET", `/v1/plans/${part(plan)}/adjustments`);

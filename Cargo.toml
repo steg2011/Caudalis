@@ -16,6 +16,7 @@ caudalis-core = { path = "crates/core" }
 caudalis-db = { path = "crates/db" }
 caudalis-etcd = { path = "crates/etcd" }
 caudalis-fp-agent = { path = "crates/fp-agent" }
+caudalis-fp-manager = { path = "crates/fp-manager" }
 caudalis-gateway = { path = "crates/gateway" }
 caudalis-host = { path = "crates/host" }
 caudalis-integration = { path = "crates/integration" }

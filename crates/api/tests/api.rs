@@ -13,8 +13,9 @@ use caudalis_node::NodeEvent;
 use caudalis_proto::EventId;
 use caudalis_proto::api::{
     AdjustIncident, AdjustedSign, Cabinets, CommandProgress, CommandSent, CommandState, Confirm,
-    Confirmed, Done, HandOver, Layout, NodeStatus, Nodes, OverrideWarnings, Plan, PlanProgress,
-    Probed, Proposal, ReportIncident, Road, SetOverride, View, Working, watch_message::Message,
+    Confirmed, Done, FieldOrderGiven, GiveFieldOrder, HandOver, Layout, Machines, NodeStatus,
+    Nodes, OverrideWarnings, Plan, PlanProgress, Probed, Proposal, ReportIncident, Road,
+    SetOverride, View, Working, give_field_order::What, watch_message::Message,
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, OutputValue};
@@ -23,6 +24,7 @@ use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{
     Comparison, Event, IncidentKind, Overridden, PeerMessage, Standing, StandingRoad, Status,
 };
+use caudalis_proto::manage::{FieldOrderAnswer, MachineReport};
 use common::bench::Disk;
 use common::{Fake, Server, refused};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -61,7 +63,7 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
 
 /// Every route that there is, with the role that it needs. Written out here, so that a mistake
 /// in the list of the server is found.
-const ROUTES: [(&str, &str, Role); 21] = [
+const ROUTES: [(&str, &str, Role); 23] = [
     ("GET", "/v1/status", Role::Viewer),
     ("GET", "/v1/view", Role::Viewer),
     ("GET", "/v1/watch", Role::Viewer),
@@ -76,6 +78,8 @@ const ROUTES: [(&str, &str, Role); 21] = [
     ("GET", "/v1/layout", Role::Viewer),
     ("PUT", "/v1/groups", Role::Administrator),
     ("GET", "/v1/cabinets", Role::Viewer),
+    ("GET", "/v1/machines", Role::Viewer),
+    ("POST", "/v1/cabinets/fp1/orders", Role::Administrator),
     ("GET", "/v1/nodes", Role::Viewer),
     ("POST", "/v1/adjustments", Role::Operator),
     ("GET", "/v1/plans/1-1/adjustments", Role::Viewer),
@@ -1264,4 +1268,84 @@ async fn field_processors_and_nodes_are_shown() {
         panic!("{nodes:?}");
     };
     assert!(this.ready && this.complete && !this.site_id.is_empty());
+}
+
+/// Spec 041, AC3: an administrator gives an order, sees what came of it, and everybody is told.
+#[tokio::test]
+async fn an_administrator_orders_a_field_processor() {
+    let server = Server::new();
+    server.settle().await;
+    let lee = server.client("viewer");
+    let kim = server.client("administrator");
+    let restart = GiveFieldOrder {
+        what: Some(What::RestartService("agent".into())),
+    };
+    let path = "/v1/cabinets/fp1/orders";
+    // Nobody looks after it, as far as this node knows.
+    let given: Result<FieldOrderGiven, _> = kim.post(path, &restart).await;
+    assert_eq!(refused(given), (409, "silent".into()));
+    server.node.with(|node| {
+        let report = MachineReport {
+            field_processor_id: "fp1".into(),
+            memory_available_bytes: Some(0),
+            ..MachineReport::default()
+        };
+        let now = common::bench::at(node.bench.now).uptime;
+        node.bench.core.on_machine_report(now, report);
+    });
+    for nonsense in [
+        None,
+        Some(What::RestartMachine(false)),
+        Some(What::RestartService("a b; reboot".into())),
+        Some(What::RestartService(String::new())),
+    ] {
+        let nonsense = GiveFieldOrder { what: nonsense };
+        let given: Result<FieldOrderGiven, _> = kim.post(path, &nonsense).await;
+        assert_eq!(refused(given), (400, "invalid".into()));
+    }
+    let mut events = server.node.with(|node| node.events.subscribe());
+    let given: FieldOrderGiven = kim.post(path, &restart).await.unwrap();
+    let raised = events.recv().await.unwrap();
+    let NodeEvent::Alarm(Alarm::FieldOrdered { operator, what, .. }) = &raised else {
+        panic!("{raised:?}");
+    };
+    assert_eq!(
+        (operator.as_str(), what.as_str()),
+        ("the administrator", "restart agent")
+    );
+
+    let orders = server.node.with(|node| node.bench.core.take_orders());
+    let [order] = &orders[..] else {
+        panic!("{orders:?}");
+    };
+    assert_eq!(order.order_id, given.order_id);
+    let state = async || {
+        let Machines { machines } = lee.get("/v1/machines").await.unwrap();
+        let [machine] = &machines[..] else {
+            panic!("{machines:?}");
+        };
+        // What is zero is not what is not known.
+        let report = machine.report.as_ref().unwrap();
+        assert_eq!(report.memory_available_bytes, Some(0));
+        assert_eq!(report.memory_bytes, None);
+        machine.orders[0].clone()
+    };
+    let waits = state().await;
+    assert_eq!(
+        (waits.state.as_str(), waits.operator.as_str()),
+        ("waiting", "the administrator")
+    );
+    let answer = FieldOrderAnswer {
+        order_id: given.order_id,
+        field_processor_id: "fp1".into(),
+        problem: "no".into(),
+    };
+    server
+        .node
+        .with(move |node| node.bench.core.on_order_answer(&answer));
+    let refused = state().await;
+    assert_eq!(
+        (refused.state.as_str(), refused.problem.as_str()),
+        ("refused", "no")
+    );
 }

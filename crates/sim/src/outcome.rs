@@ -379,7 +379,8 @@ fn named(alarm: &Alarm) -> Vec<(&PlanId, &DeviceId)> {
         | Alarm::EpochRefused { .. }
         | Alarm::WarningsOverridden { .. }
         | Alarm::PlanReplaced { .. }
-        | Alarm::ChangeIncomplete { .. } => Vec::new(),
+        | Alarm::ChangeIncomplete { .. }
+        | Alarm::FieldOrdered { .. } => Vec::new(),
     }
 }
 

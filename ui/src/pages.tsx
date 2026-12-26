@@ -11,7 +11,7 @@ import { lanesAt, stretches } from "./road";
 import { BY_NAMES, HEALTH_NAMES, KIND_NAMES, type Kind, type Sign, around, health, requested } from "./signs";
 import { distance, kindName, lanesBlocked, lasting, named, normalAt, said, sentence } from "./words";
 
-function Table({ heads, children, none }: { heads: string[]; children: ReactNode[]; none: string }) {
+export function Table({ heads, children, none }: { heads: string[]; children: ReactNode[]; none: string }) {
   return (
     <div className="scroll">
       <table>
@@ -39,7 +39,7 @@ function Table({ heads, children, none }: { heads: string[]; children: ReactNode
 }
 
 /** Runs what somebody asked for, and tells what came of it. */
-function useAction(site: Site) {
+export function useAction(site: Site) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const act = async (action: () => Promise<unknown>, done = "") => {
@@ -242,69 +242,6 @@ function GroupEditor({ site, sign }: { site: Site; sign: Sign }) {
         </button>
       </div>
       {note}
-    </div>
-  );
-}
-
-export function CabinetsPage({ site }: { site: Site }) {
-  const { busy, act, note } = useAction(site);
-  const devices = new Map(site.view.devices.map((d) => [d.report?.deviceId ?? "", d]));
-  return (
-    <div className="content">
-      <p className="lead">
-        A field processor stands at the road, drives the signs near it, and keeps them right when it loses every site.
-      </p>
-      {note}
-      <Table
-        heads={["Field processor", "Where", "Signs", "Not working", "Set by hand", "Last heard", "Running since", "Storage", "State", ""]}
-        none="None has been heard since this server started."
-      >
-        {site.cabinets.map((cabinet) => {
-          const signs = cabinet.devices.flatMap((id) => site.signs.get(id) ?? []);
-          const bad = signs.filter((s) => ["fault", "refuses"].includes(health(devices.get(s.id), s)));
-          const held = signs.filter((s) => devices.get(s.id)?.report?.slots?.operator);
-          const at = signs.map((s) => s.positionM);
-          const roads = [...new Set(signs.map((s) => site.names(s.corridor.id)))];
-          const since = Number(cabinet.startedAtMs);
-          return (
-            <tr key={cabinet.fieldProcessorId}>
-              <td>
-                <b>{cabinet.fieldProcessorId}</b>
-              </td>
-              <td>
-                {at.length > 0 && `${distance(Math.min(...at))} to ${distance(Math.max(...at))}`} <small>{roads.join(", ")}</small>
-              </td>
-              <td>{cabinet.devices.length}</td>
-              <td>{bad.length > 0 ? <span className="chip bad">{bad.length}</span> : 0}</td>
-              <td>{held.length}</td>
-              <td>{lasting(Number(cabinet.heardMsAgo))}</td>
-              <td>{since > 0 ? new Date(since).toLocaleString("en-AU") : "–"}</td>
-              <td>
-                <span className={cabinet.unsaved ? "chip bad" : "chip ok"}>{cabinet.unsaved ? "Cannot save" : "OK"}</span>
-              </td>
-              <td>
-                <span className={cabinet.silent ? "chip bad" : "chip ok"}>{cabinet.silent ? "Not heard" : "Online"}</span>
-              </td>
-              <td className="actions">
-                <a className="button" href={`#/signs?find=${encodeURIComponent(cabinet.fieldProcessorId)}`}>
-                  Its signs
-                </a>
-                <button
-                  type="button"
-                  disabled={busy || held.length === 0}
-                  onClick={() =>
-                    void act(async () => {
-                      for (const sign of held) await site.api.releaseSign(sign.id);
-                    }, `Released: ${held.map((s) => s.id).join(", ")}`)
-                  }
-                >
-                  Release overrides
-                </button>
-              </td>
-            </tr>
-          );
-        })}
-      </Table>
     </div>
   );
 }

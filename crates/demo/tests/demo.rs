@@ -11,8 +11,8 @@ use caudalis_api::{
 use caudalis_demo::{Demo, Protocol, pages};
 use caudalis_host::SystemClock;
 use caudalis_proto::api::{
-    AdjustIncident, ChangeGroup, Confirm, Confirmed, Done, Layout, OverrideWarnings, PlanProgress,
-    Proposal, ReportIncident, Road, RoadChanged, View, Working,
+    AdjustIncident, ChangeGroup, Confirm, Confirmed, Done, Layout, Machines, OverrideWarnings,
+    PlanProgress, Proposal, ReportIncident, Road, RoadChanged, View, Working,
 };
 use caudalis_proto::demo::{SignFace, Simulation};
 use caudalis_proto::field::output_value::Value;
@@ -105,6 +105,15 @@ fn ready(view: &View) -> bool {
 #[tokio::test]
 async fn inv_18_32_somebody_tries_the_demonstration() {
     let (_api, address, kim) = start("tries").await;
+
+    // Spec 041, A11: every field processor is there as a machine, and has only the drivers that it needs.
+    let Machines { machines } = kim.get("/v1/machines").await.unwrap();
+    assert!(machines.len() > 30);
+    for report in machines.into_iter().filter_map(|m| m.report) {
+        assert!(report.simulated && !report.addresses.is_empty());
+        let mut features = report.services.iter().filter(|s| s.feature);
+        assert!(features.all(|s| s.enabled != s.device_ids.is_empty()));
+    }
 
     // AC4.
     let page = stranger(&address, "GET", "/").await;

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use caudalis_fp_agent::{ControllerRejection, DeviceKind, SignDriver};
+use caudalis_fp_manager::Listed;
 use caudalis_host::{Clock, random};
 use caudalis_ntcip_controller as ntcip;
 use caudalis_ntcip_dms as ntcip_dms;
@@ -293,6 +294,34 @@ impl Controllers {
             dark: Rc::default(),
             clock: clock.clone(),
         }
+    }
+
+    /// The services of a field processor with these signs (spec 041).
+    pub fn services<'a>(&self, signs: impl Iterator<Item = &'a DeviceId>) -> Vec<Listed> {
+        let (mut rta, mut ntcip) = (Vec::new(), Vec::new());
+        for sign in signs {
+            let Some(place) = self.places.get(sign) else {
+                continue;
+            };
+            let of = match place.cabinet.borrow().controller {
+                Simulated::Rta(_) => &mut rta,
+                Simulated::Ntcip(_) => &mut ntcip,
+            };
+            of.push(sign.to_string());
+        }
+        let service = |name: &str, title: &str, feature, devices| Listed {
+            name: name.to_owned(),
+            title: title.to_owned(),
+            feature,
+            devices,
+        };
+        vec![
+            service("agent", "Drives the signs", false, Vec::new()),
+            service("cabinet-bus", "Bus of the cabinet", false, Vec::new()),
+            service("manager", "Reports on this machine", false, Vec::new()),
+            service("rta", "Signs with the RTA protocol", true, rta),
+            service("ntcip", "Signs with NTCIP 1203", true, ntcip),
+        ]
     }
 
     /// The display of a sign fails, or is repaired. Its controller notices.

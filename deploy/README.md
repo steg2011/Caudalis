@@ -16,11 +16,12 @@
 | Database | any Postgres 17 with TimescaleDB, one writable server and replicas | `database/` |
 | Administrator's | none, the program `caudalis` | `cli.conf` |
 | Probe, one at each site | `caudalis-probe` | `probe.conf` |
-| Field processor | `caudalis-cabinet-nats`, one unit for each driver, `caudalis-fp-agent` | `cabinet-nats.conf`, `fp-agent.conf`, `driver-sample.env`; for signs with the RTA protocol `driver-rta.env` and `rta-sign.conf`, for signs with NTCIP `driver-ntcip.env` and `ntcip-dms.conf`. Only root may read the two `.conf` files of drivers |
+| Field processor | `caudalis-cabinet-nats`, one unit for each driver, `caudalis-fp-agent`, `caudalis-fp-manager` | `cabinet-nats.conf`, `fp-agent.conf`, `fp-manager.conf`, `driver-sample.env`; for signs with the RTA protocol `driver-rta.env` and `rta-sign.conf`, for signs with NTCIP `driver-ntcip.env` and `ntcip-dms.conf`. Only root may read the two `.conf` files of drivers |
 
 Programs go to `/usr/bin`, units to `/etc/systemd/system`, Quadlet files to
 `/etc/containers/systemd`, `caudalis.sysusers` to `/etc/sysusers.d/caudalis.conf`,
-`caudalis.tmpfiles` to `/etc/tmpfiles.d/caudalis.conf`, `policy.json` to
+`caudalis.tmpfiles` to `/etc/tmpfiles.d/caudalis.conf`,
+`polkit/50-caudalis-manager.rules` to `/etc/polkit-1/rules.d` of a field processor, `policy.json` to
 `/etc/containers/policy.json`, and `registries.yaml` to
 `/etc/containers/registries.d/caudalis.yaml`.
 
@@ -46,6 +47,7 @@ runs the program may read it.
 | the database's | database | what nodes and the administrator call it |
 | `field` | field processor | `field-fp1`, with its ID |
 | `agent` | field processor | `agent` |
+| `manager` | field processor | `manager-fp1`, with its ID |
 | `bus` | field processor | `127.0.0.1` |
 | `driver-sample` | field processor | `driver-` and the name of the driver |
 | anywhere else | integrations | `plugin-` and the name of the integration |
@@ -69,12 +71,25 @@ In a cabinet it is `caudalis-fp-agent bus-users /etc/caudalis/fp-agent.conf` and
 `caudalis-cabinet-nats`.
 
 A bus gives a certificate the rights of any user whose name is among its DNS names. So no
-machine may be called `agent`, or have a name that begins with `node-`, `field-`, `plugin-` or
+machine may be called `agent`, or have a name that begins with `node-`, `field-`, `manager-`, `plugin-` or
 `driver-`, and no certificate may have two of these.
 
 Every unit sets `SSL_CERT_FILE` to the authorities of its own program. The NATS client reads the
 certificates of the operating system before each connection, although it does not use them, and
 does not connect if one of them is broken.
+
+## Managing field processors
+
+`caudalis-fp-manager` tells the sites how each machine is, and restarts a service or the machine when an administrator asks for it
+in the operator interface (ADR 0021). It has no right to do anything but what
+[the polkit rule](polkit/50-caudalis-manager.rules) names, so a new service needs a line there and one in `fp-manager.conf`.
+
+A driver is a feature: it is off where no sign needs it, and can be switched on beforehand. While it is off there is a file such as
+`/var/lib/caudalis-fp-manager/rta.off`, and its unit does not start. To switch it on without the interface:
+
+```sh
+rm /var/lib/caudalis-fp-manager/rta.off && touch /var/lib/caudalis-fp-manager/rta.on && systemctl start caudalis-driver-rta
+```
 
 ## Versions of the road
 

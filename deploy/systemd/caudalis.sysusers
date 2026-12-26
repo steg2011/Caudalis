@@ -1,1 +1,4 @@
 u caudalis - "Caudalis" - -
+# The manager of a field processor may restart services, and the agent may not.
+u caudalis-manager - "Caudalis field processor manager" - -
+m caudalis-manager caudalis

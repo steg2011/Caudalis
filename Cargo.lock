@@ -302,6 +302,7 @@ dependencies = [
  "caudalis-api",
  "caudalis-core",
  "caudalis-fp-agent",
+ "caudalis-fp-manager",
  "caudalis-host",
  "caudalis-node",
  "caudalis-noded",
@@ -334,6 +335,20 @@ dependencies = [
  "caudalis-host",
  "caudalis-proto",
  "proptest",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "caudalis-fp-manager"
+version = "0.1.0"
+dependencies = [
+ "caudalis-fp-agent",
+ "caudalis-host",
+ "caudalis-integration",
+ "caudalis-proto",
+ "serde_json",
  "thiserror",
  "tokio",
  "tracing",
@@ -531,6 +546,7 @@ dependencies = [
  "caudalis-control",
  "caudalis-core",
  "caudalis-fp-agent",
+ "caudalis-fp-manager",
  "caudalis-gateway",
  "caudalis-lease",
  "caudalis-noded",

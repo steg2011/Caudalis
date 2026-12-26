@@ -316,6 +316,7 @@ fn random_runs_keep_every_invariant() {
                     Alarm::WarningsOverridden { .. } => "warnings overridden",
                     Alarm::PlanReplaced { .. } => "plan replaced",
                     Alarm::ChangeIncomplete { .. } => "change incomplete",
+                    Alarm::FieldOrdered { .. } => "field ordered",
                     Alarm::SkippedSignReturned { .. } => "returned",
                 })),
                 _ => {}

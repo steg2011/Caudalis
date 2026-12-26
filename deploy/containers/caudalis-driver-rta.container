@@ -4,6 +4,8 @@ Description=Caudalis driver: RTA signs
 Wants=caudalis-cabinet-nats.service
 After=caudalis-cabinet-nats.service
 StartLimitIntervalSec=0
+# Switched off from the operator interface (ADR 0021).
+ConditionPathExists=!/var/lib/caudalis-fp-manager/rta.off
 
 [Container]
 Image=registry.example.net/caudalis/rta-sign:0.1.0

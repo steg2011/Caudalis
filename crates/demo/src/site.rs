@@ -91,6 +91,10 @@ impl Demo {
             let version = config.road.version;
             let mut world = World::new(config.clone(), random());
             let controllers = Controllers::connect(&mut world, &clock, protocol);
+            for (field, signs) in &config.fields {
+                let services = controllers.services(signs.keys());
+                world.install_manager(&Endpoint::new(field.as_str()), services);
+            }
             let faults = Faults::new(&config, &world, &controllers);
             for station in world.stations() {
                 let traffic = busy_hour(&station);

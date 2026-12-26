@@ -58,6 +58,7 @@ their name.
 - `crates/proto` protobuf contracts for the field protocol and the event log.
 - `crates/lease` lease, epoch and self-fencing logic.
 - `crates/fp-agent` field processor agent, the program `caudalis-fp-agent`.
+- `crates/fp-manager` looks after a field processor as a machine, the program `caudalis-fp-manager`. The agent goes on without it.
 - `crates/gateway` field gateway.
 - `crates/core` operator commands, plans, projections.
 - `crates/control` control algorithms. Pure functions only.

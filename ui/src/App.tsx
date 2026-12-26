@@ -3,7 +3,8 @@ import { Api, type Cabinet, Refused, type Road, type View, isDemo } from "./api"
 import { type Line, type MapFile, lines } from "./geometry";
 import { useKept } from "./kept";
 import { Operations, type Request } from "./Operations";
-import { AlarmsPage, CabinetsPage, IncidentsPage, RoadPage, ServersPage, SignsPage } from "./pages";
+import { CabinetsPage } from "./FieldProcessors";
+import { AlarmsPage, IncidentsPage, RoadPage, ServersPage, SignsPage } from "./pages";
 import { Simulator } from "./Simulator";
 import { type Sign, catalog, health } from "./signs";
 
