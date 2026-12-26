@@ -14,6 +14,7 @@ mod gate;
 mod journal;
 mod live;
 mod log;
+mod machines;
 mod projection;
 mod replica;
 mod shadow;
@@ -29,6 +30,7 @@ pub use gate::{
 pub use journal::incident_event;
 pub use live::{Cabinet, FORGET_AFTER, LiveState, STALE_AFTER};
 pub use log::{Extent, LogStore, LogStoreError, StoredLog};
+pub use machines::{GivenOrder, KnownMachine, Machines, OrderError, OrderState, order_text};
 pub use projection::Projection;
 pub use replica::{Other, Replica, ReplicaConfig};
 pub use shadow::ShadowCounts;

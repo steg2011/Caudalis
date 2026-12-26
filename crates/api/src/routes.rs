@@ -14,13 +14,17 @@ use axum::routing::{MethodFilter, MethodRouter, on};
 use caudalis_control::{Changes, Conflict, ConflictingSigns, Incident, IncidentKind, Proposal};
 use caudalis_core::{
     ClearError, CommandError, CommandId, CommandStatus, ConfirmError, Dispatch, HandoverError,
-    LogStore, NotInControl, ProbeError, ProposalId, ProposeError, SiteCore, incident_event,
+    LogStore, NotInControl, OrderError, ProbeError, ProposalId, ProposeError, SiteCore,
+    incident_event,
 };
 use caudalis_host::{random, token};
 use caudalis_node::NodeEvent;
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::log::Overridden;
-use caudalis_proto::{DeviceId, FNV_OFFSET, IncidentId, Now, PlanId, SiteId, api, fnv, log};
+use caudalis_proto::manage::field_order::What;
+use caudalis_proto::{
+    DeviceId, FNV_OFFSET, FieldProcessorId, IncidentId, Now, PlanId, SiteId, api, fnv, log,
+};
 use prost::{Message, Name};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -136,6 +140,18 @@ fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
             "/v1/cabinets",
             Viewer,
             on(MethodFilter::GET, cabinets),
+        ),
+        (
+            Method::GET,
+            "/v1/machines",
+            Viewer,
+            on(MethodFilter::GET, machines),
+        ),
+        (
+            Method::POST,
+            "/v1/cabinets/{field}/orders",
+            Administrator,
+            on(MethodFilter::POST, order_field),
         ),
         (
             Method::GET,
@@ -652,6 +668,41 @@ async fn working<S: Site>(
 async fn cabinets<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Cabinets> {
     let cabinets = look(&shared, show::cabinets).await?;
     Ok(Json(cabinets))
+}
+
+async fn machines<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Machines> {
+    let machines = look(&shared, show::machines).await?;
+    Ok(Json(machines))
+}
+
+async fn order_field<S: Site>(
+    State(shared): State<Shared<S>>,
+    Path(field): Path<String>,
+    Asked(operator, asked): Asked<api::GiveFieldOrder>,
+) -> Answer<api::FieldOrderGiven> {
+    use api::give_field_order::What as Wanted;
+    let what = match asked.what {
+        Some(Wanted::RestartService(name)) if token(&name).is_ok() => What::RestartService(name),
+        Some(Wanted::RestartMachine(true)) => What::RestartMachine(true),
+        Some(Wanted::SwitchFeature(switch)) if token(&switch.name).is_ok() => {
+            What::SwitchFeature(switch)
+        }
+        _ => return Err(Failure::invalid("which service, or the machine?")),
+    };
+    let field = token(&field).map_err(Failure::invalid)?;
+    let field = FieldProcessorId::new(field);
+    info!(operator = operator.name, %field, ?what, "order for a field processor asked for");
+    let order_id = act(&shared, &operator, move |core, now| {
+        let given = core.order_field(now, &field, what);
+        given
+            .map(|id| (id, Vec::new()))
+            .map_err(|error| match error {
+                OrderError::NotInControl(_) => Failure::not_in_control(core),
+                OrderError::Silent => Failure::conflict("silent", error),
+            })
+    });
+    let order_id = order_id.await?;
+    Ok(Json(api::FieldOrderGiven { order_id }))
 }
 
 async fn nodes<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Nodes> {

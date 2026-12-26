@@ -91,7 +91,8 @@ impl Docker {
         docker(&["kill", "--signal", "HUP", &self.container(machine)]).unwrap();
     }
 
-    fn container(&self, machine: &str) -> String {
+    /// What Docker calls it.
+    pub fn container(&self, machine: &str) -> String {
         format!("{}-{machine}", self.name)
     }
 

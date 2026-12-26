@@ -191,3 +191,14 @@ low, and a lane that was to be opened is still closed.
 
 **Do.** The alarm names the plan before. Look at the signs that did not confirm
 ([not_acknowledged](#not_acknowledged)). Then end the plan before by hand, or change the plan again.
+
+## field_ordered
+
+**What it means.** An administrator had a field processor restart a service or the whole machine, or switch a feature on or off
+(spec 041). The detail says who, which one and what. This is no fault.
+
+**By itself.** The signs keep what they show. While the agent or the machine starts, nobody can change them, and the field processor is
+shown as not heard after 12 s. It comes back by itself: the agent within seconds, a machine within a minute or two.
+
+**Do.** Nothing, if you know why. The page "Field processors" says under "Last orders" what came of it. If a machine is not back after five
+minutes, somebody has to go there: [signs.md](signs.md).

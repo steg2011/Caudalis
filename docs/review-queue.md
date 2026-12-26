@@ -633,3 +633,15 @@ value it takes one from the configuration.
 - **To measure:** 040 A12. A sign that is slower than about 12 ms for an answer shows a new text at the second attempt.
 - **Not encrypted:** SNMP version 1 sends the community name as it is. The line from driver to sign must stay inside the cabinet.
 - **Read first:** `plugins/ntcip-dms/src/station.rs`, then `plugins/ntcip-dms/tests/signs.rs`.
+
+## Managing field processors, spec 041 and ADR 0021
+
+- **Added:** `crates/fp-manager`, a program on each field processor that tells how the machine is, restarts services or the machine, and
+  switches features on and off. The page "Field processors" of the interface shows and does all of that.
+- **Accept or change:** ADR 0021 is Proposed. It gives a site the means to restart a machine at the road.
+- **Confirm:** 041 A8. Only an administrator may order it, and only through the node in control.
+- **Confirm:** 041 A5. A driver that no sign needs is switched off at the first start of the manager.
+- **Needs an installation step:** a certificate `manager-ID`, the polkit rule and `fp-manager.conf` on each field processor. Without them all goes on as before, and
+  the page says that nothing is known of the machine.
+- **Never run on a real field processor.**
+- **Read first:** `crates/fp-manager/src/manager.rs`, then `deploy/polkit/50-caudalis-manager.rules`.

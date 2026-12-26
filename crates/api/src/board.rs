@@ -239,6 +239,15 @@ pub fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
                  clear that by hand"
             ),
         ),
+        CoreAlarm::FieldOrdered {
+            field,
+            operator,
+            what,
+        } => (
+            "",
+            Vec::new(),
+            format!("{operator} asked field processor {field}: {what}"),
+        ),
     };
     Alarm {
         number,

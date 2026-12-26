@@ -53,8 +53,15 @@ for image in nats etcd; do
   [ -z "$others" ] || fail "the lab has another version: $others"
 done
 
+# What the manager of a field processor may restart is what it offers to restart.
+offered=$(sed -nE 's/^(service|driver|feature) [a-z-]+ ([a-z-]+\.service) .*/\2/p' deploy/config/fp-manager.conf | sort)
+allowed=$(sed -nE 's/^ *"(caudalis-[a-z-]+\.service)",$/\1/p' deploy/polkit/50-caudalis-manager.rules)
+# It ends by itself to start again.
+allowed=$(printf '%s\n' "$allowed" caudalis-fp-manager.service | sort)
+[ "$offered" = "$allowed" ] || fail "fp-manager.conf and the polkit rule name other units"
+
 # See deploy/README.md: without this, a broken file of the operating system cuts them off.
-for file in deploy/systemd/caudalis-{node,fp-agent}.service deploy/config/driver-{sample,rta,ntcip}.env; do
+for file in deploy/systemd/caudalis-{node,fp-agent,fp-manager}.service deploy/config/driver-{sample,rta,ntcip}.env; do
   grep -qE 'SSL_CERT_FILE=.*/ca\.pem$' "$file" || fail "$file does not set SSL_CERT_FILE"
 done
 

@@ -116,3 +116,23 @@ export function lasting(ms: number): string {
   if (s < 5_400) return `${Math.round(s / 60)} min ago`;
   return `${Math.round(s / 3_600)} h ago`;
 }
+
+/** Memory or storage, as people read it. */
+export function size(bytes: string | number): string {
+  const mb = Number(bytes) / 2 ** 20;
+  if (mb >= 1_024) return `${(mb / 1_024).toFixed(1)} GB`;
+  return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
+}
+
+export function percent(permille: number): string {
+  return `${permille >= 100 ? Math.round(permille / 10) : (permille / 10).toFixed(1)}%`;
+}
+
+/** How long something has lasted. */
+export function span(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1_000));
+  if (s < 90) return `${s} s`;
+  if (s < 5_400) return `${Math.round(s / 60)} min`;
+  if (s < 172_800) return `${Math.round(s / 3_600)} h`;
+  return `${Math.round(s / 86_400)} days`;
+}

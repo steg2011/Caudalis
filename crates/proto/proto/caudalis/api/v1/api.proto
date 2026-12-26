@@ -7,6 +7,7 @@ package caudalis.api.v1;
 
 import "caudalis/field/v1/field.proto";
 import "caudalis/log/v1/log.proto";
+import "caudalis/manage/v1/manage.proto";
 
 // Why a request was not carried out. Comes with every status from 400.
 message Error {
@@ -436,6 +437,50 @@ message Cabinet {
   bool unsaved = 6;
   // Grows with everything that it saves.
   uint64 revision = 7;
+}
+
+// GET /v1/machines: what the managers of field processors have told this node since it started
+// (spec 041).
+message Machines {
+  repeated Machine machines = 1;
+}
+
+message Machine {
+  caudalis.manage.v1.MachineReport report = 1;
+  uint64 heard_ms_ago = 2;
+  // Nothing has been heard of it lately.
+  bool silent = 3;
+  // The last orders, the newest first.
+  repeated FieldOrderState orders = 4;
+}
+
+message FieldOrderState {
+  string order_id = 1;
+  // For people, such as "restart driver-rta".
+  string what = 2;
+  // The operator who gave it.
+  string operator = 3;
+  uint64 given_ms_ago = 4;
+  // `waiting`, `done`, `refused` or `unanswered`. One without an answer may have been carried out.
+  string state = 5;
+  // Why it was refused.
+  string problem = 6;
+}
+
+// POST /v1/cabinets/{field}/orders
+message GiveFieldOrder {
+  oneof what {
+    // The name of a service.
+    string restart_service = 1;
+    // The whole machine. Always true.
+    bool restart_machine = 2;
+    caudalis.manage.v1.SwitchFeature switch_feature = 3;
+  }
+}
+
+// The order has left. Whether it was carried out is among the `orders` of the machine.
+message FieldOrderGiven {
+  string order_id = 1;
 }
 
 // GET /v1/nodes: every node of the installation, as the one that answers knows them.

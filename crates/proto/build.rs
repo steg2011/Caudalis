@@ -11,6 +11,7 @@ const LOG: &str = "caudalis/log/v1/log.proto";
 const LEASE: &str = "caudalis/lease/v1/lease.proto";
 const API: &str = "caudalis/api/v1/api.proto";
 const CABINET: &str = "caudalis/cabinet/v1/cabinet.proto";
+const MANAGE: &str = "caudalis/manage/v1/manage.proto";
 const DEMO: &str = "caudalis/demo/v1/demo.proto";
 const PLUGIN: &str = "caudalis/plugin/v1/plugin.proto";
 
@@ -32,9 +33,13 @@ fn main() -> std::io::Result<()> {
         .compile_protos(&[LOG], &["proto"])?;
     prost_build::Config::new()
         .bytes(["."])
+        .compile_protos(&[MANAGE], &["proto"])?;
+    prost_build::Config::new()
+        .bytes(["."])
         .extern_path(".caudalis.field.v1", "crate::field")
         .extern_path(".caudalis.control.v1", "crate::control")
         .extern_path(".caudalis.log.v1", "crate::log")
+        .extern_path(".caudalis.manage.v1", "crate::manage")
         .enable_type_names()
         .file_descriptor_set_path(out.join("current.bin"))
         .compile_protos(&[API, LEASE, PLUGIN, CABINET, DEMO], &["proto"])?;

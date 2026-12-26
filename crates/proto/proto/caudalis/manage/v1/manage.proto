@@ -1,0 +1,109 @@
+syntax = "proto3";
+
+// Between a site and `caudalis-fp-manager`, the program that looks after a field processor as a
+// machine (ADR 0021). Nothing here is about what a sign shows.
+//
+// Fields are only ever added. Never renumber or reuse one (ADR 0011).
+package caudalis.manage.v1;
+
+// Manager to both sites, every few seconds. What could not be read is absent or empty.
+message MachineReport {
+  string field_processor_id = 1;
+  // As the maker calls it.
+  string model = 2;
+  // The operating system and its version.
+  string system = 3;
+  string kernel = 4;
+  // Such as "aarch64".
+  string architecture = 5;
+  uint32 processors = 6;
+  // Of all processors together, in thousandths, since the report before.
+  optional uint32 load_permille = 7;
+  optional uint64 memory_bytes = 8;
+  // What programs could still get.
+  optional uint64 memory_available_bytes = 9;
+  // Where the state of the signs is kept.
+  optional uint64 storage_bytes = 10;
+  optional uint64 storage_free_bytes = 11;
+  optional sint32 temperature_c = 12;
+  // How long the machine has been up.
+  optional uint64 up_ms = 13;
+  repeated NetworkAddress addresses = 14;
+  repeated Service services = 15;
+  // The release of the manager.
+  string release = 16;
+  // The machine does not exist: it is part of a simulation.
+  bool simulated = 17;
+}
+
+message NetworkAddress {
+  // The network interface, such as "eth0".
+  string interface = 1;
+  // With the length of the prefix, such as "10.1.2.3/24".
+  string address = 2;
+}
+
+enum ServiceState {
+  SERVICE_STATE_UNSPECIFIED = 0;
+  SERVICE_STATE_RUNNING = 1;
+  SERVICE_STATE_STOPPED = 2;
+  // It starts or stops at the moment.
+  SERVICE_STATE_CHANGING = 3;
+  SERVICE_STATE_FAILED = 4;
+}
+
+// A service that the configuration of the field processor lists.
+message Service {
+  string name = 1;
+  // What it is for, for people.
+  string title = 2;
+  // It can be switched on and off.
+  bool feature = 3;
+  bool enabled = 4;
+  ServiceState state = 5;
+  // How long it has been in that state.
+  optional uint64 since_ms = 6;
+  // How often it was started again by itself.
+  uint32 restarts = 7;
+  optional uint64 memory_bytes = 8;
+  // Of one processor, in thousandths, since the report before.
+  optional uint32 load_permille = 9;
+  // The devices that need it.
+  repeated string device_ids = 10;
+}
+
+// Site to manager.
+message FieldOrder {
+  // Names the order. It is carried out once.
+  string order_id = 1;
+  string field_processor_id = 2;
+  // By the clock of the site. From then on it is refused.
+  uint64 expires_at_ms = 3;
+  // Who gave it, by the name in the configuration.
+  string operator = 4;
+  oneof what {
+    // The name of a service.
+    string restart_service = 5;
+    // The whole machine. Always true.
+    bool restart_machine = 6;
+    SwitchFeature switch_feature = 7;
+  }
+}
+
+message SwitchFeature {
+  string name = 1;
+  bool on = 2;
+}
+
+// Manager to both sites: what came of an order.
+message FieldOrderAnswer {
+  string order_id = 1;
+  string field_processor_id = 2;
+  // Why it was not carried out. Empty if it was.
+  string problem = 3;
+}
+
+// Site to manager, after every report. A server that passes nothing on is as good as none.
+message Heard {
+  string node_id = 1;
+}

@@ -1,0 +1,27 @@
+[package]
+name = "caudalis-fp-manager"
+description = "Looks after a field processor as a machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Tests that need Docker.
+docker = []
+
+[lints]
+workspace = true
+
+[dependencies]
+caudalis-fp-agent.workspace = true
+caudalis-host.workspace = true
+caudalis-proto.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+caudalis-integration.workspace = true

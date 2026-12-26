@@ -58,6 +58,12 @@ pub mod cabinet {
     include!(concat!(env!("OUT_DIR"), "/caudalis.cabinet.v1.rs"));
 }
 
+/// Between a site and the manager of a field processor, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod manage {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.manage.v1.rs"));
+}
+
 /// The operator API, version 1.
 #[allow(missing_docs, clippy::all)]
 pub mod api {

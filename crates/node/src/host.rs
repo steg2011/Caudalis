@@ -19,8 +19,9 @@ use caudalis_host::{
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest};
 use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, Welcome};
 use caudalis_proto::log::{Overridden, PeerMessage};
+use caudalis_proto::manage::{FieldOrder, FieldOrderAnswer, Heard, MachineReport};
 use caudalis_proto::plugin::{LeaseAnswer, LeaseRequest};
-use caudalis_proto::{FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
+use caudalis_proto::{Bytes, DecodeError, FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
@@ -98,16 +99,20 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
         subject::node_report,
         subject::node_telemetry,
         subject::node_peer,
+        subject::node_machine,
+        subject::node_order_answer,
     ];
     let nodes = config.nodes.keys().map(|node| {
         // Through this server a node reaches this one, and nobody else. Only its own node hears
         // and answers what is said here.
         let mut publish: Vec<_> = to_nodes.iter().map(|subject| subject(me)).collect();
         publish.push(subject::node_command(me, node));
+        publish.push(subject::node_order(me, node));
         let mut subscribe = Vec::new();
         if node == me {
             publish.extend([subject::command("*"), subject::welcome("*")]);
             publish.push(subject::plugin_answer("*"));
+            publish.extend([subject::field_order("*"), subject::machine_heard("*")]);
             subscribe = own_subjects(me);
         }
         BusUser {
@@ -117,6 +122,14 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
         }
     });
     let fields: BTreeSet<_> = config.routes.values().collect();
+    let managers = fields.clone().into_iter().map(|field| BusUser {
+        name: format!("manager-{field}"),
+        publish: vec![
+            subject::machine_report(field),
+            subject::field_order_answer(field),
+        ],
+        subscribe: vec![subject::field_order(field), subject::machine_heard(field)],
+    });
     let fields = fields.into_iter().map(|field| BusUser {
         name: format!("field-{field}"),
         publish: from_fields.iter().map(|subject| subject(field)).collect(),
@@ -127,7 +140,7 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
         publish: vec![subject::plugin_lease(plugin)],
         subscribe: vec![subject::plugin_answer(plugin)],
     });
-    nodes.chain(fields).chain(plugins).collect()
+    nodes.chain(fields).chain(managers).chain(plugins).collect()
 }
 
 /// Everything for a node comes through its own server.
@@ -143,6 +156,11 @@ fn own_subjects(id: &NodeId) -> Vec<String> {
         subject::report("*"),
         subject::telemetry("*"),
         subject::plugin_lease("*"),
+        subject::node_order(id, "*"),
+        subject::node_machine(id),
+        subject::node_order_answer(id),
+        subject::machine_report("*"),
+        subject::field_order_answer("*"),
     ]
 }
 
@@ -655,6 +673,12 @@ impl Node {
         for (to, message) in self.core.take_messages() {
             self.send(&to, subject::node_peer(&to), &message);
         }
+        for order in self.core.take_orders() {
+            // Every way there is (spec 041, A7). The manager carries it out once.
+            for node in self.nodes.keys() {
+                self.send(node, subject::node_order(node, &self.id), &order);
+            }
+        }
         // Their plans have been reported by alarms.
         for desk in self.core.take_ended() {
             let epoch = desk.epoch();
@@ -705,6 +729,25 @@ impl Node {
             }),
             (Some("node"), _, Some("peer")) => PeerMessage::decode(payload)
                 .map(|message| self.core.on_peer(self.clock.now().uptime, &message)),
+            (Some("node"), _, Some("order")) => FieldOrder::decode(payload).map(|order| {
+                if let Some(field) = self.fields.get(order.field_processor_id.as_str()) {
+                    self.send(&self.id, subject::field_order(field), &order);
+                }
+            }),
+            (Some("node"), _, Some("machine")) => MachineReport::decode(payload).map(|report| {
+                let now = self.clock.now().uptime;
+                self.core.on_machine_report(now, report);
+            }),
+            (Some("node"), _, Some("answer")) => {
+                FieldOrderAnswer::decode(payload).map(|answer| self.core.on_order_answer(&answer))
+            }
+            (Some("manager"), Some(field), Some(what)) => {
+                let Some(field) = self.fields.get(field) else {
+                    warn!(field_processor = field, "message from a stranger's manager");
+                    return;
+                };
+                self.on_manager(field, what, payload)
+            }
             (Some("plugin"), Some(plugin), Some("lease")) => {
                 LeaseRequest::decode(payload).map(|request| self.lease_for_plugin(plugin, request))
             }
@@ -731,6 +774,36 @@ impl Node {
         if let Err(error) = handled {
             warn!(subject, %error, "undecodable message");
         }
+    }
+
+    /// Passes on what the manager of a field processor says. It may speak only for its own.
+    fn on_manager(
+        &self,
+        field: &FieldProcessorId,
+        what: &str,
+        payload: Bytes,
+    ) -> Result<(), DecodeError> {
+        match what {
+            "report" => {
+                let mut report = MachineReport::decode(payload)?;
+                field.as_str().clone_into(&mut report.field_processor_id);
+                self.send_to_site(|node| subject::node_machine(node), &report);
+                let heard = Heard {
+                    node_id: self.id.as_str().to_owned(),
+                };
+                self.send(&self.id, subject::machine_heard(field), &heard);
+            }
+            "answer" => {
+                let mut answer = FieldOrderAnswer::decode(payload)?;
+                field.as_str().clone_into(&mut answer.field_processor_id);
+                // Only the node that gave the order knows it.
+                for node in self.nodes.keys() {
+                    self.send(node, subject::node_order_answer(node), &answer);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn ack_to_core(&mut self, ack: &CommandAck) {

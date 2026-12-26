@@ -16,6 +16,7 @@ bytes.workspace = true
 caudalis-api.workspace = true
 caudalis-core.workspace = true
 caudalis-fp-agent.workspace = true
+caudalis-fp-manager.workspace = true
 caudalis-host.workspace = true
 caudalis-node.workspace = true
 caudalis-noded.workspace = true

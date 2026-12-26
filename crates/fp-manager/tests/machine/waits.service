@@ -1,0 +1,8 @@
+[Unit]
+Description=Waits
+
+[Service]
+ExecStart=/bin/sleep infinity
+
+[Install]
+WantedBy=multi-user.target

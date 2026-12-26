@@ -1,0 +1,21 @@
+// What the manager of a field processor may do (ADR 0021): start, stop and restart its services, and
+// restart the machine. For /etc/polkit-1/rules.d. Name here every unit that fp-manager.conf lists.
+polkit.addRule(function (action, subject) {
+  if (subject.user !== "caudalis-manager") return polkit.Result.NOT_HANDLED;
+  var units = [
+    "caudalis-fp-agent.service",
+    "caudalis-cabinet-nats.service",
+    "caudalis-driver-rta.service",
+    "caudalis-driver-ntcip.service",
+    "caudalis-driver-sample.service",
+  ];
+  if (action.id === "org.freedesktop.systemd1.manage-units") {
+    var verb = action.lookup("verb");
+    var known = units.indexOf(action.lookup("unit")) >= 0;
+    if (known && ["start", "stop", "restart"].indexOf(verb) >= 0) return polkit.Result.YES;
+  }
+  if (action.id === "org.freedesktop.login1.reboot") return polkit.Result.YES;
+  // Somebody else may be logged in for a repair. It restarts all the same: a site has asked for it.
+  if (action.id === "org.freedesktop.login1.reboot-multiple-sessions") return polkit.Result.YES;
+  return polkit.Result.NO;
+});
