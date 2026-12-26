@@ -12,5 +12,6 @@ d /etc/caudalis/tls/probe 0750 root caudalis -
 d /etc/caudalis/tls/bus 0700 root root -
 d /etc/caudalis/tls/driver-sample 0700 root root -
 d /etc/caudalis/tls/driver-rta 0700 root root -
+d /etc/caudalis/tls/driver-ntcip 0700 root root -
 d /etc/caudalis/tls/admin 0700 root root -
 d /etc/caudalis/tls/etcd 0700 root root -

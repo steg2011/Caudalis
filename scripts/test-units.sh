@@ -54,7 +54,7 @@ for image in nats etcd; do
 done
 
 # See deploy/README.md: without this, a broken file of the operating system cuts them off.
-for file in deploy/systemd/caudalis-{node,fp-agent}.service deploy/config/driver-{sample,rta}.env; do
+for file in deploy/systemd/caudalis-{node,fp-agent}.service deploy/config/driver-{sample,rta,ntcip}.env; do
   grep -qE 'SSL_CERT_FILE=.*/ca\.pem$' "$file" || fail "$file does not set SSL_CERT_FILE"
 done
 

@@ -75,8 +75,10 @@ their name.
 - `ui` the operator interface, in TypeScript. It works out no plan itself.
 - `crates/probe` the availability probe `caudalis-probe`.
 - `crates/rta-controller` simulated signs that speak the RTA protocol. It shares no code with the driver.
+- `crates/ntcip-controller` simulated signs that speak NTCIP 1203. It shares no code with the driver.
 - `plugins/sample-sign` a sample driver. Each driver and integration is its own process.
 - `plugins/rta-sign` the driver for signs with the RTA protocol, the program `caudalis-rta-sign`.
+- `plugins/ntcip-dms` the driver for signs with NTCIP 1203, the program `caudalis-ntcip-dms`.
 - `deploy/` configuration, systemd units, Quadlet files and the lab in Docker.
 - `docs/runbooks/` what to do when something is wrong. A test compares the names in them with the code.
 - `specs/` one spec per feature.

@@ -1,15 +1,20 @@
-//! The simulated sign controllers behind the RTA driver (spec 039). The driver is the one for real signs, on a line in
-//! memory.
+//! The simulated sign controllers behind the RTA driver (spec 039) and the NTCIP driver (spec 040). The drivers are the
+//! ones for real signs, on a line in memory.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
+use std::net::Ipv4Addr;
 use std::rc::Rc;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use caudalis_fp_agent::{ControllerRejection, DeviceKind, SignDriver};
 use caudalis_host::{Clock, random};
+use caudalis_ntcip_controller as ntcip;
+use caudalis_ntcip_dms as ntcip_dms;
+use caudalis_plugin_sdk as plugin_sdk;
 use caudalis_proto::demo::{Packet, SignFace};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::{DeviceId, Uptime};
@@ -28,23 +33,69 @@ const WITHIN: Duration = Duration::from_millis(200);
 const PACKETS: usize = 8;
 /// The display driver of the sign has failed (TSI-SP-003 5.0, C.2).
 const DARK: u8 = 0x11;
+/// The bit of a power failure (NTCIP 1203, 5.11.2.1.1).
+const POWER: u8 = 2;
+
+/// What the signs of the demonstration speak.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Protocol {
+    /// The RTA protocol (spec 039).
+    Rta,
+    /// NTCIP 1203 (spec 040).
+    Ntcip,
+    /// The message signs speak NTCIP, and all others the RTA protocol.
+    #[default]
+    Mixed,
+}
+
+impl FromStr for Protocol {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        match name {
+            "rta" => Ok(Protocol::Rta),
+            "ntcip" => Ok(Protocol::Ntcip),
+            "mixed" => Ok(Protocol::Mixed),
+            _ => Err(format!("{name} is not rta, ntcip or mixed")),
+        }
+    }
+}
+
+impl Protocol {
+    fn is_ntcip(self, kind: DeviceKind) -> bool {
+        self == Protocol::Ntcip || self == Protocol::Mixed && kind == DeviceKind::Message
+    }
+}
+
+enum Simulated {
+    Rta(Controller),
+    Ntcip(ntcip::Controller),
+}
 
 struct Cabinet {
-    controller: Controller,
+    controller: Simulated,
     packets: VecDeque<Packet>,
 }
 
 impl Cabinet {
-    fn note(&mut self, sent: bool, bytes: &[u8]) {
+    fn new(controller: Simulated) -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Self {
+            controller,
+            packets: VecDeque::new(),
+        }))
+    }
+
+    fn note(&mut self, sent: bool, text: String) {
+        if self.packets.len() == PACKETS {
+            self.packets.pop_front();
+        }
+        self.packets.push_back(Packet { sent, text });
+    }
+
+    fn note_rta(&mut self, sent: bool, bytes: &[u8]) {
         // Each packet ends with ETX.
         for packet in bytes.split_inclusive(|byte| *byte == 3) {
-            if self.packets.len() == PACKETS {
-                self.packets.pop_front();
-            }
-            self.packets.push_back(Packet {
-                sent,
-                text: printed(packet),
-            });
+            self.note(sent, printed(packet));
         }
     }
 }
@@ -61,7 +112,7 @@ fn printed(packet: &[u8]) -> String {
     named.collect()
 }
 
-/// The line from the driver to a controller.
+/// The line from the driver to a controller with the RTA protocol.
 struct Wire {
     cabinet: Rc<RefCell<Cabinet>>,
     clock: Arc<dyn Clock>,
@@ -71,9 +122,12 @@ struct Wire {
 impl Line for Wire {
     fn send(&mut self, bytes: &[u8], _: Duration) -> io::Result<()> {
         let cabinet = &mut *self.cabinet.borrow_mut();
-        let answer = cabinet.controller.receive(self.clock.now(), bytes);
-        cabinet.note(true, bytes);
-        cabinet.note(false, &answer);
+        let Simulated::Rta(controller) = &mut cabinet.controller else {
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        };
+        let answer = controller.receive(self.clock.now(), bytes);
+        cabinet.note_rta(true, bytes);
+        cabinet.note_rta(false, &answer);
         self.inbox.extend(answer);
         Ok(())
     }
@@ -84,6 +138,37 @@ impl Line for Wire {
 
     fn reset(&mut self) {
         self.inbox.clear();
+    }
+}
+
+/// The line from the driver to a sign that speaks NTCIP.
+struct Datagrams {
+    cabinet: Rc<RefCell<Cabinet>>,
+    clock: Arc<dyn Clock>,
+    inbox: VecDeque<Vec<u8>>,
+}
+
+impl ntcip_dms::Line for Datagrams {
+    fn send(&mut self, datagram: &[u8]) -> io::Result<()> {
+        let cabinet = &mut *self.cabinet.borrow_mut();
+        let Simulated::Ntcip(controller) = &mut cabinet.controller else {
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        };
+        let answer = controller.receive(self.clock.now(), datagram);
+        cabinet.note(true, ntcip_dms::describe(datagram).unwrap_or_default());
+        if let Some(answer) = answer {
+            cabinet.note(false, ntcip_dms::describe(&answer).unwrap_or_default());
+            self.inbox.push_back(answer);
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, _: Duration) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.inbox.pop_front())
+    }
+
+    fn address(&self) -> Ipv4Addr {
+        Ipv4Addr::LOCALHOST
     }
 }
 
@@ -100,6 +185,8 @@ struct Place {
 #[derive(Clone)]
 pub(crate) struct Controllers {
     places: Rc<BTreeMap<DeviceId, Place>>,
+    /// Signs with NTCIP that are dark.
+    dark: Rc<RefCell<BTreeSet<DeviceId>>>,
     clock: Arc<dyn Clock>,
 }
 
@@ -113,23 +200,27 @@ fn controller_of(device: &DeviceId, kind: DeviceKind) -> &str {
 }
 
 impl Controllers {
-    /// Puts a controller with the RTA protocol behind every sign.
-    pub fn connect(world: &mut World, clock: &Arc<dyn Clock>) -> Self {
+    /// Puts a controller behind every sign.
+    pub fn connect(world: &mut World, clock: &Arc<dyn Clock>, protocol: Protocol) -> Self {
         let mut places = BTreeMap::new();
         world.drive_through(|_, devices| {
             let mut groups: BTreeMap<&str, Vec<(&DeviceId, DeviceKind)>> = BTreeMap::new();
-            for (device, config) in devices {
-                let group = groups
-                    .entry(controller_of(device, config.kind))
-                    .or_default();
-                group.push((device, config.kind));
-            }
             let mut driver = Driver {
                 stations: Vec::new(),
                 signs: BTreeMap::new(),
                 due: BTreeMap::new(),
                 clock: clock.clone(),
             };
+            for (device, config) in devices {
+                if protocol.is_ntcip(config.kind) {
+                    places.insert(device.clone(), driver.add_ntcip(device, config.kind));
+                    continue;
+                }
+                let group = groups
+                    .entry(controller_of(device, config.kind))
+                    .or_default();
+                group.push((device, config.kind));
+            }
             for (address, (name, signs)) in (1..).zip(groups) {
                 let (mut models, mut configs) = (Vec::new(), BTreeMap::new());
                 for (number, (device, kind)) in (1..).zip(&signs) {
@@ -163,20 +254,14 @@ impl Controllers {
                     signs: models,
                     session_timeout: Duration::from_secs(120),
                 };
-                let cabinet = Rc::new(RefCell::new(Cabinet {
-                    controller: Controller::new(controller, random()),
-                    packets: VecDeque::new(),
-                }));
+                let controller = Controller::new(controller, random());
+                let cabinet = Cabinet::new(Simulated::Rta(controller));
                 for (number, (device, kind)) in (1..).zip(&signs) {
                     let place = Place {
                         name: name.to_owned(),
                         cabinet: cabinet.clone(),
                         number,
-                        kind: match kind {
-                            DeviceKind::Speed => "VSS",
-                            DeviceKind::Lane => "LUMS",
-                            DeviceKind::Message => "VMS",
-                        },
+                        kind: name_of(*kind),
                     };
                     places.insert((*device).clone(), place);
                     driver
@@ -197,7 +282,7 @@ impl Controllers {
                     inbox: Vec::new(),
                 };
                 driver.stations.push(Driven {
-                    station: RefCell::new(Station::new(config, line, clock.clone())),
+                    station: RefCell::new(Box::new(Station::new(config, line, clock.clone()))),
                     asked: Cell::new(None),
                 });
             }
@@ -205,6 +290,7 @@ impl Controllers {
         });
         Self {
             places: Rc::new(places),
+            dark: Rc::default(),
             clock: clock.clone(),
         }
     }
@@ -212,9 +298,21 @@ impl Controllers {
     /// The display of a sign fails, or is repaired. Its controller notices.
     pub fn set_dark(&self, sign: &DeviceId, dark: bool) {
         if let Some(place) = self.places.get(sign) {
-            let code = if dark { DARK } else { 0 };
-            let controller = &mut place.cabinet.borrow_mut().controller;
-            controller.set_fault(place.number, code, self.clock.now());
+            match &mut place.cabinet.borrow_mut().controller {
+                Simulated::Rta(controller) => {
+                    let code = if dark { DARK } else { 0 };
+                    controller.set_fault(place.number, code, self.clock.now());
+                }
+                Simulated::Ntcip(controller) => {
+                    controller.set_error(POWER, dark);
+                    let mut signs = self.dark.borrow_mut();
+                    if dark {
+                        signs.insert(sign.clone());
+                    } else {
+                        signs.remove(sign);
+                    }
+                }
+            }
         }
     }
 
@@ -222,25 +320,50 @@ impl Controllers {
         let place = self.places.get(sign)?;
         let cabinet = place.cabinet.borrow();
         let now = self.clock.now();
-        let face = cabinet.controller.face(place.number, now)?;
-        Some(SignFace {
+        let mut shown = SignFace {
             controller: place.name.clone(),
-            address: cabinet.controller.config().address.into(),
-            number: place.number.into(),
             kind: place.kind.to_owned(),
-            online: cabinet.controller.online(now),
-            rows: face.rows.into(),
-            columns: face.columns.into(),
-            pixels: face.pixels.into(),
-            lines: face.lines,
-            ring: face.annulus != Annulus::Off,
             packets: cabinet.packets.iter().cloned().collect(),
-        })
+            ..SignFace::default()
+        };
+        match &cabinet.controller {
+            Simulated::Rta(controller) => {
+                let face = controller.face(place.number, now)?;
+                shown.protocol = "RTA".to_owned();
+                shown.address = controller.config().address.into();
+                shown.number = place.number.into();
+                shown.online = controller.online(now);
+                (shown.rows, shown.columns) = (face.rows.into(), face.columns.into());
+                shown.pixels = face.pixels.into();
+                shown.lines = face.lines;
+                shown.ring = face.annulus != Annulus::Off;
+            }
+            Simulated::Ntcip(controller) => {
+                shown.protocol = "NTCIP".to_owned();
+                // It has no sessions: it is there or it is not.
+                shown.online = true;
+                if !self.dark.borrow().contains(sign) {
+                    let face = controller.face(now);
+                    (shown.rows, shown.columns) = (face.rows.into(), face.columns.into());
+                    shown.pixels = face.pixels.into();
+                    shown.lines = face.lines;
+                }
+            }
+        }
+        Some(shown)
+    }
+}
+
+fn name_of(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Speed => "VSS",
+        DeviceKind::Lane => "LUMS",
+        DeviceKind::Message => "VMS",
     }
 }
 
 struct Driven {
-    station: RefCell<Station<Wire>>,
+    station: RefCell<Box<dyn plugin_sdk::Controller>>,
     /// When its controller was last asked how it is.
     asked: Cell<Option<Uptime>>,
 }
@@ -252,6 +375,69 @@ struct Driver {
     /// What each sign should show, whatever became of it when it was asked.
     due: BTreeMap<DeviceId, OutputValue>,
     clock: Arc<dyn Clock>,
+}
+
+impl Driver {
+    /// Adds a sign that speaks NTCIP, with a controller of its own.
+    fn add_ntcip(&mut self, device: &DeviceId, kind: DeviceKind) -> Place {
+        let (rows, columns) = (PIXELS.into(), PIXELS.into());
+        let (model, driven) = match kind {
+            DeviceKind::Speed => (
+                ntcip::Model::Vss { rows, columns },
+                ntcip_dms::Kind::Speed { rows, columns },
+            ),
+            DeviceKind::Lane => (
+                ntcip::Model::Lums { rows, columns },
+                ntcip_dms::Kind::Lane { rows, columns },
+            ),
+            DeviceKind::Message => {
+                let (lines, columns) = (LINES.into(), CHARACTERS.into());
+                (
+                    ntcip::Model::Vms { lines, columns },
+                    ntcip_dms::Kind::Message { lines, columns },
+                )
+            }
+        };
+        let community = format!("{:016x}", random());
+        let controller = ntcip::ControllerConfig {
+            model,
+            community: community.clone(),
+            volatile_messages: 20,
+            changeable_messages: 0,
+            graphics: 20,
+            graphic_block: 1_000,
+            busy: Duration::ZERO,
+            colours: ntcip::Colours::Classic,
+        };
+        let controller = ntcip::Controller::new(controller, random());
+        let cabinet = Cabinet::new(Simulated::Ntcip(controller));
+        let line = Datagrams {
+            cabinet: cabinet.clone(),
+            clock: self.clock.clone(),
+            inbox: VecDeque::new(),
+        };
+        let config = ntcip_dms::SignConfig {
+            device: device.clone(),
+            kind: driven,
+            community,
+            memory: ntcip_dms::Memory::Volatile,
+            messages: 1..=20,
+            graphics: 1..=20,
+            answer_within: Duration::from_millis(1),
+        };
+        let station = ntcip_dms::Station::new(config, line, self.clock.clone(), random());
+        self.signs.insert(device.clone(), self.stations.len());
+        self.stations.push(Driven {
+            station: RefCell::new(Box::new(station)),
+            asked: Cell::new(None),
+        });
+        Place {
+            name: device.to_string(),
+            cabinet,
+            number: 0,
+            kind: name_of(kind),
+        }
+    }
 }
 
 impl SignDriver for Driver {

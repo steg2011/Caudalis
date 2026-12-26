@@ -9,6 +9,7 @@ mod faults;
 mod pages;
 mod site;
 
+pub use controllers::Protocol;
 pub use faults::NotDone;
 pub use pages::pages;
 pub use site::Demo;

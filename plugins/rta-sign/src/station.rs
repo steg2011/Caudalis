@@ -451,7 +451,7 @@ impl<L: Line> Station<L> {
     }
 }
 
-impl<L: Line + Send + 'static> Controller for Station<L> {
+impl<L: Line> Controller for Station<L> {
     fn show(
         &mut self,
         device: &DeviceId,

@@ -26,7 +26,7 @@ struct Request {
 }
 
 /// One controller and its signs. Every call waits for the line, but for no longer than until the time it is told.
-pub trait Controller: Send + 'static {
+pub trait Controller {
     /// Has a sign show a value, and returns once the controller says that it does.
     fn show(
         &mut self,
@@ -58,7 +58,10 @@ pub struct Controllers {
 
 impl Controllers {
     /// Begins to talk to the controllers. It changes no display.
-    pub fn start<C: Controller>(controllers: Vec<C>, clock: Arc<dyn Clock>) -> io::Result<Self> {
+    pub fn start<C: Controller + Send + 'static>(
+        controllers: Vec<C>,
+        clock: Arc<dyn Clock>,
+    ) -> io::Result<Self> {
         let mut driver = Self {
             views: Vec::new(),
             signs: BTreeMap::new(),

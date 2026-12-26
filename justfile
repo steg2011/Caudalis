@@ -3,7 +3,7 @@
 export PATH := env("CARGO_HOME", env("HOME") / ".cargo") / "bin" + ":" + env("PATH")
 
 # Turns on the tests that need Docker.
-docker := "caudalis-integration/docker,caudalis-integration/lab,caudalis-sample-sign/docker,caudalis-rta-sign/docker"
+docker := "caudalis-integration/docker,caudalis-integration/lab,caudalis-sample-sign/docker,caudalis-rta-sign/docker,caudalis-ntcip-dms/docker"
 
 _default:
     @just --list
@@ -30,7 +30,7 @@ _test:
 arm:
     #!/usr/bin/env bash
     set -euo pipefail
-    target=(--locked --target aarch64-unknown-linux-musl -p caudalis-fp-agent -p caudalis-sample-sign -p caudalis-rta-sign)
+    target=(--locked --target aarch64-unknown-linux-musl -p caudalis-fp-agent -p caudalis-sample-sign -p caudalis-rta-sign -p caudalis-ntcip-dms)
     cargo build --release "${target[@]}"
     if [ "$(uname -m)" != aarch64 ]; then
       export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64-static
@@ -47,7 +47,7 @@ sim-replay seed scenario="random":
 
 # Slow tier against real etcd and NATS. Needs Docker.
 integration:
-    cargo nextest run --locked --no-fail-fast -p caudalis-integration -p caudalis-sample-sign -p caudalis-rta-sign --features {{docker}} -E 'not binary(compose)'
+    cargo nextest run --locked --no-fail-fast -p caudalis-integration -p caudalis-sample-sign -p caudalis-rta-sign -p caudalis-ntcip-dms --features {{docker}} -E 'not binary(compose)'
 
 # So many field processors lose their sites at once and come back. Needs Docker and the whole machine:
 # 4 cores for 5,000 with the site in control, and 8 or more with both sites.
@@ -97,8 +97,8 @@ ui:
     npm run build
 
 # The operator interface on the simulated motorways of Adelaide, for trying it. Prints the link to open.
-demo address="127.0.0.1:8080": ui
-    cargo run --release --locked -p caudalis-demo -- {{address}}
+demo address="127.0.0.1:8080" protocol="mixed": ui
+    cargo run --release --locked -p caudalis-demo -- {{address}} {{protocol}}
 
 _hooks:
     scripts/test-claude-hooks.sh
