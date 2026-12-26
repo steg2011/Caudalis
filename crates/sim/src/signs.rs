@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::rc::Rc;
 
 use caudalis_fp_agent::{
@@ -24,6 +25,21 @@ struct SignState {
     /// Signs that have failed.
     dark: BTreeSet<DeviceId>,
     crash: Crash,
+    /// What else has to show it, such as a real driver with a simulated controller behind it.
+    through: Through,
+}
+
+#[derive(Default)]
+struct Through(Option<Box<dyn SignDriver>>);
+
+impl fmt::Debug for Through {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "a driver"
+        } else {
+            "nothing"
+        })
+    }
 }
 
 /// Something a sign controller did.
@@ -48,6 +64,15 @@ impl SimSigns {
     /// What a sign shows. `None` if it has never been told to show anything.
     pub fn showing(&self, device: &str) -> Option<OutputValue> {
         self.0.borrow().showing.get(device).cloned()
+    }
+
+    /// Has a driver show everything from now on, beginning with what the signs show now. What it refuses is refused.
+    pub fn drive_through(&self, mut driver: Box<dyn SignDriver>) {
+        let state = &mut *self.0.borrow_mut();
+        for (device, value) in &state.showing {
+            driver.expect(device, value);
+        }
+        state.through.0 = Some(driver);
     }
 
     /// Makes the agent die at its next call to a controller: after it has saved a command,
@@ -156,6 +181,13 @@ impl SignDriver for SimSigns {
             signs.changes.push(refused);
             return Err(ControllerRejection::Refused(reason));
         }
+        if let Some(driver) = &mut signs.through.0
+            && let Err(rejection) = driver.show(device, value)
+        {
+            let refused = SignChange::Refused(device.clone(), value.clone());
+            signs.changes.push(refused);
+            return Err(rejection);
+        }
         if signs.showing.get(device) != Some(value) {
             signs.showing.insert(device.clone(), value.clone());
             let showed = SignChange::Showed(device.clone(), value.clone());
@@ -164,8 +196,16 @@ impl SignDriver for SimSigns {
         Ok(())
     }
 
+    fn expect(&mut self, device: &DeviceId, value: &OutputValue) {
+        if let Some(driver) = &mut self.0.borrow_mut().through.0 {
+            driver.expect(device, value);
+        }
+    }
+
     fn healthy(&self, device: &DeviceId) -> bool {
-        !self.0.borrow().dark.contains(device)
+        let signs = self.0.borrow();
+        let driver = signs.through.0.as_ref();
+        !signs.dark.contains(device) && driver.is_none_or(|driver| driver.healthy(device))
     }
 }
 

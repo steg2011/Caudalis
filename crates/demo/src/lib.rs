@@ -4,6 +4,7 @@
 //! What belongs here: running the simulator by the clock, serving files, and breaking parts of the
 //! simulation on request. What does not: anything that decides what a sign shows.
 
+mod controllers;
 mod faults;
 mod pages;
 mod site;

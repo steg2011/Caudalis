@@ -8,7 +8,8 @@ use caudalis_core::{
     ReplicaConfig, RoadSource, Setting, SiteConfig, SiteCore, Source,
 };
 use caudalis_fp_agent::{
-    ALGORITHM_HOLD, Agent, AgentConfig, CLAIM_HOLD, DeviceConfig, DeviceKind, Reading, Stations,
+    ALGORITHM_HOLD, Agent, AgentConfig, CLAIM_HOLD, DeviceConfig, DeviceKind, Reading, SignDriver,
+    Stations,
 };
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId, to_keep};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreOutcome, StoreReply, StoreRequest};
@@ -977,6 +978,20 @@ impl World {
             });
         }
         self.agent_acted(&field);
+    }
+
+    /// Has a driver show everything on the signs of each field processor. For the demonstration.
+    pub fn drive_through(
+        &mut self,
+        mut driver: impl FnMut(
+            &FieldProcessorId,
+            &BTreeMap<DeviceId, DeviceConfig>,
+        ) -> Box<dyn SignDriver>,
+    ) {
+        for field in self.fields.values() {
+            let driver = driver(&field.config.id, &field.config.devices);
+            field.signs.drive_through(driver);
+        }
     }
 
     /// Makes a sign controller refuse every new frame, or stop refusing.

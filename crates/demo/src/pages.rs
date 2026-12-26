@@ -8,6 +8,7 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, H
 use axum::routing::{MethodFilter, on};
 use bytes::Bytes;
 use caudalis_api::to_json;
+use caudalis_proto::DeviceId;
 
 use crate::{Demo, NotDone};
 
@@ -61,6 +62,16 @@ pub fn pages(demo: Demo, interface: &Path) -> io::Result<Router> {
             Err(_) => StatusCode::SERVICE_UNAVAILABLE,
         }
     };
+    let face = {
+        let demo = demo.clone();
+        async move |Named(sign): Named<String>| {
+            let shown = demo.sign_face(DeviceId::new(sign)).await;
+            let shown = shown.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            let json = to_json(&shown.ok_or(StatusCode::NOT_FOUND)?);
+            let json = json.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            Ok::<_, StatusCode>(([(CONTENT_TYPE, "application/json")], json))
+        }
+    };
     let simulation = async move || {
         let shown = demo.simulation().await.ok();
         let json = shown.and_then(|shown| to_json(&shown).ok());
@@ -73,6 +84,7 @@ pub fn pages(demo: Demo, interface: &Path) -> io::Result<Router> {
         on(MethodFilter::GET, async || StatusCode::NO_CONTENT),
     );
     let router = router.route("/demo/simulation", on(MethodFilter::GET, simulation));
+    let router = router.route("/demo/signs/{sign}", on(MethodFilter::GET, face));
     let router = router.route("/demo/faults", on(MethodFilter::DELETE, repair));
     Ok(router.route("/demo/faults/{part}/{fault}", fault))
 }

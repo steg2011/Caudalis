@@ -1,0 +1,33 @@
+# The driver for signs with the RTA protocol. For a cabinet that has such signs.
+[Unit]
+Description=Caudalis driver: RTA signs
+Wants=caudalis-cabinet-nats.service
+After=caudalis-cabinet-nats.service
+StartLimitIntervalSec=0
+
+[Container]
+Image=registry.example.net/caudalis/rta-sign:0.1.0
+ContainerName=caudalis-driver-rta
+EnvironmentFile=/etc/caudalis/driver-rta.env
+# Its controllers. The file has secrets in it.
+Volume=/etc/caudalis/rta-sign.conf:/rta-sign.conf:ro
+# Its certificate and key, and whom it trusts.
+Volume=/etc/caudalis/tls/driver-rta:/tls:ro
+Network=host
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=always
+# Soon at first, and less often if it goes on crashing.
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+# Whatever is wrong with a plugin, the agent beside it needs room (ADR 0010).
+MemoryMax=128M
+TasksMax=64
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

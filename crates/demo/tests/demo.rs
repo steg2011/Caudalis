@@ -1,7 +1,7 @@
 //! Spec 028: an operator tries the demonstration.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use caudalis_proto::api::{
     AdjustIncident, ChangeGroup, Confirm, Confirmed, Done, Layout, OverrideWarnings, PlanProgress,
     Proposal, ReportIncident, Road, RoadChanged, View, Working,
 };
-use caudalis_proto::demo::Simulation;
+use caudalis_proto::demo::{SignFace, Simulation};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::log::IncidentKind;
@@ -225,6 +225,65 @@ async fn simulation(address: &str) -> Simulation {
     // The answer may come in chunks.
     let body = &body[body.find('{').unwrap()..=body.rfind('}').unwrap()];
     from_json(body.as_bytes()).unwrap()
+}
+
+/// What somebody in front of a sign sees.
+async fn face(address: &str, sign: &str) -> SignFace {
+    let answer = stranger(address, "GET", &format!("/demo/signs/{sign}"))
+        .await
+        .1;
+    let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+    let body = &body[body.find('{').unwrap()..=body.rfind('}').unwrap()];
+    from_json(body.as_bytes()).unwrap()
+}
+
+/// Spec 039, AC8: what the plan says is lit on the signs, by way of the driver and the protocol.
+#[tokio::test]
+async fn the_signs_speak_the_rta_protocol() {
+    let (_api, address, kim) = start("rta").await;
+    let dark = |face: &SignFace| face.pixels.iter().all(|pixel| *pixel == 0);
+    let usual = face(&address, "LUMS-6409-1").await;
+    assert!(usual.online && usual.ring && !dark(&usual), "{usual:?}");
+    assert_eq!((usual.kind.as_str(), usual.number), ("LUMS", 1));
+
+    let incident = ReportIncident {
+        incident_id: "i1".into(),
+        corridor: "sef-inbound".into(),
+        kind: IncidentKind::Accident.into(),
+        position_m: 68_740,
+        blocked_lanes: vec![1],
+    };
+    let proposal: Proposal = kim.post("/v1/incidents", &incident).await.unwrap();
+    let path = format!("/v1/proposals/{}/confirm", proposal.proposal_id);
+    let _: Confirmed = kim.post(&path, &Confirm::default()).await.unwrap();
+    wait(&kim, "the plan is on the signs", |view| {
+        let mut plans = view.plans.iter();
+        plans.any(|p| p.progress() == PlanProgress::Applied)
+    })
+    .await;
+    // A red cross over the lane, and 40 with its ring beside it.
+    let cross = face(&address, "LUMS-6409-1").await;
+    let colours: BTreeSet<u8> = cross.pixels.iter().copied().collect();
+    assert!(!cross.ring && colours == [0, 1].into(), "{colours:?}");
+    let slow = face(&address, "LUMS-6409-2").await;
+    assert!(slow.ring && slow.pixels != usual.pixels && !dark(&slow));
+    let text = proposal.signs.iter().find_map(|sign| {
+        let Some(Value::Text(text)) = sign.value.as_ref()?.value.clone() else {
+            return None;
+        };
+        Some((sign.device_id.clone(), text))
+    });
+    let (sign, text) = text.unwrap();
+    let words = face(&address, &sign).await.lines.join(" ");
+    let words: Vec<_> = words.split_whitespace().collect();
+    assert_eq!(words, text.split_whitespace().collect::<Vec<_>>());
+
+    // The display of one fails, and its controller says so.
+    let fault = "/demo/faults/LUMS-6409-2/dark";
+    assert_eq!(stranger(&address, "PUT", fault).await.0, 204);
+    assert!(dark(&face(&address, "LUMS-6409-2").await));
+    let missing = stranger(&address, "GET", "/demo/signs/other").await.0;
+    assert_eq!(missing, 404);
 }
 
 fn active(simulation: &Simulation) -> Vec<(String, String)> {

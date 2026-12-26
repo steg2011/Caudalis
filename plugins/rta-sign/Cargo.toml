@@ -1,0 +1,32 @@
+[package]
+name = "caudalis-rta-sign"
+description = "The driver for signs that speak the RTA protocol, TSI-SP-003"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# These tests need Docker. `just integration` turns this on.
+docker = []
+
+[dependencies]
+caudalis-host.workspace = true
+caudalis-plugin-sdk.workspace = true
+caudalis-proto.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+tracing.workspace = true
+
+[dev-dependencies]
+caudalis-integration.workspace = true
+caudalis-rta-controller.workspace = true
+proptest.workspace = true
+
+[[test]]
+name = "process"
+required-features = ["docker"]

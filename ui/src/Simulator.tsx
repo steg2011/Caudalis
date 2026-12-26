@@ -1,6 +1,7 @@
 // What fails in the demonstration. The platform has no part in this page, so it works when no server does.
 
 import { useCallback, useState } from "react";
+import { Controller } from "./Controller";
 import { useEvery } from "./App";
 import { type Part, type Simulation, repairAll, setFault, simulation } from "./api";
 
@@ -18,13 +19,14 @@ const GROUPS: [Part["kind"], string, string][] = [
   ["server", "Servers", "Two at each site, and a witness that breaks a tie between the sites."],
   ["link", "Network links", "Between the sites, to the witness, and from each site to each field processor."],
   ["cabinet", "Field processors", "Each drives the signs near it. Signs keep what they show while one is off."],
-  ["sign", "Signs", "A fault of the sign itself, or somebody who works at it."],
+  ["sign", "Signs", "A fault of the sign itself, or somebody who works at it. Select a name to see the sign and its controller."],
 ];
 
 export function Simulator() {
   const [now, setNow] = useState<Simulation>();
   const [note, setNote] = useState("");
   const [find, setFind] = useState("");
+  const [open, setOpen] = useState<string>();
   const look = useCallback(async () => {
     try {
       setNow(await simulation());
@@ -82,6 +84,7 @@ export function Simulator() {
           </p>
         )}
       </section>
+      {open && <Controller key={open} sign={open} close={() => setOpen(undefined)} />}
       {GROUPS.map(([kind, title, about]) => {
         const parts = now.parts.filter((part) => part.kind === kind);
         const shown = kind === "sign" ? parts.filter(matches) : parts;
@@ -116,7 +119,13 @@ export function Simulator() {
                     return (
                       <tr key={part.name}>
                         <td>
-                          <b>{part.name}</b>
+                          {kind === "sign" ? (
+                            <button type="button" className="link" onClick={() => setOpen(part.name)}>
+                              {part.name}
+                            </button>
+                          ) : (
+                            <b>{part.name}</b>
+                          )}
                         </td>
                         <td>{part.place}</td>
                         <td>

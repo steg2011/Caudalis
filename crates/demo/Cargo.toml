@@ -20,6 +20,8 @@ caudalis-host.workspace = true
 caudalis-node.workspace = true
 caudalis-noded.workspace = true
 caudalis-proto.workspace = true
+caudalis-rta-controller.workspace = true
+caudalis-rta-sign.workspace = true
 caudalis-sim.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 

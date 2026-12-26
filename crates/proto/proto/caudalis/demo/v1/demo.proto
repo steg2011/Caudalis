@@ -20,6 +20,36 @@ message Part {
   repeated Fault faults = 4;
 }
 
+// GET /demo/signs/{sign}: what somebody in front of a sign sees, and what went over the line to its controller
+// (spec 039).
+message SignFace {
+  // The simulated controller and its address in the RTA protocol, and the number of the sign there.
+  string controller = 1;
+  uint32 address = 2;
+  uint32 number = 3;
+  // `VMS`, `LUMS` or `VSS`.
+  string kind = 4;
+  // The driver has a session with it.
+  bool online = 5;
+  uint32 rows = 6;
+  uint32 columns = 7;
+  // One byte for each pixel in reading order, a colour code of the protocol. Zero is off. Empty for text.
+  bytes pixels = 8;
+  // The lines of text.
+  repeated string lines = 9;
+  // The red ring around a speed is on.
+  bool ring = 10;
+  // The last packets, oldest first.
+  repeated Packet packets = 11;
+}
+
+message Packet {
+  // From the driver to the controller, or back.
+  bool sent = 1;
+  // As it is on the line, with the control characters by name.
+  string text = 2;
+}
+
 message Fault {
   // `off`, `bus`, `disk`, `cut`, `dark`, `refuses` or `local`.
   string name = 1;
