@@ -87,7 +87,11 @@ on, as spec 039 does for the RTA protocol.
 
 ## Handoff
 
-- **Done:** nothing yet.
-- **Next:** step 1.
-- **Failing:** nothing.
+- **Done:** step 1, on this branch. The RTA driver passes its tests on the shared code.
+- **Written, and not tested:** the driver in `plugins/ntcip-dms` and its tests, the choice of protocol in the demonstration, and the
+  deployment files. The driver compiles.
+- **Next:** the simulated signs in `crates/ntcip-controller`, which another agent is writing from the document. Then run the tests of
+  the driver and of the demonstration for the first time.
+- **Failing:** `just check`. The workspace does not compile, because `crates/ntcip-controller/src/lib.rs` names modules that are not
+  written yet (`activation`, `controller`, `messages`, `mib`, `read`, `requests`, `write`). None of it is committed.
 - **Blocked:** nothing.
