@@ -130,7 +130,9 @@ fn there_are_as_many_lanes_as_on_the_ground() {
     assert_eq!(lanes("nsm-northbound", &back), [2, 3, 3, 3]);
     // Before and after Reynella.
     assert_eq!(lanes("sx-southbound", &[5_000, 15_000]), [3, 2]);
-    assert_eq!(lanes("sx-northbound", &[5_000, 15_000]), [2, 3]);
+    // Northbound the fourth begins at Majors Road, as the owner says.
+    let places = [5_000, 13_000, 14_500, 14_520, 18_300, 18_500];
+    assert_eq!(lanes("sx-northbound", &places), [2, 3, 3, 4, 4, 2]);
     for (id, corridor) in &road.corridors {
         for gantry in corridor.gantries.iter().filter(|g| !g.lanes.is_empty()) {
             let signs: Vec<_> = gantry.lanes.keys().copied().collect();

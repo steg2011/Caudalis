@@ -598,7 +598,8 @@ value it takes one from the configuration.
   to the River Torrens, the Southern Expressway, the Port River Expressway with the Salisbury Highway, and the other roads of Adelaide with
   published signs. The demonstration runs on it. The lab and the random runs stay on the freeway.
 - **Accept or change:** ADR 0019 is Proposed.
-- **Confirm, provisional:** 038 A6, the lanes. Above all the Southern Expressway northbound from Reynella: the department planned four, and the road has three.
+- **Confirm, provisional:** 038 A6, the lanes.
+- **Decided** by the owner: the Southern Expressway northbound has three lanes from Reynella to Majors Road and then four (pull request 51).
 - **Confirm, provisional:** 038 A5. `FORCED` in `data/adelaide/build.py` lists the signs that are not on the road whose number they have, with the reason. The
   least certain are sites 556 to 558 at Croydon, 668 at Bedford Park, and 801 and 802 in the O-Bahn tunnel.
 - **Confirm:** 038 A7. VSS 477 to 481 are taken for three signs each, and 221 and 222 for two, from their remarks.

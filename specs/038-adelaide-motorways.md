@@ -44,7 +44,8 @@ Not in scope: the tunnels between the River Torrens and Darlington, which are be
   | Regency Road to River Torrens | 3 | The department, and "3 signs" at ten sites |
   | At the River Torrens, for 300 to 600 m | 2 | Assumption: the ramps to South Road take the others |
   | Southern Expressway, southbound | 3 to Reynella, then 2. 4 for 700 m and 2 for 700 m at Darlington | The department. Darlington: assumption |
-  | Southern Expressway, northbound | 2 to Reynella, then 3. 2, then 5, 4 and 3 at Darlington | The department planned **4** from Reynella. The map has 3. To confirm |
+  | Southern Expressway, northbound | 2 to Reynella, 3 to Majors Road, then 4 to the exit at Bedford Park | The owner, on 26 December 2026. That the fourth begins where the ramp from Majors Road joins, and ends at Bedford Park, is an assumption |
+  | Southern Expressway, northbound at Darlington | 2, then 5, 4 and 3 | Assumption |
   | Port River Expressway, Salisbury Highway | 2, and 4 westbound from Wingfield to Hanson Road | Assumption |
   | Port Wakefield Road | 2 north of Mawson Lakes, then 3 | Assumption |
   | Port Road | 3 | Assumption |
@@ -93,4 +94,4 @@ Not in scope: the tunnels between the River Torrens and Darlington, which are be
 - **Next:** nothing in this spec.
 - **Known limit:** no sign with a speed is published for the Northern Expressway before 19.9 km, the Southern Expressway south of Majors
   Road, or the Port River Expressway west of Hanson Road. A plan there warns, and has only message signs, which are made up.
-- **For people to decide:** the lanes (A6), above all the Southern Expressway northbound, the signs of `FORCED` (A5), and ADR 0019.
+- **For people to decide:** the lanes (A6), the signs of `FORCED` (A5), and ADR 0019.
