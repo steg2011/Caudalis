@@ -34,6 +34,12 @@ ROAD = "04500"
 # The ramps onto the freeway as far out as Bridgewater, by the names in the dataset: outbound those "to Swanport" of
 # Mount Osmond, Measdays, Crafers, Stirling and Bridgewater, and inbound those "to Adelaide" of all but Measdays.
 RAMPS = ("04586", "04591", "04522", "04532", "04542", "04588", "04524", "04534", "04544")
+# The ramps off the freeway, by the names in the dataset: outbound those "from Adelaide" and the Adelaide Road at Murray
+# Bridge, and inbound those "from Swanport" and at Swanport the one "from Tailem Bend".
+EXITS = (
+    "04585", "04521", "04531", "04541", "04505", "04551", "04555", "04561", "04565", "04571", "04581",
+    "04583", "04567", "04563", "04557", "04553", "04543", "04533", "04523", "04592", "04587",
+)
 END_KM = 73.74
 
 
@@ -102,6 +108,7 @@ def main():
 
     everywhere = features(download("roads", log))
     save("ramps.geojson", [f for f in everywhere if f["properties"]["crrs_road_no"] in RAMPS])
+    save("exits.geojson", [f for f in everywhere if f["properties"]["crrs_road_no"] in EXITS])
     roads = [f for f in everywhere if f["properties"]["crrs_road_no"] == ROAD]
     roads = [f for f in roads if f["properties"]["end_rrd"] <= END_KM]
     save("centreline.geojson", roads)

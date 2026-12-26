@@ -34,6 +34,7 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
                     max_distance_m: None,
                     joins: None,
                     lane_changes: BTreeMap::new(),
+                    exits: BTreeMap::new(),
                     static_signs: Vec::new(),
                     gantries: Vec::new(),
                     stations: Default::default(),
@@ -69,6 +70,17 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
                 let (from, change) = (line.parse(from)?, LaneChange { lanes, side });
                 if corridor.lane_changes.insert(from, change).is_some() {
                     return Err(line.wrong("a second change of the lanes at one place"));
+                }
+            }
+            "exit" => {
+                let [id, position, name] = line.exactly()?;
+                let position = at_least_one(&line, position)?;
+                if name.trim().is_empty() {
+                    return Err(line.wrong("the exit has no name"));
+                }
+                let exits = &mut corridor(&mut road, &line, id)?.exits;
+                if exits.insert(position, name.to_owned()).is_some() {
+                    return Err(line.wrong("a second exit at one place"));
                 }
             }
             "group-within" => {
@@ -202,6 +214,7 @@ fn check_ramp(road: &RoadModel, id: &CorridorId, line: &Line) -> Result<(), BadS
     let mut places = places
         .chain(ramp.limits.keys().copied())
         .chain(ramp.lane_changes.keys().copied())
+        .chain(ramp.exits.keys().copied())
         .chain(ramps.map(|join| join.position_m));
     if let Some(place) = places.find(|place| *place > end) {
         return Err(line.wrong(format!("something is at {place}, after the end of {id}")));
@@ -364,6 +377,14 @@ mod tests {
                 "at 6, after the end of m",
             ),
             ("max-distance n 0", "zero"),
+            ("exit n 0 A", "zero"),
+            ("exit m 5 A", "no corridor m"),
+            ("exit n 5 \"\"", "no name"),
+            ("exit n 5 A\nexit n 5 B", "a second exit"),
+            (
+                "corridor m 100 20 2\njoins m 5 n 5\nexit m 6 A",
+                "at 6, after the end of m",
+            ),
             ("max-distance n 5\nmax-distance n 6", "one already"),
             ("joins n 5 m 5", "no corridor m"),
             ("joins m 5 n 5", "no corridor m"),
@@ -417,6 +438,7 @@ mod tests {
             "joins ",
             "static ",
             "lanes ",
+            "exit ",
             "group",
         ];
         let lines = example.lines().map(|line| {

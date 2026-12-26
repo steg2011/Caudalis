@@ -58,6 +58,15 @@ RAMPS = {
     "sef-crafers-ramp-inbound": ("04524", IN),
     "sef-mount-osmond-ramp-inbound": ("04588", IN),
 }
+# The ramps off the freeway: road number, name, and the corridor they leave (spec 037, A2).
+EXITS = [
+    ("04585", "Mount Osmond", OUT), ("04521", "Crafers", OUT), ("04531", "Stirling", OUT), ("04541", "Bridgewater", OUT),
+    ("04505", "Verdun", OUT), ("04551", "Mount Barker", OUT), ("04555", "Bald Hills Road", OUT),
+    ("04561", "Callington", OUT), ("04565", "Monarto South", OUT), ("04571", "Murray Bridge", OUT),
+    ("04581", "Swanport", OUT), ("04583", "Swanport", IN), ("04567", "Monarto South", IN), ("04563", "Callington", IN),
+    ("04557", "Bald Hills Road", IN), ("04553", "Mount Barker", IN), ("04543", "Bridgewater", IN),
+    ("04533", "Stirling", IN), ("04523", "Crafers", IN), ("04592", "Measdays", IN), ("04587", "Mount Osmond", IN),
+]
 ON_RAMPS = {
     ("LUMS", "070"): "sef-crafers-ramp-outbound",
     ("VSS", "170"): "sef-crafers-ramp-inbound",
@@ -160,6 +169,22 @@ def joins(ramp):
     if off > 1:
         sys.exit(f"{ramp} ends {off:.0f} m from the freeway")
     return round(end * 1_000), onto, position(onto, running_m)
+
+
+def exits(corridor):
+    """Where each ramp off a carriageway begins, in the direction of travel, with its name."""
+    found = {}
+    sections = [(f["properties"], f["geometry"]["coordinates"]) for f in features("exits.geojson")]
+    for number, name, leaves in EXITS:
+        if leaves != corridor:
+            continue
+        # The distance along a ramp begins at the freeway, in the direction of travel.
+        first = min((s for s in sections if s[0]["crrs_road_no"] == number), key=lambda s: s[0]["start_rrd"])
+        off, running_m, _ = place(*first[1][0][0], "R" if corridor == IN else "L")
+        if off > 1:
+            sys.exit(f"the exit {name} of {corridor} begins {off:.0f} m from it")
+        found[position(corridor, running_m)] = name
+    return dict(sorted(found.items()))
 
 
 class Road:
@@ -305,6 +330,7 @@ def road_conf(road, fields, version, title):
         (_, lanes, _), *changes = LANES.get(corridor, [(0, 1, "")])
         lines += ["", f"corridor {corridor} {first} {STEP} {lanes}"]
         lines += [f"lanes {corridor} {position(corridor, running_m)} {count} {side}" for running_m, count, side in changes]
+        lines += [f'exit {corridor} {at} "{name}"' for at, name in exits(corridor).items()]
         lines += [f"limit {corridor} {at} {kmh}" for at, kmh in others]
         lines.append(f"max-distance {corridor} {MAX_DISTANCE_M}")
         if corridor in RAMPS:
@@ -380,6 +406,7 @@ def map_lines():
         properties = {"corridor": corridor, "name": name, "road": " ".join(ROAD_NAME), "position_m": at}
         if corridor in (OUT, IN):
             properties["segments"] = segments(corridor)
+            properties["exits"] = [{"at_m": at, "name": name} for at, name in exits(corridor).items()]
         found.append({
             "type": "Feature",
             "properties": properties,

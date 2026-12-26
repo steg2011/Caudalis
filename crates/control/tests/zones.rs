@@ -30,6 +30,7 @@ fn corridor(id: &str, normal_kmh: u32, speed_signs: &[u32]) -> Corridor {
         stations: BTreeMap::new(),
         joins: None,
         lane_changes: BTreeMap::new(),
+        exits: [].into(),
         static_signs: Vec::new(),
     }
 }
@@ -280,7 +281,8 @@ fn each_warning_has_its_cause() {
     all.blocked_lanes = [1, 2].into();
     let kinds = propose(&road, &[], all).warnings;
     let kinds: Vec<_> = kinds.iter().map(Warning::kind).collect();
-    assert_eq!(kinds, ["steep_drop", "lane_not_closed"]);
+    // This road names no exit.
+    assert_eq!(kinds, ["steep_drop", "lane_not_closed", "no_exit"]);
 
     // How it came about.
     let plan = propose(

@@ -449,6 +449,7 @@ fn incident_of(asked: api::ReportIncident) -> Result<Incident, Failure> {
         log::IncidentKind::Breakdown => IncidentKind::Breakdown,
         log::IncidentKind::Roadworks => IncidentKind::Roadworks,
         log::IncidentKind::Queue => IncidentKind::Congestion,
+        log::IncidentKind::Hazard => IncidentKind::Hazard,
         log::IncidentKind::Unspecified => return Err(Failure::invalid("what kind of incident?")),
     };
     let id = if asked.incident_id.is_empty() {

@@ -12,6 +12,7 @@ Retrieved on 2026-12-25. `sources/retrieved.csv` has the address, the date of th
 | `signs.geojson` | Variable Speed Limit Signs (VSLS) & Lane Use Management Signs (LUMS), Location SA 2594 | [2594](https://location.sa.gov.au/LMS/Reports/ReportMetadata.aspx?p_no=2594) | Page: CC BY. In the download: CC BY 3.0 AU |
 | `centreline.geojson` | State Maintained Roads | [1639](https://location.sa.gov.au/LMS/Reports/ReportMetadata.aspx?p_no=1639), [Data SA](https://data.sa.gov.au/data/dataset/state-maintained-roads) | Data SA: CC BY 4.0. In the download: CC BY 3.0 AU |
 | `ramps.geojson` | State Maintained Roads, as above | as above | as above |
+| `exits.geojson` | State Maintained Roads, as above | as above | as above |
 | `speed-signs.geojson` | Regulatory Signs on State Maintained Roads (Road Signs) | [2675](https://location.sa.gov.au/LMS/Reports/ReportMetadata.aspx?p_no=2675), [Data SA](https://data.sa.gov.au/data/dataset/regulatory-signs-on-state-maintained-roads) | Data SA: CC BY 4.0. In the download: CC BY 3.0 AU |
 | `traffic.geojson` | Traffic Volumes | [822](https://location.sa.gov.au/LMS/Reports/ReportMetadata.aspx?p_no=822), [Data SA](https://data.sa.gov.au/data/dataset/traffic-volumes) | Data SA: CC BY 4.0. In the download: CC BY 3.0 AU |
 | `bluetooth.csv` | Bluetooth Detection Sites (2017) | [Data SA](https://data.sa.gov.au/data/dataset/bluetooth-detection-sites) | CC BY 4.0 |
@@ -45,7 +46,7 @@ of the Road Signs dataset say something else, and are on the road as published:
 ## What was changed
 
 - Cut to road 04500 up to 73.74 km of running distance. Signs: those on road 4500 and on the three ramps that
-  have some. Ramps: those onto the freeway as far out as Bridgewater, which `fetch.py`
+  have some. Ramps: those onto the freeway as far out as Bridgewater, and all that lead off it, which `fetch.py`
   lists. Static signs: those within 20 m of a carriageway, and of the road signs only those with a code that begins with
   R4-1. Bluetooth sites: those
   whose name begins with SE FREEWAY.

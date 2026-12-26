@@ -437,7 +437,7 @@ export function IncidentsPage({ site, onMap }: { site: Site; onMap: (request: Re
         A new incident begins with a click on the <a href="#/operations">map</a>.
       </p>
       {note}
-      <Table heads={["Incident", "Place", "Closed lanes", "Plan", "Signs", "Progress", ""]} none="Nothing has happened.">
+      <Table heads={["Incident", "Place", "Lanes", "Plan", "Signs", "Progress", ""]} none="Nothing has happened.">
         {[
           ...rows.map(({ corridor, incident, entry }) => (
             <tr key={`${incident.incidentId} ${entry?.plan?.planId}`}>
@@ -634,7 +634,7 @@ export function RoadPage({ site, onMap }: { site: Site; onMap: (request: Request
     return [
       <tr key={corridor.id} className="way-row">
         <td className="child">
-          {folder(corridor.id, name, `${segments.length} segments, ${ramps.length} on-ramps${reach}`)}
+          {folder(corridor.id, name, `${segments.length} segments, ${line?.exits.length ?? 0} exits, ${ramps.length} on-ramps${reach}`)}
         </td>
         <PartCells parts={[whole]} />
         {show(name, [whole])}

@@ -6,6 +6,7 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{CorridorId, DeviceId, PlanId};
 
+use crate::closure::Closure;
 use crate::lanes::way_out;
 use crate::{Corridor, Gantry, PlanState, Proposal, Proposed, Reason, Warning, Working};
 
@@ -64,6 +65,33 @@ pub(crate) fn by_hand(state: &PlanState, proposal: &mut Proposal) {
     warnings.retain(|warning| !matches!(warning, Warning::SteepDrop { .. }));
     warnings.extend(drops);
     look_at_lanes(state, proposal);
+    look_at_exit(state, proposal);
+}
+
+/// Whether a message sign still sends traffic off at the last exit before a closure. What an operator writes on one
+/// that stands there is taken to say so (spec 037, AC2).
+fn look_at_exit(state: &PlanState, proposal: &mut Proposal) {
+    let incident = &proposal.incident;
+    let Some(corridor) = state.road.corridors.get(&incident.corridor) else {
+        return;
+    };
+    let closure = Closure::of(corridor, incident, state.rules.exits);
+    let Some((closure, (at, exit))) = closure.and_then(|c| c.last_exit().map(|exit| (c, exit)))
+    else {
+        return;
+    };
+    let mut before = corridor.upstream_of(at).into_iter();
+    let told = before.any(|gantry| {
+        let shown = |sign| proposal.devices.contains_key(sign);
+        closure.exit_after(gantry.position_m) == Some(at)
+            && gantry.message.as_ref().is_some_and(shown)
+    });
+    let warnings = &mut proposal.warnings;
+    warnings.retain(|warning| !matches!(warning, Warning::ExitNotSigned { .. }));
+    if !told {
+        let (corridor, exit) = (incident.corridor.clone(), exit.to_owned());
+        warnings.push(Warning::ExitNotSigned { corridor, exit });
+    }
 }
 
 /// Where a sign stands that the planner did not look at.
@@ -228,12 +256,19 @@ fn look_at_lanes(state: &PlanState, proposal: &mut Proposal) {
         shows(gantry, lane).is_some_and(|shown| arrows.contains(&shown))
     };
     let mut warnings = BTreeMap::new();
+    // A cross before the last exit does not close what is after it (spec 037, A5).
+    let closure = Closure::of(corridor, incident, state.rules.exits);
+    let never = Warning::RoadNotClosed {
+        corridor: incident.corridor.clone(),
+    };
+    let never = proposal.warnings.contains(&never);
     for lane in &incident.blocked_lanes {
-        let closed = upstream.iter().any(|gantry| {
+        let after = |gantry: &&&Gantry| closure.as_ref().is_none_or(|c| c.closes_at(gantry));
+        let closed = upstream.iter().filter(after).any(|gantry| {
             let into = corridor.lanes_into(gantry.position_m, &[*lane].into(), end_m);
             !into.is_empty() && into.iter().all(|lane| closes(gantry, *lane))
         });
-        if !closed {
+        if !closed && !never {
             // What was said before the change may not be true any more.
             let (corridor, lane) = (incident.corridor.clone(), *lane);
             let not_closed = Warning::LaneNotClosed {

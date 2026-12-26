@@ -22,7 +22,8 @@ export type IncidentKind =
   | "INCIDENT_KIND_ACCIDENT"
   | "INCIDENT_KIND_BREAKDOWN"
   | "INCIDENT_KIND_ROADWORKS"
-  | "INCIDENT_KIND_QUEUE";
+  | "INCIDENT_KIND_QUEUE"
+  | "INCIDENT_KIND_HAZARD";
 
 export interface NodeStatus {
   nodeId: string;

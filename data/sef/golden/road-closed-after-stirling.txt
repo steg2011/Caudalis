@@ -1,0 +1,15 @@
+Collision on sef-outbound at 10500 m, lanes blocked {1, 2}
+road model 1, priority 40
+LUMS-071-1 at 2128 m: 60 km/h
+LUMS-071-2 at 2128 m: 60 km/h
+LUMS-072-1 at 1698 m: 40 km/h
+LUMS-072-2 at 1698 m: Closed
+LUMS-072-3 at 1698 m: Closed
+LUMS-073-1 at 1324 m: Closed
+LUMS-073-2 at 1324 m: Closed
+SYNTH-VMS-OUT-04 at 3500 m: "COLLISION AHEAD EXIT NOW"
+SYNTH-VMS-OUT-05 at 1500 m: "COLLISION 1.5 KM ROAD CLOSED"
+VSS-075 at 2865 m: 80 km/h
+VSS-076 at 2865 m: 80 km/h
+warning: sef-stirling-ramp-outbound leads into the closure, and has no sign to close it: somebody has to
+warning: no message sign on sef-outbound sends traffic off at Stirling, the last exit before the closure

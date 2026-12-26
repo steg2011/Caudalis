@@ -194,6 +194,11 @@ legend { padding: 0 0 0.3rem; color: var(--soft); font-size: 0.87rem; }
   font-weight: 800;
   z-index: 3;
 }
+.over > button:has(.message) { z-index: 1; }
+.over .face.message { white-space: normal; width: max-content; text-align: center; }
+.over > .exit { transform: translate(16px, -50%); background: #00713d; color: #fff; border: 1.5px solid #fff; border-radius: 4px; padding: 0 0.4rem; font-weight: 700; font-size: 0.78rem; white-space: nowrap; z-index: 2; }
+.exit small { color: inherit; }
+.closure { border-left: 4px solid var(--red); padding-left: 0.7rem; }
 .pin.draft { box-shadow: 0 0 0 5px rgb(237 23 76 / 0.35); }
 
 .over > button.pin { background: var(--red); border: 2px solid #fff; border-radius: 50%; }

@@ -760,6 +760,7 @@ fn catches_a_step_that_is_too_steep() {
             max_distance_m: None,
             joins: None,
             lane_changes: [].into(),
+            exits: [].into(),
             static_signs: Vec::new(),
         };
         let first = gantry(100, "s0");

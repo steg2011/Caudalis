@@ -6,6 +6,7 @@ use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{CorridorId, DeviceId, IncidentId, PlanId};
 
 use crate::adjust::by_hand;
+use crate::closure::Closure;
 use crate::lanes::Lanes;
 use crate::{Changes, Corridor, Gantry, Reason, RoadModel, Warning, Working};
 
@@ -20,6 +21,8 @@ pub enum IncidentKind {
     Roadworks,
     /// Slow or standing traffic.
     Congestion,
+    /// Something dangerous on the road, such as debris, an animal or a spill (spec 037, A10).
+    Hazard,
 }
 
 /// Something that calls for a response plan.
@@ -57,6 +60,8 @@ pub struct PlanRules {
     pub message_signs: usize,
     /// The most the limit at the incident may be if a lane is blocked (spec 032, A2).
     pub blocked_lane_kmh: u32,
+    /// At how many exits before a closure to send traffic off (spec 037, A3).
+    pub exits: usize,
 }
 
 impl Default for PlanRules {
@@ -67,6 +72,7 @@ impl Default for PlanRules {
             (IncidentKind::Breakdown, 30, 60, "BROKEN DOWN VEHICLE"),
             (IncidentKind::Roadworks, 20, 60, "ROADWORKS"),
             (IncidentKind::Congestion, 10, 80, "CONGESTION"),
+            (IncidentKind::Hazard, 35, 60, "HAZARD"),
         ];
         let responses = responses.map(|(kind, priority, speed_kmh, text)| {
             let text = text.to_owned();
@@ -81,6 +87,7 @@ impl Default for PlanRules {
             responses: responses.into(),
             message_signs: 2,
             blocked_lane_kmh: 40,
+            exits: 2,
         }
     }
 }
@@ -233,7 +240,14 @@ fn propose(state: &PlanState, incident: Incident, changes: Changes) -> Proposal 
         working: Vec::new(),
     };
 
-    let mut lanes = Lanes::new(corridor, incident, &state.unavailable);
+    let closure = Closure::of(corridor, incident, state.rules.exits);
+    let mut lanes = match &closure {
+        Some(closure) => closure.lanes(incident, &state.unavailable),
+        None => {
+            let upstream = corridor.upstream_of(incident.position_m);
+            Lanes::new(corridor, incident, &state.unavailable, &upstream, 0)
+        }
+    };
     let mut kmh = response.speed_kmh;
     if !incident.blocked_lanes.is_empty() {
         kmh = kmh.min(state.rules.blocked_lane_kmh);
@@ -255,6 +269,7 @@ fn propose(state: &PlanState, incident: Incident, changes: Changes) -> Proposal 
         begun: false,
         first: None,
         message_signs: state.rules.message_signs,
+        told: BTreeSet::new(),
     };
     let respond = Respond {
         road: &state.road,
@@ -263,10 +278,26 @@ fn propose(state: &PlanState, incident: Incident, changes: Changes) -> Proposal 
         text: &response.text,
         max_distance_m: corridor.max_distance_m,
         lanes: &lanes,
+        closure: closure.as_ref(),
         low_from_m: lanes.first_cross_m.into_iter().chain(held).min(),
     };
-    respond.upstream(way, &mut draft);
+    let told = respond.upstream(way, &mut draft);
     draft.warnings.append(&mut lanes.warnings);
+    if let Some(closure) = &closure {
+        let corridor_id = incident.corridor.clone();
+        draft.warnings.extend(match closure.last_exit() {
+            // Whoever is on a ramp has left another road already.
+            None if corridor.joins.is_some() => None,
+            None => Some(Warning::NoExit {
+                corridor: corridor_id,
+            }),
+            Some((at, _)) if told.contains(&at) => None,
+            Some((_, exit)) => Some(Warning::ExitNotSigned {
+                corridor: corridor_id,
+                exit: exit.to_owned(),
+            }),
+        });
+    }
 
     (proposal.devices, proposal.skipped) = (draft.devices, draft.skipped);
     (proposal.warnings, proposal.working) = (draft.warnings, draft.working);
@@ -283,6 +314,8 @@ struct Respond<'a> {
     text: &'a str,
     max_distance_m: Option<u32>,
     lanes: &'a Lanes<'a>,
+    /// Where traffic leaves, if the road is closed.
+    closure: Option<&'a Closure<'a>>,
     /// The limit is that of the incident from here on, on its corridor. `None` for no longer than needed.
     low_from_m: Option<u32>,
 }
@@ -307,12 +340,15 @@ struct Way<'a> {
     first: Option<(u32, &'a DeviceId, u32)>,
     /// How many more message signs to use.
     message_signs: usize,
+    /// The exits at which a message sign sends traffic off.
+    told: BTreeSet<u32>,
 }
 
 impl Respond<'_> {
     /// Sets the signs of a corridor, nearest first, and those of the ramps that join it before
-    /// the incident. A ramp goes on from what the signs after its end are to show.
-    fn upstream<'a>(&'a self, mut way: Way<'a>, draft: &mut Draft) {
+    /// the incident. A ramp goes on from what the signs after its end are to show. Returns the exits at which a
+    /// message sign sends traffic off.
+    fn upstream<'a>(&'a self, mut way: Way<'a>, draft: &mut Draft) -> BTreeSet<u32> {
         let mut ramps = self
             .road
             .ramps_onto(&way.seen, way.end_m)
@@ -328,6 +364,7 @@ impl Respond<'_> {
             self.ramp(&way, ramp, draft);
         }
         signs_end(&way, draft);
+        way.told
     }
 
     fn ramp<'a>(
@@ -337,6 +374,15 @@ impl Respond<'_> {
         draft: &mut Draft,
     ) {
         let beyond_m = way.beyond_m.saturating_add(way.end_m - at);
+        let trapped = self.closure.filter(|_| way.seen.len() == 1);
+        let trapped = trapped.is_some_and(|closure| closure.traps(at));
+        if trapped && self.close_ramp(id, corridor, beyond_m, draft) {
+            return;
+        }
+        if trapped {
+            let corridor = id.clone();
+            draft.warnings.push(Warning::RampIntoClosure { corridor });
+        }
         // One that joins further from the incident than any sign may be has nothing to do with it.
         if !way.begun && self.max_distance_m.is_some_and(|most| beyond_m > most) {
             return;
@@ -353,6 +399,40 @@ impl Respond<'_> {
             ..way.clone()
         };
         self.upstream(ramp, draft);
+        if trapped {
+            // Nobody should drive there at all, so how fast does not matter.
+            let fast =
+                |w: &Warning| matches!(w, Warning::FastRamp { corridor, .. } if corridor == id);
+            draft.warnings.retain(|warning| !fast(warning));
+        }
+    }
+
+    /// Puts a cross over every lane of a ramp, at the last gantry where all signs work. Returns whether there is one.
+    fn close_ramp(
+        &self,
+        id: &CorridorId,
+        ramp: &Corridor,
+        beyond_m: u32,
+        draft: &mut Draft,
+    ) -> bool {
+        let length_m = ramp.joins.as_ref().map_or(0, |join| join.length_m);
+        let mut gantries = ramp.upstream_of(length_m).into_iter();
+        let gantry = gantries.find(|gantry| {
+            let over = |lane| gantry.lanes.get(&lane);
+            let works = |sign| !draft.unavailable.contains(sign);
+            (1..=ramp.lanes_at(gantry.position_m)).all(|lane| over(lane).is_some_and(works))
+        });
+        let Some(gantry) = gantry else { return false };
+        let place = Place {
+            corridor: id,
+            position_m: gantry.position_m,
+            distance_m: beyond_m.saturating_add(length_m - gantry.position_m),
+        };
+        for (lane, sign) in &gantry.lanes {
+            let cross = Value::Lane(LaneState::Closed.into());
+            draft.set(&place, sign, cross, Reason::ClosesLane(*lane));
+        }
+        true
     }
 
     /// The most that a sign may show for a plan in force that has nothing for it: what the plan has
@@ -402,8 +482,25 @@ impl Respond<'_> {
         if !speeds.is_empty() {
             self.speeds(gantry, &speeds, &place, way, draft);
         }
-        if let Some(sign) = gantry.message.as_ref().filter(|_| way.message_signs > 0) {
-            let text = format!("{} {}", self.text, distance_text(place.distance_m));
+        let Some(sign) = &gantry.message else { return };
+        let closure = self.closure.filter(|_| way.seen.len() == 1);
+        let exit = closure.and_then(|closure| closure.exit_after(gantry.position_m));
+        if let Some(exit) = exit {
+            // One before another that says the same has nothing to add.
+            if !way.told.contains(&exit) {
+                let text = Value::Text(format!("{} AHEAD EXIT NOW", self.text));
+                if draft.set(&place, sign, text, Reason::Diverts(exit)) {
+                    way.told.insert(exit);
+                    way.message_signs = way.message_signs.saturating_sub(1);
+                }
+            }
+        } else if way.message_signs > 0 {
+            let closed = if self.closure.is_some() {
+                " ROAD CLOSED"
+            } else {
+                ""
+            };
+            let text = format!("{} {}{closed}", self.text, distance_text(place.distance_m));
             if draft.set(&place, sign, Value::Text(text), Reason::Words) {
                 way.message_signs -= 1;
             }

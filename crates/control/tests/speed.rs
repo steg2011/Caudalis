@@ -175,6 +175,7 @@ prop_compose! {
             lanes: 3,
             joins: None,
             lane_changes: BTreeMap::new(),
+            exits: [].into(),
             static_signs: Vec::new(),
             gantries: signs.into_iter().enumerate().map(gantry).collect(),
             stations: stations.into_iter().enumerate().map(station).collect(),

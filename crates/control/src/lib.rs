@@ -8,6 +8,7 @@
 
 mod adjust;
 mod behaviour;
+mod closure;
 pub mod fixture;
 mod lanes;
 mod plan;

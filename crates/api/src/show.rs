@@ -122,6 +122,7 @@ pub(crate) fn working(proposal: &Proposal) -> Working {
             Reason::ClosesLane(lane) => ("closes_lane", 0, lane),
             Reason::LeavesLane(lane) => ("leaves_lane", 0, lane),
             Reason::Words => ("words", 0, 0),
+            Reason::Diverts(_) => ("diverts", 0, 0),
             Reason::ByHand => ("by_hand", 0, 0),
             Reason::LeftOut => ("left_out", 0, 0),
             Reason::OutOfUse => ("out_of_use", 0, 0),
@@ -181,6 +182,10 @@ fn warning(warning: &Warning) -> api::Warning {
         | Warning::NoMergeArrow { lane, .. } => {
             shown.lane = (*lane).into();
         }
+        Warning::NoExit { .. }
+        | Warning::ExitNotSigned { .. }
+        | Warning::RoadNotClosed { .. }
+        | Warning::RampIntoClosure { .. } => {}
     }
     shown
 }

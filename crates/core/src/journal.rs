@@ -12,6 +12,7 @@ pub fn incident_event(incident: &Incident) -> log::Incident {
         IncidentKind::Breakdown => log::IncidentKind::Breakdown,
         IncidentKind::Roadworks => log::IncidentKind::Roadworks,
         IncidentKind::Congestion => log::IncidentKind::Queue,
+        IncidentKind::Hazard => log::IncidentKind::Hazard,
     };
     log::Incident {
         incident_id: incident.id.as_str().to_owned(),

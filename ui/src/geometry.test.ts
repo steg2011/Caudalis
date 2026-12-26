@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { type LngLat, type MapFile, at, between, laneAt, laneOffset, lines, nearest } from "./geometry";
+import { type LngLat, type MapFile, at, between, exitAfter, laneAt, laneOffset, lines, nearest } from "./geometry";
 
 const file = JSON.parse(readFileSync("../data/sef/map.geojson", "utf8")) as MapFile;
 const road = lines(file);
@@ -36,11 +36,19 @@ test("the carriageways run in opposite directions", () => {
   expect(Math.abs(turn - 180)).toBeLessThan(25);
 });
 
+test("the next exit is that of the direction of travel", () => {
+  expect(exitAfter(outbound, 7_000)).toEqual({ name: "Crafers", atM: 7_518 });
+  // The message sign at 9,000 m stands just after the exit to Stirling.
+  expect(exitAfter(outbound, 9_000)?.name).toBe("Bridgewater");
+  expect(exitAfter(inbound, 70_740)?.name).toBe("Mount Osmond");
+  expect(exitAfter(inbound, 73_000)).toBeUndefined();
+});
+
 test("a heading is clockwise from north", () => {
   const start: LngLat = [138, -35];
   const heading = (east: number, north: number) => {
     const points: LngLat[] = [start, [138 + east, -35 + north]];
-    return at({ corridor: "", name: "", points, positions: [0, 100], road: "", segments: [] }, 50).heading;
+    return at({ corridor: "", name: "", points, positions: [0, 100], road: "", segments: [], exits: [] }, 50).heading;
   };
   expect(heading(0, 0.01)).toBeCloseTo(0);
   expect(heading(0.01, 0)).toBeCloseTo(90);

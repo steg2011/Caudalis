@@ -1,0 +1,52 @@
+Hazard on sef-inbound at 69740 m, lanes blocked {1, 2, 3}
+road model 1, priority 35
+LUMS-177-1 at 5244 m: 80 km/h
+LUMS-178-1 at 5245 m: 80 km/h
+LUMS-178-2 at 5245 m: 80 km/h
+LUMS-179-1 at 4722 m: 60 km/h
+LUMS-179-2 at 4722 m: MergeLeft
+LUMS-179-3 at 4722 m: MergeLeft
+LUMS-180-1 at 4187 m: 40 km/h
+LUMS-180-2 at 4187 m: Closed
+LUMS-180-3 at 4187 m: Closed
+LUMS-6408-1 at 1462 m: 40 km/h
+LUMS-6408-2 at 1462 m: 40 km/h
+LUMS-6408-3 at 1462 m: 40 km/h
+LUMS-6409-1 at 1053 m: 40 km/h
+LUMS-6409-2 at 1053 m: 40 km/h
+LUMS-6409-3 at 1053 m: 40 km/h
+LUMS-6410-1 at 722 m: 40 km/h
+LUMS-6410-2 at 722 m: 40 km/h
+LUMS-6410-3 at 722 m: 40 km/h
+LUMS-6411-1 at 563 m: 40 km/h
+LUMS-6411-2 at 563 m: 40 km/h
+LUMS-6411-3 at 563 m: 40 km/h
+LUMS-6412-1 at 480 m: 40 km/h
+LUMS-6412-2 at 480 m: 40 km/h
+LUMS-6412-3 at 480 m: 40 km/h
+LUMS-6413-1 at 394 m: 40 km/h
+LUMS-6413-2 at 394 m: 40 km/h
+LUMS-6413-3 at 394 m: 40 km/h
+LUMS-6414-1 at 309 m: 40 km/h
+LUMS-6414-2 at 309 m: 40 km/h
+LUMS-6414-3 at 309 m: 40 km/h
+LUMS-6415-1 at 225 m: 40 km/h
+LUMS-6415-2 at 225 m: 40 km/h
+LUMS-6415-3 at 225 m: 40 km/h
+LUMS-6416-1 at 152 m: 40 km/h
+LUMS-6416-2 at 152 m: 40 km/h
+LUMS-6416-3 at 152 m: 40 km/h
+LUMS-6417-1 at 84 m: Closed
+LUMS-6417-2 at 84 m: Closed
+LUMS-6417-3 at 84 m: Closed
+SYNTH-VMS-IN-03 at 1000 m: "HAZARD 1.0 KM ROAD CLOSED"
+SYNTH-VMS-IN-04 at 3000 m: "HAZARD AHEAD EXIT NOW"
+SYNTH-VMS-IN-05 at 5000 m: "HAZARD AHEAD EXIT NOW"
+VSS-170 at 3648 m: 40 km/h
+VSS-173 at 3414 m: 40 km/h
+VSS-174 at 3414 m: 40 km/h
+VSS-175 at 2862 m: 40 km/h
+VSS-176 at 2862 m: 40 km/h
+VSS-177 at 2125 m: 40 km/h
+VSS-178 at 2125 m: 40 km/h
+warning: not enough speed signs on sef-crafers-ramp-inbound: the first one, VSS-170, takes traffic from 90 straight to 40 km/h
