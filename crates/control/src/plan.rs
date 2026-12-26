@@ -467,7 +467,7 @@ impl Respond<'_> {
 }
 
 impl Respond<'_> {
-    /// Sets the signs of a gantry that show a speed: the speed sign, and those over the lanes that
+    /// Sets the signs of a gantry that show a speed: the speed signs, and those over the lanes that
     /// are neither closed nor to be left. They all have the same, so that they are one step.
     fn speeds<'a>(
         &self,

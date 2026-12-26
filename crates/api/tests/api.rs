@@ -314,6 +314,31 @@ async fn the_road_is_shown() {
     assert_eq!(north.max_distance_m, None);
 }
 
+/// Spec 035, AC4: a speed sign that stands beside another has an entry of its own.
+#[tokio::test]
+async fn speed_signs_side_by_side_are_shown_one_by_one() {
+    let server = Server::new();
+    server.settle().await;
+    server.node.with(|node| {
+        let mut road = node.bench.core.road().clone();
+        let north = road.corridors.get_mut("north").unwrap();
+        north.gantries[1].speed.push("beside".into());
+        node.bench.core.load_road(road);
+    });
+    let road: Road = server.client("viewer").get("/v1/road").await.unwrap();
+    let signs = road.corridors[0].gantries[..4].iter();
+    let signs: Vec<_> = signs
+        .map(|g| (g.position_m, g.speed.as_str(), g.lanes.len()))
+        .collect();
+    let expected = [
+        (500, "s1", 3),
+        (1_000, "s2", 3),
+        (1_000, "beside", 0),
+        (1_500, "s3", 3),
+    ];
+    assert_eq!(signs, expected);
+}
+
 /// AC5: a node that has lost control changes nothing, and says who has it.
 #[tokio::test]
 async fn a_node_not_in_control_changes_nothing() {

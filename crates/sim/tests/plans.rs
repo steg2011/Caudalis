@@ -435,7 +435,7 @@ proptest! {
             }
         }
         let limits = |signs: &BTreeMap<DeviceId, Slots>| -> Vec<u32> {
-            let speeds = corridor.gantries.iter().filter_map(|g| g.speed.as_ref());
+            let speeds = corridor.gantries.iter().filter_map(|g| g.speed.first());
             let limit = |sign| match signs.get(sign).and_then(Slots::resolve).and_then(|v| v.value) {
                 Some(Value::SpeedKmh(kmh)) => kmh,
                 _ => corridor.normal_kmh,

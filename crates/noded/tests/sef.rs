@@ -66,9 +66,14 @@ fn every_published_sign_is_on_the_road() {
             let mut gantries = corridor.gantries.iter();
             let gantry = gantries.find(|g| Some(g.position_m) == place.position_m);
             let gantry = gantry.unwrap();
-            let signs = gantry.speed.iter().chain(gantry.lanes.values());
-            let signs: Vec<_> = signs.map(|sign| sign.as_str()).collect();
-            assert_eq!(signs, place.devices, "{}", place.site);
+            // 035 AC3: a speed sign is a device by itself, whatever stands beside it.
+            if let Some(number) = place.site.strip_prefix("VSS ") {
+                assert_eq!(place.devices, [format!("VSS-{number}")]);
+                assert!(gantry.speed.contains(&place.devices[0].as_str().into()));
+            } else {
+                let signs: Vec<_> = gantry.lanes.values().map(|s| s.as_str()).collect();
+                assert_eq!(signs, place.devices, "{}", place.site);
+            }
             // 031 AC8: the limit of each place is the published one.
             let normal = corridor.normal_at(gantry.position_m);
             assert_eq!(Some(normal), place.limit_kmh, "{}", place.site);

@@ -17,7 +17,7 @@ use proptest::prelude::*;
 fn corridor(id: &str, normal_kmh: u32, speed_signs: &[u32]) -> Corridor {
     let gantry = |at: &u32| Gantry {
         position_m: *at,
-        speed: Some(format!("{id}{at}").as_str().into()),
+        speed: vec![format!("{id}{at}").as_str().into()],
         ..Gantry::default()
     };
     Corridor {
@@ -418,7 +418,7 @@ fn next<'a>(
     let (id, after) = from;
     let corridor = &road.corridors[id];
     let ahead = corridor.gantries.iter().filter(|g| g.position_m >= after);
-    let working = ahead.filter(|g| g.speed.as_ref().is_some_and(works));
+    let working = ahead.filter(|g| g.speed.first().is_some_and(works));
     if let Some(gantry) = working.min_by_key(|g| g.position_m) {
         return Some((corridor, gantry));
     }
@@ -444,14 +444,14 @@ proptest! {
         let plans: Vec<_> = plans.iter().map(speeds).collect();
         let works = |sign: &DeviceId| !broken.contains(&sign.as_str());
         let shown = |corridor: &Corridor, gantry: &Gantry| {
-            let sign = gantry.speed.as_ref().unwrap().as_str();
+            let sign = gantry.speed.first().unwrap().as_str();
             let normal = corridor.normal_at(gantry.position_m);
             let planned = plans.iter().filter_map(|p| p.get(sign)).min().copied();
             (planned.unwrap_or(normal), normal)
         };
         for (id, corridor) in &road.corridors {
             for gantry in &corridor.gantries {
-                if !works(gantry.speed.as_ref().unwrap()) {
+                if !works(gantry.speed.first().unwrap()) {
                     continue;
                 }
                 let (kmh, normal) = shown(corridor, gantry);
@@ -507,12 +507,12 @@ proptest! {
             let first = next(&road, &works, (start, 0));
             let (at, sign) = match first {
                 Some((there, gantry)) if std::ptr::eq(there, corridor) && gantry.position_m <= end =>
-                    (gantry.position_m, gantry.speed.as_ref()),
+                    (gantry.position_m, gantry.speed.first()),
                 // Somewhere further on, if it is before the incident.
                 Some((there, gantry)) if !std::ptr::eq(there, corridor)
                     && (!std::ptr::eq(there, &road.corridors[&incident.corridor])
                         || gantry.position_m <= incident.position_m) =>
-                    (end, gantry.speed.as_ref()),
+                    (end, gantry.speed.first()),
                 _ => (end, None),
             };
             let arrives = corridor.normal_at(at);
@@ -560,11 +560,11 @@ proptest! {
         let lit = |sign: &DeviceId| planned(sign).is_some() || !excused(sign);
         let shown = |corridor: &Corridor, gantry: &Gantry| {
             let normal = corridor.normal_at(gantry.position_m);
-            (planned(gantry.speed.as_ref().unwrap()).unwrap_or(normal), normal)
+            (planned(gantry.speed.first().unwrap()).unwrap_or(normal), normal)
         };
         for (id, corridor) in &road.corridors {
             for gantry in &corridor.gantries {
-                let sign = gantry.speed.as_ref().unwrap();
+                let sign = gantry.speed.first().unwrap();
                 if !lit(sign) || excused(sign) {
                     continue;
                 }
@@ -574,7 +574,7 @@ proptest! {
                     let idle = then == normal_then && normal > normal_then + 20;
                     // A dark sign between the two that failed only after the plan for the second
                     // had been made (019 A14).
-                    let sign = ahead.speed.as_ref().unwrap();
+                    let sign = ahead.speed.first().unwrap();
                     let made = limits.iter().position(|p| p.get(sign.as_str()) == Some(&then));
                     let mut passed = Vec::new();
                     let mut at = (id, gantry.position_m + 1);
@@ -583,7 +583,7 @@ proptest! {
                             break;
                         }
                         let on = road.corridors.iter().find(|(_, c)| std::ptr::eq(*c, on));
-                        passed.push(dark.speed.as_ref().unwrap());
+                        passed.push(dark.speed.first().unwrap());
                         at = (on.unwrap().0, dark.position_m + 1);
                     }
                     let failed = |s: &&DeviceId| plans.iter().rposition(|p| p.skipped.contains(*s));

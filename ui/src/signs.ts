@@ -37,6 +37,14 @@ export function catalog(road: Road | undefined): Map<string, Sign> {
   return signs;
 }
 
+/** The other speed signs at the same place, which traffic reads together with this one (spec 035). */
+export const beside = (signs: Map<string, Sign>, sign: Sign): string[] =>
+  sign.kind !== "speed"
+    ? []
+    : [...signs.values()]
+        .filter((s) => s.kind === "speed" && s.id !== sign.id && s.corridor === sign.corridor && s.positionM === sign.positionM)
+        .map((s) => s.id);
+
 /** What a sign shows if nobody wants anything of it. */
 export const usual = (sign: Sign | undefined): OutputValue =>
   !sign || sign.kind === "message" ? { text: "" } : { speedKmh: sign.normalKmh };

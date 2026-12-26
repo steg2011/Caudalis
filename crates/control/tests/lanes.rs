@@ -16,7 +16,10 @@ use proptest::prelude::*;
 fn road(normal_kmh: u32, lanes: u8, gantries: &[(u32, bool, bool)]) -> RoadModel {
     let gantry = |(at, speed, over): &(u32, bool, bool)| Gantry {
         position_m: *at,
-        speed: speed.then(|| format!("s{at}").as_str().into()),
+        speed: speed
+            .then(|| format!("s{at}").as_str().into())
+            .into_iter()
+            .collect(),
         lanes: (1..=lanes)
             .filter(|_| *over)
             .map(|lane| (lane, format!("l{at}-{lane}").as_str().into()))

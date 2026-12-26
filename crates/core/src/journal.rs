@@ -49,7 +49,7 @@ pub(crate) fn corridor_of<'a>(road: &'a RoadModel, device: &DeviceId) -> Option<
     let mut corridors = road.corridors.iter();
     let on = |(_, corridor): &(_, &caudalis_control::Corridor)| {
         corridor.gantries.iter().any(|g| {
-            g.speed.as_ref() == Some(device)
+            g.speed.contains(device)
                 || g.message.as_ref() == Some(device)
                 || g.lanes.values().any(|d| d == device)
         })

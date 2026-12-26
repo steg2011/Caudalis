@@ -12,5 +12,6 @@ LUMS-180-3 at 1087 m: 40 km/h
 SYNTH-VMS-IN-05 at 1900 m: "ACCIDENT 1.9 KM"
 SYNTH-VMS-IN-06 at 3900 m: "ACCIDENT 3.9 KM"
 VSS-170 at 548 m: 40 km/h
-VSS-173-174 at 306 m: 40 km/h
+VSS-173 at 306 m: 40 km/h
+VSS-174 at 306 m: 40 km/h
 warning: not enough speed signs on sef-crafers-ramp-inbound: the first one, VSS-170, takes traffic from 90 straight to 40 km/h

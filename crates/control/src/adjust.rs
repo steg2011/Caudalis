@@ -193,7 +193,7 @@ fn in_order(corridor: &Corridor) -> Vec<&Gantry> {
     gantries
 }
 
-/// The signs that traffic in a lane reads, and whether each stands over that lane: the speed sign and
+/// The signs that traffic in a lane reads, and whether each stands over that lane: the speed signs and
 /// the one over the lane, or those beside it if there is none.
 fn signs_for(gantry: &Gantry, lane: u8) -> Vec<(&DeviceId, bool)> {
     let mut signs: Vec<_> = gantry.speed.iter().map(|sign| (sign, false)).collect();

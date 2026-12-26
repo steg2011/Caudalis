@@ -16,7 +16,7 @@ pub const CORRIDOR: &str = "north";
 pub fn road() -> RoadModel {
     let gantry = |n: u32| Gantry {
         position_m: n * 500,
-        speed: Some(DeviceId::new(format!("s{n}"))),
+        speed: vec![DeviceId::new(format!("s{n}"))],
         lanes: (1..=3)
             .map(|lane| (lane, DeviceId::new(format!("l{n}-{lane}"))))
             .collect(),

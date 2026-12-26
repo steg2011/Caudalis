@@ -22,7 +22,7 @@ const ROUNDS: u64 = 15;
 pub fn behaviour(rules: &SpeedRules) -> u64 {
     let gantry = |n: u32| Gantry {
         position_m: n * 500,
-        speed: Some(format!("s{n}").as_str().into()),
+        speed: vec![format!("s{n}").as_str().into()],
         ..Gantry::default()
     };
     let corridor = Corridor {

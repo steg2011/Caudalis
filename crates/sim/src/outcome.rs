@@ -263,7 +263,7 @@ pub fn outcome(
     }));
 }
 
-/// The signs at a gantry that traffic in a lane reads: the speed sign and the one over the lane, or
+/// The signs at a gantry that traffic in a lane reads: the speed signs and the one over the lane, or
 /// those beside it if there is none.
 fn signs_for(gantry: &Gantry, lane: u8) -> impl Iterator<Item = &DeviceId> {
     let own = gantry.lanes.get(&lane);

@@ -146,8 +146,8 @@ pub fn speed_step(
 }
 
 /// The last sign before each queue shows the limit of the rules, unless it is too far away.
-/// Before it, limits rise by no more than the maximum step from sign to sign (INV-13), until they
-/// are those of the place.
+/// Before it, limits rise by no more than the maximum step from place to place (INV-13), until they
+/// are those of the place. Signs side by side show the same.
 fn limits(rules: &SpeedRules, corridor: &Corridor, state: &SpeedState) -> Vec<SpeedLimit> {
     let queues = state.stations.iter().filter(|s| s.queue);
     let mut queues: Vec<u32> = queues
@@ -159,7 +159,7 @@ fn limits(rules: &SpeedRules, corridor: &Corridor, state: &SpeedState) -> Vec<Sp
     // Against the direction of travel. `None` while the next sign shows what is normal there.
     let mut limits = Vec::new();
     let mut allowed: Option<u32> = None;
-    for (position, sign) in corridor.speed_signs().into_iter().rev() {
+    for (position, signs) in corridor.speed_signs().into_iter().rev() {
         while let Some(queue) = queues.pop_if(|queue| *queue >= position) {
             if near(queue - position) {
                 allowed = Some(allowed.map_or(rules.limit_kmh, |kmh| kmh.min(rules.limit_kmh)));
@@ -168,10 +168,10 @@ fn limits(rules: &SpeedRules, corridor: &Corridor, state: &SpeedState) -> Vec<Sp
         let normal = corridor.normal_at(position);
         allowed = allowed.filter(|kmh| *kmh < normal);
         if let Some(kmh) = &mut allowed {
-            limits.push(SpeedLimit {
+            limits.extend(signs.into_iter().map(|sign| SpeedLimit {
                 device_id: sign.as_str().to_owned(),
                 kmh: *kmh,
-            });
+            }));
             *kmh = kmh.saturating_add(corridor.max_step_kmh);
         }
     }

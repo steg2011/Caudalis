@@ -116,7 +116,7 @@ impl WorldConfig {
             corridor.lanes = 2;
             corridor.gantries.truncate(2);
             for (n, gantry) in (1..).zip(&mut corridor.gantries) {
-                gantry.speed = Some(DeviceId::new(format!("speed{n}")));
+                gantry.speed = vec![DeviceId::new(format!("speed{n}"))];
                 let lane = |of| DeviceId::new(format!("lane{n}{of}"));
                 gantry.lanes = [(1, lane("")), (2, lane("b"))].into();
                 gantry.message = Some(DeviceId::new(format!("msg{n}")));

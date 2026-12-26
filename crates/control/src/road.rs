@@ -74,8 +74,8 @@ pub enum Plate {
 pub struct Gantry {
     /// Metres from the start of the corridor. Traffic moves towards higher positions.
     pub position_m: u32,
-    /// The speed sign, if there is one.
-    pub speed: Option<DeviceId>,
+    /// The speed signs, each a device of its own, from left to right (spec 035). A plan gives them all the same.
+    pub speed: Vec<DeviceId>,
     /// Lane-use signs by lane: each shows a speed, an arrow or a cross. Lane 1 is the leftmost in the direction of travel.
     pub lanes: BTreeMap<u8, DeviceId>,
     /// The message sign, if there is one.
@@ -83,7 +83,7 @@ pub struct Gantry {
 }
 
 impl Gantry {
-    /// The signs that can show a speed: the speed sign, and then those over the lanes (ADR 0018).
+    /// The signs that can show a speed: the speed signs, and then those over the lanes (ADR 0018).
     pub(crate) fn with_speeds(&self) -> impl Iterator<Item = &DeviceId> {
         self.speed.iter().chain(self.lanes.values())
     }
@@ -96,13 +96,15 @@ impl Corridor {
         before.map_or(self.normal_kmh, |(_, kmh)| *kmh)
     }
 
-    /// The speed signs with their positions, in the direction of travel.
-    pub(crate) fn speed_signs(&self) -> Vec<(u32, &DeviceId)> {
-        let signs = self.gantries.iter();
-        let mut signs: Vec<_> = signs
-            .filter_map(|g| Some((g.position_m, g.speed.as_ref()?)))
-            .collect();
-        signs.sort_unstable();
+    /// The speed signs at each position that has some, in the direction of travel.
+    pub(crate) fn speed_signs(&self) -> BTreeMap<u32, Vec<&DeviceId>> {
+        let mut signs: BTreeMap<u32, Vec<_>> = BTreeMap::new();
+        for gantry in self.gantries.iter().filter(|g| !g.speed.is_empty()) {
+            signs
+                .entry(gantry.position_m)
+                .or_default()
+                .extend(&gantry.speed);
+        }
         signs
     }
 
@@ -123,7 +125,7 @@ impl Corridor {
         gantries.sort_by_key(|g| (g.position_m, &g.speed, &g.lanes, &g.message));
         for gantry in gantries {
             add(gantry.position_m, "gantry");
-            if let Some(sign) = &gantry.speed {
+            for sign in &gantry.speed {
                 add(1_000, sign.as_str());
             }
             for (lane, sign) in &gantry.lanes {
@@ -255,7 +257,8 @@ impl RoadModel {
         let known = gantries.find_map(|gantry| {
             let is = |sign: &Option<DeviceId>| sign.as_ref() == Some(device);
             let lane = gantry.lanes.values().any(|sign| sign == device);
-            let kinds = (is(&gantry.speed), lane, is(&gantry.message));
+            let speed = gantry.speed.contains(device);
+            let kinds = (speed, lane, is(&gantry.message));
             (kinds != (false, false, false)).then_some(kinds)
         });
         let (speed, lane, message) = known.unwrap_or((true, true, true));
@@ -293,7 +296,7 @@ mod tests {
     fn a_sign_shows_only_what_it_is_for() {
         let road = road();
         let gantries = || road.corridors.values().flat_map(|c| &c.gantries);
-        let speed = gantries().find_map(|g| g.speed.clone());
+        let speed = gantries().find_map(|g| g.speed.first().cloned());
         let lane = gantries().find_map(|g| g.lanes.values().next().cloned());
         let message = gantries().find_map(|g| g.message.clone());
         let signs = [speed, lane, message, Some("elsewhere".into())];
@@ -365,7 +368,7 @@ mod tests {
             |c| c.gantries.truncate(9),
             |c| c.gantries[0].position_m += 1,
             |c| c.gantries[0].message = c.gantries[1].message.take(),
-            |c| c.gantries[0].speed = None,
+            |c| c.gantries[0].speed.clear(),
             |c| drop(c.gantries[0].lanes.remove(&2)),
             |c| c.stations.values_mut().for_each(|at| *at += 1),
             |c| _ = c.stations.remove("d1"),
@@ -423,7 +426,7 @@ mod tests {
         let mut ramp = road.corridors[north].clone();
         (ramp.normal_kmh, ramp.limits) = (100, [].into());
         ramp.gantries.truncate(1);
-        ramp.gantries[0].speed = Some("r".into());
+        ramp.gantries[0].speed = vec!["r".into()];
         ramp.joins = Some(Join {
             length_m: 600,
             corridor: north.into(),
