@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { type LngLat, type MapFile, at, between, exitAfter, laneAt, laneOffset, lines, nearest } from "./geometry";
+import { type LngLat, type MapFile, at, between, exitAfter, goals, laneAt, laneOffset, lines, nearest } from "./geometry";
 
 const file = JSON.parse(readFileSync("../data/sef/map.geojson", "utf8")) as MapFile;
 const road = lines(file);
@@ -48,7 +48,7 @@ test("a heading is clockwise from north", () => {
   const start: LngLat = [138, -35];
   const heading = (east: number, north: number) => {
     const points: LngLat[] = [start, [138 + east, -35 + north]];
-    return at({ corridor: "", name: "", points, positions: [0, 100], road: "", segments: [], exits: [] }, 50).heading;
+    return at({ corridor: "", name: "", points, positions: [0, 100], way: "", road: "", segments: [], exits: [] }, 50).heading;
   };
   expect(heading(0, 0.01)).toBeCloseTo(0);
   expect(heading(0.01, 0)).toBeCloseTo(90);
@@ -92,4 +92,27 @@ test("a road has only the lanes that it has", () => {
   expect([-3, -1, 1, 3].map((right) => laneAt(right, 2))).toEqual([1, 1, 2, 2]);
   expect([-9, -4, 0, 4, 9].map((right) => laneAt(right, 3))).toEqual([undefined, 1, 2, 3, undefined]);
   expect(laneAt(1, 1)).toBe(1);
+});
+
+// Spec 038, AC7.
+const all = lines(JSON.parse(readFileSync("../data/adelaide/map.geojson", "utf8")) as MapFile);
+
+test("each corridor of Adelaide has a name of its own", () => {
+  const names = [...all.values()].map((line) => line.name);
+  expect(new Set(names).size).toBe(names.length);
+  expect(all.get("sef-outbound")).toMatchObject({ name: "South Eastern Freeway outbound, to Murray Bridge", way: "Outbound, to Murray Bridge" });
+  expect(all.get("sx-ayliffes-road-off-ramp-northbound")?.leaves).toEqual({ corridor: "sx-northbound", atM: 19_506 });
+});
+
+test("every motorway and each of its segments can be gone to", () => {
+  const found = goals(all.values());
+  const named = (road: string) => found.filter((goal) => goal.road === road).map((goal) => goal.name);
+  expect(named("M2 Southern Expressway")).toHaveLength(7);
+  const m2 = named("M2 North-South Motorway");
+  for (const part of ["Northern Expressway", "Northern Connector", "South Road Superway", "Torrens Road to River Torrens", "Regency Road to Torrens Road"]) {
+    expect(m2.some((name) => name.startsWith(part))).toBe(true);
+  }
+  for (const goal of found) {
+    for (const place of goal.places) expect(all.get(place.corridor)!.positions.at(-1)).toBeGreaterThanOrEqual(place.positionM);
+  }
 });

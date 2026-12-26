@@ -591,3 +591,17 @@ value it takes one from the configuration.
 - **Confirm:** 033 A8. For this a plan may set a sign that is further away than its own largest distance.
 - **Not on the freeway today:** each of its gantries with lane signs has one for every lane.
 - **Read first:** `every_lane_sees_a_limit` and `most_after` in `crates/control/src/plan.rs`.
+
+## The motorways of Adelaide, spec 038 and ADR 0019: pull request 50
+
+- **Added:** `data/adelaide/`, cuts of three datasets of the State, and the road made of them and of `data/sef/`: the North-South Motorway from Gawler
+  to the River Torrens, the Southern Expressway, the Port River Expressway with the Salisbury Highway, and the other roads of Adelaide with
+  published signs. The demonstration runs on it. The lab and the random runs stay on the freeway.
+- **Accept or change:** ADR 0019 is Proposed.
+- **Confirm, provisional:** 038 A6, the lanes. Above all the Southern Expressway northbound from Reynella: the department planned four, and the road has three.
+- **Confirm, provisional:** 038 A5. `FORCED` in `data/adelaide/build.py` lists the signs that are not on the road whose number they have, with the reason. The
+  least certain are sites 556 to 558 at Croydon, 668 at Bedford Park, and 801 and 802 in the O-Bahn tunnel.
+- **Confirm:** 038 A7. VSS 477 to 481 are taken for three signs each, and 221 and 222 for two, from their remarks.
+- **Left out:** 14 speed signs at rural junctions that work by themselves (038 A3), and detectors (038 A12).
+- **Made up:** the message signs, called `SYNTH-VMS-`, and the cabinets `fp4` and on.
+- **Read first:** `data/adelaide/build.py` from `WAYS` to `FORCED`, then `data/adelaide/golden/`.

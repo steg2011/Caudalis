@@ -225,6 +225,7 @@ In simulation:
 
 - `sim` inv_11_12_13_no_sign_goes_back_while_a_plan_is_changed
 - `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
+- `sim` inv_12_19_a_plan_on_the_superway_comes_and_goes
 
 ## INV-13
 
@@ -257,6 +258,7 @@ In one crate:
 - `core` inv_13_14_an_alarm_when_a_sign_stops_following_its_plan
 - `core` inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends
 - `core` inv_13_a_proposal_goes_out_of_date_when_a_skipped_sign_returns
+- `noded` inv_13_a_plan_everywhere_keeps_to_the_limits
 - `noded` inv_13_no_plan_shows_more_than_the_published_limit
 
 In simulation:
@@ -365,6 +367,9 @@ In one crate:
 - `control` inv_17_golden_dark_signs
 - `control` inv_17_golden_middle_lane_blocked
 - `control` inv_17_golden_right_lane_blocked
+- `noded` inv_17_golden_adelaide_collision_on_the_southern_expressway
+- `noded` inv_17_golden_adelaide_collision_on_the_superway
+- `noded` inv_17_golden_adelaide_northern_connector_closed
 - `noded` inv_17_golden_sef_all_lanes_blocked_before_the_toll_gate
 - `noded` inv_17_golden_sef_breakdown_in_the_heysen_tunnel
 - `noded` inv_17_golden_sef_collision_after_the_crafers_ramp
@@ -426,6 +431,7 @@ In simulation:
 - `sim` inv_11_19_a_lost_cabinet_leaves_the_plan_before
 - `sim` inv_11_19_the_next_holder_finds_both_plans
 - `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
+- `sim` inv_12_19_a_plan_on_the_superway_comes_and_goes
 - `sim` inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan
 - `sim` inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed
 - `sim` inv_19_the_alarm_names_every_sign_that_has_not_confirmed

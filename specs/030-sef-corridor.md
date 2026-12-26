@@ -88,7 +88,7 @@ The owner asked for 1, 2 and 4 on 25 December 2026: `specs/031-road-model.md`. 3
 
 - [x] AC1: Every published site in the cuts is on the road or is left out with a reason, and nothing else on the
   road looks like a published one. Test: `every_published_sign_is_on_the_road`.
-- [x] AC2: The committed road is what `build.py` makes of the cuts. Test: `scripts/test-sef.sh`.
+- [x] AC2: The committed road is what `build.py` makes of the cuts. Test: `scripts/test-roads.sh`.
 - [x] AC3 (INV-17): Golden plans for incidents on both carriageways. Test: `inv_17_golden_sef_*`.
 - [x] AC4 (INV-13): Wherever an incident is, no plan shows more than the published limit, and neighbouring signs differ
   by 20 km/h at most. Test: `inv_13_no_plan_shows_more_than_the_published_limit`.

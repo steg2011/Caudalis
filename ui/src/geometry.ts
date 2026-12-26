@@ -5,7 +5,10 @@ export type LngLat = [number, number];
 /** The line of a corridor, with the running distance of each of its points. */
 export interface Line {
   corridor: string;
+  /** With the road, so that it stands alone. */
   name: string;
+  /** Which way it goes, beside the name of the road. */
+  way: string;
   points: LngLat[];
   positions: number[];
   /** The road that it is a part of, such as the M1. */
@@ -14,6 +17,8 @@ export interface Line {
   segments: Segment[];
   /** Where traffic can leave it, in the direction of travel (spec 037, A13). */
   exits: Exit[];
+  /** Where a ramp leaves another corridor. */
+  leaves?: { corridor: string; atM: number };
 }
 
 export interface Exit {
@@ -32,7 +37,9 @@ export interface MapFile {
     properties: {
       corridor: string;
       name: string;
+      way?: string;
       road: string;
+      leaves?: { corridor: string; at_m: number };
       position_m: number[];
       segments?: { from_m: number; name: string }[];
       exits?: { at_m: number; name: string }[];
@@ -47,6 +54,8 @@ export function lines(file: MapFile): Map<string, Line> {
       {
         corridor: properties.corridor,
         name: properties.name,
+        way: properties.way ?? properties.name,
+        leaves: properties.leaves && { corridor: properties.leaves.corridor, atM: properties.leaves.at_m },
         points: geometry.coordinates,
         positions: properties.position_m,
         road: properties.road,
@@ -55,6 +64,34 @@ export function lines(file: MapFile): Map<string, Line> {
       },
     ]),
   );
+}
+
+/** Places along a part of a corridor, enough of them to see a bend. */
+export const along = (corridor: string, fromM: number, toM: number) =>
+  Array.from({ length: 11 }, (_, i) => ({ corridor, positionM: Math.round(fromM + ((toM - fromM) * i) / 10) }));
+
+export interface Goal {
+  road: string;
+  name: string;
+  places: { corridor: string; positionM: number }[];
+}
+
+/** Every road and every segment of it, to go to. A segment that both carriageways have is there once. */
+export function goals(lines: Iterable<Line>): Goal[] {
+  const roads = new Map<string, Line[]>();
+  for (const line of lines) {
+    if (line.segments.length > 0) roads.set(line.road, [...(roads.get(line.road) ?? []), line]);
+  }
+  return [...roads].flatMap(([road, ways]) => {
+    const end = (line: Line) => line.positions.at(-1) ?? 0;
+    const [first] = ways;
+    const parts = first!.segments.map(({ name, fromM }, i) => {
+      const toM = first!.segments[i + 1]?.fromM ?? end(first!);
+      return { road, name, places: along(first!.corridor, fromM, toM) };
+    });
+    const whole = { road, name: road, places: ways.flatMap((line) => along(line.corridor, 0, end(line))) };
+    return parts.length > 1 ? [whole, ...parts] : [whole];
+  });
 }
 
 /** How far apart speed signs may be for a page to offer them as one group. */

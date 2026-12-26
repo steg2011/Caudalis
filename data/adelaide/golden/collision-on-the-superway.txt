@@ -1,0 +1,13 @@
+Collision on nsm-southbound at 38800 m, lanes blocked {1}
+road model 1, priority 40
+LUMS-284-1 at 1396 m: 80 km/h
+LUMS-284-2 at 1396 m: 80 km/h
+LUMS-284-3 at 1396 m: 80 km/h
+LUMS-285-1 at 744 m: MergeRight
+LUMS-285-2 at 744 m: 60 km/h
+LUMS-285-3 at 744 m: 60 km/h
+LUMS-286-1 at 229 m: Closed
+LUMS-286-2 at 229 m: 40 km/h
+LUMS-286-3 at 229 m: 40 km/h
+SYNTH-VMS-NSM-S-06 at 4546 m: "COLLISION 4.5 KM"
+SYNTH-VMS-NSM-S-07 at 2541 m: "COLLISION 2.5 KM"

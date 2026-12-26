@@ -1,0 +1,252 @@
+corridor,position_m,kind,published_text,shows
+adam-street-inbound,109,R4-1B,60,60
+adam-street-inbound,113,R4-1B,60,60
+adam-street-inbound,425,R4-1B,60,60
+adam-street-inbound,425,R4-1B,60,60
+adam-street-inbound,425,R4-1B,60,60
+adam-street-inbound,425,R4-1B,60,60
+adam-street-outbound,63,R4-1B,60,60
+adam-street-outbound,514,R4-1B,Speed Restriction,
+adam-street-outbound,524,R4-1B,60,60
+main-south-road-northbound,256,R4-1B,70,70
+main-south-road-northbound,562,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+main-south-road-northbound,562,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+main-south-road-northbound,614,R4-1B,70,70
+main-south-road-southbound,1,R4-1B,60,60
+main-south-road-southbound,343,R4-1B,60,60
+nsm-angle-vale-road-ramp-northbound,490,R4-1B,110,110
+nsm-angle-vale-road-ramp-southbound,475,R4-1B,110,110
+nsm-curtis-road-ramp-northbound,360,R4-1A,110,110
+nsm-curtis-road-ramp-southbound,399,R4-1B,110,110
+nsm-heaslip-road-ramp-northbound,488,R4-1A,110,110
+nsm-heaslip-road-ramp-southbound,463,R4-1B,110,110
+nsm-northbound,922,R4-1B,60,60
+nsm-northbound,5785,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+nsm-northbound,7331,R4-1B,70,
+nsm-northbound,17712,R4-1C,not given,
+nsm-northbound,24946,R4-1B,110,110
+nsm-northbound,24947,R4-1B,110,110
+nsm-northbound,26128,R4-1B,110,110
+nsm-northbound,26128,R4-1B,110,110
+nsm-northbound,31565,R4-1B,110,110
+nsm-northbound,31566,R4-1B,110,110
+nsm-northbound,35823,R4-1B,110,110
+nsm-northbound,35824,R4-1B,110,110
+nsm-northbound,39157,R4-1B,110,110
+nsm-northbound,39157,R4-1B,110,110
+nsm-northbound,42672,R4-1B,110,110
+nsm-northbound,42672,R4-1B,110,110
+nsm-penfield-road-ramp-southbound,422,R4-1B,110,110
+nsm-port-wakefield-road-ramp-northbound,669,R4-1B,110,
+nsm-regency-road-ramp-northbound,866,R4-1B,60,60
+nsm-regency-road-ramp-northbound,866,R4-1B,60,60
+nsm-regency-road-ramp-northbound,1617,R4-1B,60,60
+nsm-regency-road-ramp-northbound,2051,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+nsm-regency-road-ramp-southbound,482,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+nsm-south-road-at-wingfield-ramp-northbound,180,R4-1,60,60
+nsm-south-road-at-wingfield-ramp-southbound,720,R4-1B,70,
+nsm-south-road-at-wingfield-ramp-southbound,720,R4-1B,70,
+nsm-south-road-at-wingfield-ramp-southbound,1429,R4-1B,Speed Restriction,
+nsm-south-road-at-wingfield-ramp-southbound,1512,R4-1B,Speed Restriction,
+nsm-south-road-at-wingfield-ramp-southbound,1689,R4-1B,70,
+nsm-south-road-at-wingfield-ramp-southbound,1811,R4-1C,70,
+nsm-south-road-at-wingfield-ramp-southbound,1812,R4-1C,70,
+nsm-southbound,2106,R4-1B,110,110
+nsm-southbound,2107,R4-1B,110,110
+nsm-southbound,8126,R4-1B,110,110
+nsm-southbound,8126,R4-1B,110,110
+nsm-southbound,11588,R4-1B,110,110
+nsm-southbound,11588,R4-1B,110,110
+nsm-southbound,16012,R4-1B,110,110
+nsm-southbound,16012,R4-1B,110,110
+nsm-southbound,17977,R4-1A,110,110
+nsm-southbound,17978,R4-1B,110,110
+nsm-southbound,18650,R4-1B,110,110
+nsm-southbound,18650,R4-1B,110,110
+nsm-southbound,20033,R4-1C,90,
+nsm-southbound,20033,R4-1C,90,
+nsm-southbound,27597,R4-1C,not given,
+nsm-southbound,36440,R4-1A,60,
+nsm-southbound,38067,R4-1B,70,
+nsm-southbound,38852,R4-1B,70,
+nsm-southbound,39634,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+nsm-southbound,39634,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+nsm-southbound,39635,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+nsm-southbound,39751,R4-1B,60,
+nsm-southbound,40310,R4-1B,60,
+nsm-southbound,41567,R4-1B,60,
+nsm-southbound,45302,R4-1B,60,60
+obahn-outbound,823,R4-1B,60,
+obahn-outbound,949,R4-1A,40,40
+obahn-outbound,967,R4-1A,60,
+port-road-inbound,493,R4-1,Electronic Speed Limit,
+port-road-inbound,493,R4-1,Electronic Speed Limit,
+port-road-inbound,780,R4-1,Electronic Speed Limit,
+port-road-inbound,780,R4-1,Electronic Speed Limit,
+port-road-outbound,423,R4-1,Electronic Speed Limit,
+port-road-outbound,587,R4-1B,60,60
+port-road-outbound,588,R4-1B,60,60
+port-road-outbound,890,R4-1B,60,60
+port-road-outbound,893,R4-1B,60,60
+pre-eastbound,98,R4-1B,60,60
+pre-eastbound,98,R4-1B,Speed Restriction,
+pre-eastbound,616,R4-1B,60,60
+pre-eastbound,1330,R4-1B,Speed Restriction,
+pre-eastbound,1331,R4-1B,60,60
+pre-eastbound,1561,R4-1B,60,60
+pre-eastbound,2287,R4-1B,90,90
+pre-eastbound,2287,R4-1B,90,90
+pre-eastbound,3924,R4-1B,60,
+pre-eastbound,8100,R4-1B,90,90
+pre-eastbound,8100,R4-1B,90,90
+pre-eastbound,10380,R4-1B,70,70
+pre-eastbound,10381,R4-1B,70,70
+pre-eastbound,10717,R4-1B,70,70
+pre-francis-street-ramp-westbound,76,R4-1B,60,60
+pre-francis-street-ramp-westbound,219,R4-1B,Speed Restriction,
+pre-gillman-ramp-eastbound,70,R4-1B,60,60
+pre-hanson-road-ramp-eastbound,279,R4-1B,Speed Restriction,
+pre-hanson-road-ramp-westbound,142,R4-1B,90,
+pre-port-wakefield-road-ramp-eastbound,433,R4-1B,70,70
+pre-port-wakefield-road-ramp-eastbound,433,R4-1B,70,70
+pre-port-wakefield-road-ramp-westbound,551,R4-1B,90,90
+pre-port-wakefield-road-ramp-westbound,552,R4-1B,90,90
+pre-westbound,171,R4-1B,70,70
+pre-westbound,266,R4-1B,90,90
+pre-westbound,266,R4-1B,Speed Restriction,
+pre-westbound,2445,R4-1B,90,90
+pre-westbound,2446,R4-1B,Speed Restriction,
+pre-westbound,6411,R4-1B,60,
+pre-westbound,6411,R4-1B,60,
+pre-westbound,7461,R4-1B,90,90
+pre-westbound,7461,R4-1B,90,90
+pre-westbound,8494,R4-1B,60,60
+pre-westbound,8495,R4-1B,60,60
+pre-westbound,9013,R4-1B,60,60
+pre-westbound,9014,R4-1B,60,60
+pre-westbound,9126,R4-1A,60,60
+pre-westbound,9279,R4-1A,Speed Restriction,
+pre-westbound,9779,R4-1B,60,60
+pre-westbound,9779,R4-1B,60,60
+pre-westbound,10095,R4-1B,60,60
+pre-westbound,10096,R4-1B,60,60
+pre-westbound,10273,R4-1B,60,60
+pre-westbound,10708,R4-1B,60,60
+pre-westbound,10709,R4-1B,60,60
+pwr-inbound,390,R4-1B,90,90
+pwr-inbound,391,R4-1B,90,90
+pwr-inbound,1984,R4-1,90,90
+pwr-inbound,1984,R4-1B,90,90
+pwr-inbound,2935,R4-1,90,
+pwr-inbound,2935,R4-1,90,
+pwr-inbound,2935,R4-1,WHEN SIGN ABOVE IS BLANK 80,
+pwr-inbound,3395,R4-1,not given,
+pwr-inbound,3395,R4-1,not given,
+pwr-inbound,4681,R4-1B,80,80
+pwr-inbound,5940,R4-1C,70,70
+pwr-inbound,5941,R4-1C,70,70
+pwr-outbound,180,R4-1C,80,80
+pwr-outbound,180,R4-1C,80,80
+pwr-outbound,419,R4-1B,not given,
+pwr-outbound,420,R4-1B,not given,
+pwr-outbound,1308,R4-1,not given,
+pwr-outbound,1308,R4-1,not given,
+pwr-outbound,1949,R4-1C,80,80
+pwr-outbound,1949,R4-1C,80,80
+pwr-outbound,2672,R4-1B,80,80
+pwr-outbound,2672,R4-1B,80,80
+pwr-outbound,3189,R4-1B,80,80
+pwr-outbound,3190,R4-1B,80,80
+pwr-outbound,3739,R4-1B,90,90
+pwr-outbound,3785,R4-1B,90,90
+pwr-outbound,4255,R4-1B,90,90
+pwr-outbound,4256,R4-1B,90,90
+pwr-outbound,4559,R4-1B,90,90
+pwr-outbound,4559,R4-1B,90,90
+pwr-outbound,5520,R4-1B,90,90
+pwr-outbound,5521,R4-1B,90,90
+pwr-port-river-expressway-ramp-outbound,108,R4-1B,80,80
+sx-ayliffes-road-off-ramp-northbound,176,R4-1B,60,60
+sx-ayliffes-road-off-ramp-northbound,186,R4-1B,60,60
+sx-ayliffes-road-ramp-southbound,160,R4-1B,60,60
+sx-ayliffes-road-ramp-southbound,223,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+sx-beach-road-ramp-northbound,174,R4-1B,100,100
+sx-beach-road-ramp-northbound,174,R4-1B,100,100
+sx-beach-road-ramp-southbound,127,R4-1B,100,100
+sx-beach-road-ramp-southbound,127,R4-1B,100,100
+sx-bedford-park-ramp-northbound,307,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+sx-bedford-park-ramp-northbound,308,R4-1B,60,60
+sx-flinders-drive-ramp-southbound,117,R4-1B,60,60
+sx-marion-road-ramp-southbound,115,R4-1B,100,100
+sx-marion-road-ramp-southbound,116,R4-1B,100,100
+sx-northbound,442,R4-1B,100,100
+sx-northbound,1759,R4-1B,100,100
+sx-northbound,1760,R4-1B,100,100
+sx-northbound,3008,R4-1C,60,
+sx-northbound,3718,R4-1B,100,100
+sx-northbound,5546,R4-1B,100,100
+sx-northbound,7525,R4-1B,100,100
+sx-northbound,8382,R4-1B,100,100
+sx-northbound,10289,R4-1B,100,100
+sx-northbound,10289,R4-1B,100,100
+sx-northbound,10289,R4-1B,100,100
+sx-northbound,11868,R4-1B,100,100
+sx-northbound,14048,R4-1,80,80
+sx-northbound,14049,R4-1,Speed sign,
+sx-northbound,14706,R4-1,Speed sign (80),
+sx-northbound,14706,R4-1,Speed sign (80),
+sx-northbound,15386,R4-1,Electronic Speed Sign (80),
+sx-northbound,15387,R4-1,Electronic Speed Sign (80),
+sx-northbound,15992,R4-1,Electronic Speed Sign (80),
+sx-northbound,15992,R4-1,Electronic Speed Sign (80),
+sx-northbound,16627,R4-1,Electronic Speed Sign (80),
+sx-northbound,16628,R4-1,Electronic Speed Sign (80),
+sx-northbound,17385,R4-1,not given,
+sx-northbound,17390,R4-1,not given,
+sx-northbound,19977,R4-1B,60,60
+sx-northbound,20114,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+sx-northbound,20118,R4-1B,60,60
+sx-panalatinga-road-ramp-northbound,504,R4-1B,100,100
+sx-panalatinga-road-ramp-northbound,505,R4-1B,100,100
+sx-sherriffs-road-ramp-northbound,234,R4-1B,100,100
+sx-sherriffs-road-ramp-northbound,234,R4-1B,100,100
+sx-sherriffs-road-ramp-southbound,44,R4-1,VMS speed sign,
+sx-sherriffs-road-ramp-southbound,103,R4-1B,100,100
+sx-sherriffs-road-ramp-southbound,104,R4-1B,100,100
+sx-sherriffs-road-ramp-southbound,390,R4-1B,100,100
+sx-southbound,450,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+sx-southbound,453,R4-1,WHEN SIGN ABOVE IS BLANK R4-1,
+sx-southbound,3093,R4-1B,100,100
+sx-southbound,3093,R4-1B,100,100
+sx-southbound,3935,R4-1,Electronic Speed Sign (80),
+sx-southbound,4594,R4-1B,100,100
+sx-southbound,4595,R4-1,Electronic Speed Sign (80),
+sx-southbound,4595,R4-1B,100,100
+sx-southbound,5204,R4-1,Electronic Speed Sign (80),
+sx-southbound,5878,R4-1,Speed sign (80),
+sx-southbound,6362,R4-1B,100,100
+sx-southbound,6363,R4-1B,100,100
+sx-southbound,6538,R4-1,Speed sign (80),
+sx-southbound,6538,R4-1A,80,
+sx-southbound,8409,R4-1B,100,100
+sx-southbound,8409,R4-1B,100,100
+sx-southbound,8715,R4-1B,100,100
+sx-southbound,10317,R4-1B,100,100
+sx-southbound,12213,R4-1B,100,100
+sx-southbound,12213,R4-1B,100,100
+sx-southbound,12213,R4-1B,100,100
+sx-southbound,13074,R4-1B,100,100
+sx-southbound,13587,R4-1B,70,
+sx-southbound,13587,R4-1B,70,
+sx-southbound,14432,R4-1B,100,100
+sx-southbound,15040,R4-1B,100,100
+sx-southbound,16008,R4-1B,100,100
+sx-southbound,16010,R4-1B,100,100
+sx-southbound,16864,R4-1B,100,100
+sx-southbound,17885,R4-1B,100,100
+sx-southbound,17886,R4-1B,100,100
+sx-southbound,19609,R4-1B,100,100
+sx-southbound,19610,R4-1B,100,100
+sx-southbound,20152,R4-1B,100,100
+sx-southbound,20215,R4-1C,80,80
+sx-southbound,20216,R4-1C,80,80

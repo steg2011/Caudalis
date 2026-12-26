@@ -19,7 +19,7 @@ spec that you work on.
 
 ## To see it work
 
-`just demo` runs the platform on a simulated South Eastern Freeway and prints a link for a browser. Nothing else has to
+`just demo` runs the platform on the simulated motorways of Adelaide and prints a link for a browser. Nothing else has to
 be installed or started: `specs/028-operator-interface.md`.
 
 ## State of each milestone
@@ -81,6 +81,9 @@ Kept by the session that works on ADR 0017.
 - So no driver for a real sign protocol exists, and none has ever driven a real controller.
 - **The South Eastern Freeway** is in `data/sef/`, made from public data: `specs/030-sef-corridor.md`. The simulator and
   the lab run on it (pull requests 34 to 36). `data/sef/NOTICE.md` has the sources and licences.
+- **All motorways of Adelaide** are in `data/adelaide/`, the freeway among them, and the demonstration runs on them:
+  `specs/038-adelaide-motorways.md` and ADR 0019, which is Proposed. After a change of `data/sef/`, run both `build.py`. Most numbers of
+  lanes there are provisional (A6).
 - **The road model** has limits by place, a largest distance for speed signs, ramps and static signs:
   `specs/031-road-model.md`. A plan warns where the road has too few signs, and an operator can override that with a
   reason: `specs/032-warnings-and-lane-distance.md`, pull request 40.

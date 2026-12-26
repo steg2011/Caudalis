@@ -12,7 +12,7 @@ use caudalis_api::to_json;
 use crate::{Demo, NotDone};
 
 /// The lines of the corridors, for the map (spec 028, A4).
-const MAP: &str = include_str!("../../../data/sef/map.geojson");
+const MAP: &str = include_str!("../../../data/adelaide/map.geojson");
 
 /// What a page may load: its own files, and the street map (spec 028, A5).
 const POLICY: &str = "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; \

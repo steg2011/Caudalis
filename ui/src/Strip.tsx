@@ -4,7 +4,7 @@ import type { Corridor, Proposal, WorkedSign, Working } from "./api";
 import { gantryKey } from "./RoadMap";
 import { Face, type Signs } from "./faces";
 import { type Line, exitAfter } from "./geometry";
-import { distance, normalAt, signsOf, why } from "./words";
+import { distance, normalAt, signsOf, why, worthShowing } from "./words";
 
 interface Props {
   working: Working;
@@ -35,14 +35,22 @@ export function Strip({ working, proposal, corridors, map, names, at, signs, sel
       {open && [...ways].map(([id, way]) => {
         const corridor = corridors.get(id);
         // A card for each gantry, and for each group of speed signs.
-        const places = [...(corridor?.gantries ?? [])]
+        const all = [...(corridor?.gantries ?? [])]
           .map((gantry) => ({ gantry, worked: signsOf(gantry).flatMap((sign) => way.get(sign) ?? []) }))
           .filter(({ worked }) => worked.length > 0)
           .sort((a, b) => a.gantry.positionM - b.gantry.positionM);
+        const places = worthShowing(all, (sign) => values.has(sign));
+        const further = all.length - places.length;
+        // Nothing happens on a ramp whose signs all keep what they show.
+        if (id !== at.corridor && !all.some(({ worked }) => worked.some((sign) => values.has(sign.deviceId) || sign.reason === "out_of_use"))) return null;
         return (
           <div key={id} className="way">
             <h3>
-              {names(id)} <small>direction of travel →. Click on a sign to change what the plan does with it.</small>
+              {names(id)}{" "}
+              <small>
+                direction of travel →. Click on a sign to change what the plan does with it.
+                {further > 0 && ` ${further} ${further === 1 ? "place" : "places"} further back not shown: the signs there keep what they show.`}
+              </small>
             </h3>
             <ol>
               {places.map(({ gantry, worked }) => {

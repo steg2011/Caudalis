@@ -1,0 +1,4 @@
+dataset,url,last_modified,sha256,retrieved
+signs,https://www.dptiapps.com.au/dataportal/IntelligentTransportDevices_geojson.zip,"Sun, 28 Jun 2026 00:27:01 GMT",b10f84f01de5a25cf2a18302b57fcb6bfd487ef806675e5498a31f897fd18e0c,2026-12-26
+roads,https://www.dptiapps.com.au/dataportal/StateMaintainedRoads_geojson.zip,"Sun, 28 Jun 2026 01:28:33 GMT",68374834ea759b7c8cbe4d10e174e317a5ded949fc5c622605cb5465bec67091,2026-12-26
+road-signs,https://www.dptiapps.com.au/dataportal/RoadSigns_geojson.zip,"Sun, 28 Jun 2026 01:22:48 GMT",620a26939ed09cd7588e028242ae981b4807266c63e333e24a22bcd5bfd99a80,2026-12-26
