@@ -308,7 +308,11 @@ impl Controllers {
     }
 
     /// The services of a field processor with these signs (spec 041).
-    pub fn services<'a>(&self, signs: impl Iterator<Item = &'a DeviceId>) -> Vec<Listed> {
+    pub fn services<'a>(
+        &self,
+        signs: impl Iterator<Item = &'a DeviceId>,
+        loops: Vec<String>,
+    ) -> Vec<Listed> {
         let (mut rta, mut ntcip) = (Vec::new(), Vec::new());
         for sign in signs {
             let Some(place) = self.places.get(sign) else {
@@ -332,6 +336,7 @@ impl Controllers {
             service("manager", "Reports on this machine", false, Vec::new()),
             service("rta", "Signs with the RTA protocol", true, rta),
             service("ntcip", "Signs with NTCIP 1203", true, ntcip),
+            service(crate::loops::SERVICE, "Road loops", true, loops),
         ]
     }
 

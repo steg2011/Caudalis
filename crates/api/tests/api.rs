@@ -65,7 +65,7 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
 
 /// Every route that there is, with the role that it needs. Written out here, so that a mistake
 /// in the list of the server is found.
-const ROUTES: [(&str, &str, Role); 26] = [
+const ROUTES: [(&str, &str, Role); 27] = [
     ("GET", "/v1/status", Role::Viewer),
     ("GET", "/v1/view", Role::Viewer),
     ("GET", "/v1/watch", Role::Viewer),
@@ -82,6 +82,7 @@ const ROUTES: [(&str, &str, Role); 26] = [
     ("GET", "/v1/cabinets", Role::Viewer),
     ("GET", "/v1/alarms", Role::Viewer),
     ("POST", "/v1/alarms/acknowledge", Role::Operator),
+    ("GET", "/v1/detectors", Role::Viewer),
     ("GET", "/v1/machines", Role::Viewer),
     ("GET", "/v1/sharing", Role::Viewer),
     ("POST", "/v1/cabinets/fp1/orders", Role::Administrator),

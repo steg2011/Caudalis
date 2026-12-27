@@ -8,15 +8,15 @@ use caudalis_fp_agent::DeviceKind;
 use caudalis_host::{Clock, random};
 use caudalis_node::{NodeEvent, Stopped};
 use caudalis_noded::regroup;
-use caudalis_proto::demo::{SignFace, Simulation};
+use caudalis_proto::demo::{SignFace, Simulation, Traffic};
 use caudalis_proto::{DeviceId, FieldProcessorId, Now, Timestamp};
-use caudalis_sim::{
-    ADELAIDE_ROAD, Endpoint, Event, LinkProfile, SimLogDisk, World, WorldConfig, busy_hour,
-};
-use tokio::sync::{broadcast, oneshot};
+use caudalis_sim::{ADELAIDE_ROAD, Endpoint, Event, LinkProfile, SimLogDisk, World, WorldConfig};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
+use crate::cameras::{PLUGIN, Wish};
 use crate::controllers::{Controllers, Protocol};
 use crate::faults::{Faults, NotDone};
+use crate::loops::Units;
 
 /// Those that may be in control.
 const NODES: [&str; 4] = ["a1", "a2", "b1", "b2"];
@@ -37,6 +37,7 @@ struct Stage {
     world: World,
     faults: Faults,
     controllers: Controllers,
+    units: Units,
     /// The road, as a file, and its version.
     road: (String, u64),
     /// The node whose operator API is served.
@@ -75,6 +76,7 @@ impl Stage {
 #[derive(Clone)]
 pub struct Demo {
     actions: Sender<Action>,
+    cameras: mpsc::UnboundedSender<Wish>,
     events: broadcast::WeakSender<NodeEvent>,
 }
 
@@ -83,8 +85,10 @@ impl Demo {
     pub fn start(clock: Arc<dyn Clock>, protocol: Protocol) -> std::io::Result<Self> {
         let (actions, inbox) = channel();
         let (events, _) = broadcast::channel(1_000);
+        let (cameras, wishes) = mpsc::unbounded_channel();
         let demo = Self {
-            actions,
+            actions: actions.clone(),
+            cameras,
             events: events.downgrade(),
         };
         let thread = std::thread::Builder::new().name("world".to_owned());
@@ -99,16 +103,14 @@ impl Demo {
             let version = config.road.version;
             let mut world = World::new(config.clone(), random());
             let controllers = Controllers::connect(&mut world, &clock, protocol);
+            let units = Units::connect(&mut world, &config.road);
             for (field, signs) in &config.fields {
                 let guests = config.guests.get(field).into_iter().flatten();
-                let services = controllers.services(signs.keys().chain(guests));
+                let services =
+                    controllers.services(signs.keys().chain(guests), units.of(field.as_str()));
                 world.install_manager(&Endpoint::new(field.as_str()), services);
             }
             let faults = Faults::new(&config, &world, &controllers);
-            for station in world.stations() {
-                let traffic = busy_hour(&station);
-                world.set_traffic(&station, traffic);
-            }
             world.run_for(SETTLE);
             // What happened before anybody could look is no news.
             world.take_history();
@@ -118,6 +120,7 @@ impl Demo {
                 world,
                 faults,
                 controllers,
+                units,
                 road: (ADELAIDE_ROAD.to_owned(), version),
                 node: None,
             };
@@ -125,6 +128,19 @@ impl Demo {
             run(stage, &*clock, &inbox, &events);
         })?;
         started.recv().map_err(std::io::Error::other)?;
+        crate::cameras::start(wishes, move |seen| {
+            let tell: Action = Box::new(move |stage| {
+                for node in NODES.map(Endpoint::new) {
+                    // One that is off hears nothing.
+                    let _ = stage.world.act(&node, |core, now| {
+                        core.on_seen(now.uptime, PLUGIN, &seen);
+                        ((), Vec::new())
+                    });
+                }
+            });
+            // The world may have ended.
+            let _ = actions.send(tell);
+        })?;
         Ok(demo)
     }
 
@@ -144,7 +160,54 @@ impl Demo {
 
     /// Repairs everything.
     pub async fn repair(&self) -> Result<(), Stopped> {
-        self.on(|stage| stage.faults.repair(&mut stage.world)).await
+        let (done, repaired) = oneshot::channel();
+        self.cameras.send(Wish::Repair(done)).map_err(|_| Stopped)?;
+        repaired.await.map_err(|_| Stopped)?;
+        self.on(|stage| {
+            stage.units.repair();
+            stage.faults.repair(&mut stage.world);
+        })
+        .await
+    }
+
+    /// Has a camera see something in these lanes or not any more, or be `off`.
+    pub async fn set_camera(
+        &self,
+        camera: String,
+        what: String,
+        lanes: Vec<u32>,
+        on: bool,
+    ) -> Result<Result<(), NotDone>, Stopped> {
+        let (done, answer) = oneshot::channel();
+        let wish = Wish::Set {
+            camera,
+            what,
+            lanes,
+            on,
+            done,
+        };
+        self.cameras.send(wish).map_err(|_| Stopped)?;
+        answer.await.map_err(|_| Stopped)
+    }
+
+    /// Changes the traffic over the loops of a station, or breaks them.
+    pub async fn set_loops(
+        &self,
+        station: String,
+        fault: String,
+        broken: bool,
+    ) -> Result<Result<(), NotDone>, Stopped> {
+        self.on(move |stage| stage.units.set(&station, &fault, broken))
+            .await
+    }
+
+    /// What somebody has done to the cameras and the loops.
+    pub async fn traffic(&self) -> Result<Traffic, Stopped> {
+        let (shown, answer) = oneshot::channel();
+        self.cameras.send(Wish::Show(shown)).map_err(|_| Stopped)?;
+        let cameras = answer.await.map_err(|_| Stopped)?;
+        let loops = self.on(|stage| stage.units.show()).await?;
+        Ok(Traffic { loops, ..cameras })
     }
 
     /// Everything that can fail, and what has.
@@ -219,7 +282,9 @@ fn run(
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let now = clock.now().uptime;
-        stage.world.run_for(now.since(last).min(BEHIND));
+        let passed = now.since(last).min(BEHIND);
+        stage.world.run_for(passed);
+        stage.units.run_for(&stage.world, passed);
         last = now;
         if let Some(action) = action {
             action(&mut stage);

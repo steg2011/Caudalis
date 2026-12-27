@@ -139,7 +139,7 @@ impl Holders {
     }
 
     /// The field processor that each device belongs to.
-    pub(crate) fn homes(&self) -> &BTreeMap<DeviceId, FieldProcessorId> {
+    pub fn homes(&self) -> &BTreeMap<DeviceId, FieldProcessorId> {
         &self.homes
     }
 

@@ -9,21 +9,11 @@ use std::time::Duration;
 
 use caudalis_fp_agent::cabinet::{self, Asked, Cabinet};
 use caudalis_fp_agent::host::{FieldHandle, start};
-use caudalis_fp_agent::{Detectors, Drivers, Reading, RemoteSigns, cabinet_users, read_config};
+use caudalis_fp_agent::{Drivers, RemoteSigns, cabinet_users, read_config};
 use caudalis_host::{Certificates, Clock, Health, SystemClock, run_program, start_logging};
-use caudalis_proto::DeviceId;
 use tracing::{error, warn};
 
 const LOOK_EVERY: Duration = Duration::from_secs(1);
-
-/// The contract of drivers has no detectors yet (spec 009).
-struct NoDetectors;
-
-impl Detectors for NoDetectors {
-    fn read(&mut self, _: &DeviceId) -> Option<Reading> {
-        None
-    }
-}
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -71,8 +61,10 @@ fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
             None => warn!("no TLS: anybody on the way can change the signs. For tests only"),
         }
     }
-    if !config.field.stations.is_empty() {
-        warn!("no driver can read detectors yet, so nothing is reported of the stations");
+    let read = &config.drivers.stations;
+    let unread = config.field.stations.iter();
+    for station in unread.filter(|station| !read.contains_key(*station)) {
+        warn!(%station, "no driver reads this station, so nothing is reported of it");
     }
     let directory = config.field.state.parent().unwrap_or(Path::new("."));
     if !directory.as_os_str().is_empty() && !directory.is_dir() {
@@ -84,11 +76,11 @@ fn run(config: &str) -> Result<(), Box<dyn std::error::Error>> {
     let certificates = tls.into_iter().flatten().map(|tls| tls.certificate.clone());
     let certificates = Certificates::new(certificates);
     let signs = RemoteSigns::start(config.drivers, clock.clone())?;
-    let drivers = signs.drivers();
+    let (drivers, loops) = (signs.drivers(), signs.loops());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let (handle, runner) = start(config.field, signs, Box::new(NoDetectors), clock.clone())?;
+    let (handle, runner) = start(config.field, signs, Box::new(loops), clock.clone())?;
     health.watchdog()?;
     runtime.block_on(async {
         let at_the_cabinet = async {

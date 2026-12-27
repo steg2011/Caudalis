@@ -1,0 +1,22 @@
+[package]
+name = "caudalis-cascade"
+description = "The integration that reads incident detection cameras from their server over OPC UA"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-opcua = { workspace = true, features = ["client"] }
+caudalis-host.workspace = true
+caudalis-proto.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+caudalis-camera-server.workspace = true

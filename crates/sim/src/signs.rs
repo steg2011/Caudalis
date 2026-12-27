@@ -144,13 +144,27 @@ impl SimSigns {
 }
 
 /// Simulated detector stations. Clones share the same traffic.
-#[derive(Clone, Debug, Default)]
-pub struct SimDetectors(Rc<RefCell<BTreeMap<DeviceId, Reading>>>);
+#[derive(Clone, Default)]
+pub struct SimDetectors(Rc<RefCell<Measuring>>);
+
+/// Reads detectors that somebody else simulates.
+type Reader = Box<dyn Detectors>;
+
+#[derive(Default)]
+struct Measuring {
+    set: BTreeMap<DeviceId, Reading>,
+    through: Option<Reader>,
+}
 
 impl SimDetectors {
+    /// Has all stations be read like this from now on.
+    pub fn measure_through(&self, detectors: Reader) {
+        self.0.borrow_mut().through = Some(detectors);
+    }
+
     /// Sets what a station measures from now on. `None` if it has failed.
     pub fn set(&self, station: &DeviceId, reading: Option<Reading>) {
-        let stations = &mut self.0.borrow_mut();
+        let stations = &mut self.0.borrow_mut().set;
         match reading {
             Some(reading) => stations.insert(station.clone(), reading),
             None => stations.remove(station),
@@ -160,7 +174,11 @@ impl SimDetectors {
 
 impl Detectors for SimDetectors {
     fn read(&mut self, station: &DeviceId) -> Option<Reading> {
-        self.0.borrow().get(station).copied()
+        let mut measuring = self.0.borrow_mut();
+        match &mut measuring.through {
+            Some(detectors) => detectors.read(station),
+            None => measuring.set.get(station).copied(),
+        }
     }
 }
 

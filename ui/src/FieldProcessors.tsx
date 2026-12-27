@@ -49,6 +49,7 @@ function restart(service: MachineService, field: string): Question {
   const about: Record<string, string> = {
     agent: "Its signs keep what they show. Nobody can change them for a few seconds.",
     "cabinet-bus": "The drivers connect again by themselves. The signs keep what they show meanwhile.",
+    loops: "No sign depends on it. The road loops measure nothing for some seconds.",
   };
   const drives = "The signs that it drives keep what they show, and cannot be changed for a few seconds.";
   return {
@@ -59,8 +60,9 @@ function restart(service: MachineService, field: string): Question {
   };
 }
 
-function Services({ machine, busy, ask, give }: {
+function Services({ machine, site, busy, ask, give }: {
   machine: Machine;
+  site: Site;
   busy: boolean;
   ask: (question: Question) => void;
   give: (order: FieldOrder) => void;
@@ -70,6 +72,8 @@ function Services({ machine, busy, ask, give }: {
     services.map((service) => {
       const [state, chip] = (service.enabled ? STATES[service.state] : ["Off", "chip"]) ?? ["Not known", "chip"];
       const needed = service.deviceIds.length;
+      const loops = needed > 0 && service.deviceIds.every((id) => site.detectors.loops.some((one) => one.stationId === id));
+      const what = loops ? "station" : "sign";
       const off = busy || machine.silent;
       return (
         <tr key={service.name}>
@@ -83,14 +87,14 @@ function Services({ machine, busy, ask, give }: {
           <td>{service.enabled && service.loadPermille !== undefined ? percent(service.loadPermille) : "–"}</td>
           <td>{service.enabled && service.memoryBytes ? size(service.memoryBytes) : "–"}</td>
           <td title={service.deviceIds.join(", ")}>
-            {!service.feature ? "Always on" : needed > 0 ? `${needed} sign${needed > 1 ? "s" : ""}` : <small>Not needed here</small>}
+            {!service.feature ? "Always on" : needed > 0 ? `${needed} ${what}${needed > 1 ? "s" : ""}` : <small>Not needed here</small>}
           </td>
           <td className="actions">
             {service.feature && (
               <button
                 type="button"
                 disabled={off || (service.enabled && needed > 0)}
-                title={service.enabled && needed > 0 ? "Signs of this field processor need it" : undefined}
+                title={service.enabled && needed > 0 ? `Its ${what}s need it` : undefined}
                 onClick={() => give({ switchFeature: { name: service.name, on: !service.enabled } })}
               >
                 {service.enabled ? "Switch off" : "Switch on"}
@@ -283,7 +287,7 @@ function Details({ site, cabinet, machine, signs, held, sharing }: {
               </dd>
             </dl>
           </div>
-          <Services machine={machine} busy={busy} ask={setQuestion} give={give} />
+          <Services site={site} machine={machine} busy={busy} ask={setQuestion} give={give} />
         </>
       )}
       <Failover field={field} sharing={sharing} />

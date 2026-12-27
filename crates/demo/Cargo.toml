@@ -14,20 +14,25 @@ workspace = true
 axum.workspace = true
 bytes.workspace = true
 caudalis-api.workspace = true
+caudalis-camera-server.workspace = true
+caudalis-cascade.workspace = true
+caudalis-control.workspace = true
 caudalis-core.workspace = true
 caudalis-fp-agent.workspace = true
 caudalis-fp-manager.workspace = true
 caudalis-host.workspace = true
+caudalis-loop-controller.workspace = true
 caudalis-node.workspace = true
 caudalis-noded.workspace = true
 caudalis-ntcip-controller.workspace = true
 caudalis-ntcip-dms.workspace = true
 caudalis-plugin-sdk.workspace = true
 caudalis-proto.workspace = true
+caudalis-road-loops.workspace = true
 caudalis-rta-controller.workspace = true
 caudalis-rta-sign.workspace = true
 caudalis-sim.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "net", "io-util", "rt", "time"] }

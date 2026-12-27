@@ -3,13 +3,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Site } from "./App";
 import { type Adjusted, type Gantry, type IncidentKind, type OutputValue, type PlanSigns, type Proposal, Refused, type Working } from "./api";
+import type { Suspected } from "./detectors";
 import { Face, type Shown } from "./faces";
-import { type Line, type LngLat, exitAfter, goals, nearest } from "./geometry";
+import { type Line, type LngLat, at as pointAt, exitAfter, goals, nearest } from "./geometry";
 import { Override, Whom } from "./Override";
 import { useKept } from "./kept";
 import { type Place, RoadMap, gantryKey } from "./RoadMap";
 import { Strip } from "./Strip";
 import { laneAlong, lanesAt } from "./road";
+import { DetectorPanel } from "./DetectorPanel";
 import { type Sign, same, usual } from "./signs";
 import { ValuePicker } from "./ValuePicker";
 import { KINDS, conflictText, distance, kindName, lanesBlocked, named, said, sentence, signsOf } from "./words";
@@ -31,7 +33,9 @@ interface Props {
 export type Request =
   | { what: "change"; plan: string }
   | { what: "end"; plan: string }
-  | { what: "show"; name: string; places: Place[]; /** The one that it is about. */ sign?: string };
+  /** An incident that a detector has told of. */
+  | { what: "new"; at: Suspected; why: string }
+  | { what: "show"; name: string; places: Place[]; /** The one that it is about. */ sign?: string; detector?: string };
 
 /** What somebody looks at: a plan in force, or an incident without one. */
 interface Chosen {
@@ -59,6 +63,9 @@ export function Operations({ site, hidden, request }: Props) {
   const [strip, setStrip] = useKept("strip", true);
   const [streets, setStreets] = useState(true);
   const [whole, setWhole] = useState(0);
+  /** What a detector said of the incident that is being planned. */
+  const [from, setFrom] = useState("");
+  const [detector, setDetector] = useState<string>();
 
   const corridors = useMemo(() => new Map(road.corridors.map((c) => [c.id, c])), [road]);
   const called = [...map.values()].map((line): [string, string] => [line.corridor, line.name]);
@@ -119,6 +126,7 @@ export function Operations({ site, hidden, request }: Props) {
     setDraft(undefined);
     setResult(undefined);
     setReason("");
+    setFrom("");
   };
 
   /** Runs what an operator asked for, after everything asked before. */
@@ -186,8 +194,11 @@ export function Operations({ site, hidden, request }: Props) {
     setShown(undefined);
     if (request.what === "change") void edit(request.plan);
     else if (request.what === "end") lookAt({ plan: request.plan, ending: true });
+    else if (request.what === "new") report(request.at, request.why);
     else {
       setShown(request);
+      setDetector(request.detector);
+      if (request.detector) setPanel(true);
       const [at] = request.places;
       const gantry = corridors.get(at?.corridor ?? "")?.gantries.find((g) => signsOf(g).includes(request.sign ?? ""));
       if (at && gantry) {
@@ -225,6 +236,26 @@ export function Operations({ site, hidden, request }: Props) {
     };
   };
   const picked = useRef<LngLat>(undefined);
+  /** Works out the plan for what a detector has told of. The operator can still change all of it. */
+  const report = ({ corridor, positionM, kind, lanes }: Suspected, why: string) => {
+    setPanel(true);
+    const on = corridors.get(corridor);
+    if (draft || !on) {
+      setNote(draft ? "You are working on another plan. Confirm it or drop it first." : "That is not on this version of the road.");
+      return;
+    }
+    const line = map.get(corridor);
+    picked.current = line && pointAt(line, positionM).point;
+    const { incident, ...rest } = place(corridor, positionM);
+    const count = lanesAt(on, positionM);
+    const blockedLanes = lanes.length > 0 ? lanes.filter((lane) => lane <= count) : incident.blockedLanes;
+    change({ ...rest, incident: { ...incident, kind, blockedLanes } });
+    setSelected(undefined);
+    setDetector(undefined);
+    setShown(undefined);
+    setFrom(why);
+    setWhole((n) => n + 1);
+  };
   const pick = (point: LngLat, nearM: number, on?: Place & { lane: number }) => {
     if (on) {
       picked.current = point;
@@ -351,6 +382,12 @@ export function Operations({ site, hidden, request }: Props) {
           whole={whole}
           onPick={pick}
           onSelect={select}
+          detectors={site.detectors}
+          detector={detector}
+          onDetector={(id) => {
+            setDetector(id);
+            setPanel(true);
+          }}
           chosen={lookedIncident}
           onIncident={(incident) => {
             const plan = view.plans.find((p) => p.plan?.incidentId === incident)?.plan?.planId;
@@ -426,6 +463,15 @@ export function Operations({ site, hidden, request }: Props) {
         {note && (
           <p className="error" role="alert">
             {note}
+          </p>
+        )}
+        {detector && (
+          <DetectorPanel site={site} id={detector} busy={draft !== undefined} report={report} close={() => setDetector(undefined)} />
+        )}
+        {draft && from && (
+          <p className="tip">
+            Made of an alarm: {from}. Look at the camera, and correct the place, the lanes and the kind. No sign changes
+            until you confirm.
           </p>
         )}
         {gantry && (

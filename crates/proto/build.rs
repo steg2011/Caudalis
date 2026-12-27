@@ -46,14 +46,20 @@ fn main() -> std::io::Result<()> {
     prost_build::Config::new()
         .bytes(["."])
         .extern_path(".caudalis.field.v1", "crate::field")
+        .enable_type_names()
+        .compile_protos(&[PLUGIN], &["proto"])?;
+    prost_build::Config::new()
+        .bytes(["."])
+        .extern_path(".caudalis.field.v1", "crate::field")
         .extern_path(".caudalis.control.v1", "crate::control")
         .extern_path(".caudalis.log.v1", "crate::log")
         .extern_path(".caudalis.manage.v1", "crate::manage")
         .extern_path(".caudalis.share.v1", "crate::share")
         .extern_path(".caudalis.alarm.v1", "crate::alarm")
+        .extern_path(".caudalis.plugin.v1", "crate::plugin")
         .enable_type_names()
         .file_descriptor_set_path(out.join("current.bin"))
-        .compile_protos(&[API, LEASE, PLUGIN, CABINET, DEMO], &["proto"])?;
+        .compile_protos(&[API, LEASE, CABINET, DEMO], &["proto"])?;
     let frozen = prost_build::Config::new().load_fds(&[FIELD, LOG], &["frozen"])?;
     std::fs::write(out.join("frozen.bin"), frozen.encode_to_vec())
 }

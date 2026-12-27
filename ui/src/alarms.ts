@@ -1,6 +1,7 @@
 // What is wrong now, and what nobody has acknowledged (spec 044).
 
 import type { Place, StandingAlarm } from "./api";
+import { sightOf } from "./detectors";
 import type { Sign } from "./signs";
 import { distance } from "./words";
 
@@ -27,6 +28,11 @@ const KINDS: Record<string, string> = {
   signs_moved: "Signs moved",
   not_acknowledged: "Sign did not confirm",
   road_refused: "Road version not loaded",
+  camera_sees: "Seen by a camera",
+  congestion: "Congestion",
+  cameras_silent: "Cameras not heard",
+  camera_off: "Camera without a picture",
+  loops_silent: "Road loops measure nothing",
 };
 
 /** What a kind of alarm is called. */
@@ -34,6 +40,9 @@ export function called(kind: string): string {
   const words = kind.replaceAll("_", " ");
   return KINDS[kind] ?? words.charAt(0).toUpperCase() + words.slice(1);
 }
+
+/** What an alarm is called. That of a camera is named after what it sees. */
+export const titled = ({ kind, key }: StandingAlarm): string => (kind === "camera_sees" && sightOf(key)) || called(kind);
 
 const ADVICE: Record<string, string> = {
   no_control: "Warn drivers in another way. Look at the page Servers, and call whoever looks after them.",
@@ -48,6 +57,11 @@ const ADVICE: Record<string, string> = {
   sign_unknown: "It is told what to show as soon as the platform can be sure. If it stays for more than a minute, set it by hand.",
   sign_in_hand: "If you do not know of any work there, ask who it is.",
   signs_moved: "Nothing for these signs. Find out what is wrong with the field processor that they belong to.",
+  camera_sees: "Look at the picture of the camera. If it is true, make an incident of it: its place, lanes and kind are filled in, and you confirm the plan.",
+  congestion: "Look for the cause further on. Make an incident of it if drivers have to be warned.",
+  cameras_silent: "Nobody is told of incidents at these cameras. Somebody has to look at the integration and at the camera server.",
+  camera_off: "Somebody has to look at the camera, or at the network to it if there are many.",
+  loops_silent: "Nobody is told of congestion there. Somebody has to look at the unit of the loops and at its driver.",
   rejected: "Do not count on this sign. Change the plan if it makes no sense without it.",
   skipped_sign_returned: "Change the plan, so that it uses the sign again.",
 };
@@ -58,7 +72,9 @@ export const pageOf = (kind: string): [string, string] | undefined =>
     ? ["#/cabinets", "Field processors"]
     : kind === "node_silent" || kind === "no_control"
       ? ["#/servers", "Servers"]
-      : undefined;
+      : ["cameras_silent", "camera_off", "loops_silent"].includes(kind)
+        ? ["#/detectors", "Detectors"]
+        : undefined;
 
 export const advice = (kind: string): string => ADVICE[kind] ?? "The runbook “Alarms” says what to do.";
 

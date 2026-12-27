@@ -252,6 +252,56 @@ export interface StandingAlarm {
   acknowledged?: { operator: string; atMs: string };
 }
 
+/** What an incident detection camera sees (spec 045). */
+export interface Camera {
+  cameraId: string;
+  corridor: string;
+  positionM: number;
+  healthy: boolean;
+  /** `lanes` is empty if it is beside them. */
+  detections: { incident: string; lanes: number[] }[];
+}
+
+export interface RoadCamera {
+  camera: Camera;
+  source: string;
+  /** What it sees is known now. If not, this is what was last known. */
+  known: boolean;
+}
+
+export interface RoadLoops {
+  stationId: string;
+  corridor: string;
+  positionM: number;
+  lanes: number;
+  fieldProcessorId: string;
+  /** Absent if it has never measured. */
+  last?: { vehicles: number; speedKmh: number; occupancyPermille: number };
+  heardMsAgo: string;
+  silent: boolean;
+  congested: boolean;
+}
+
+export interface Detectors {
+  sources: { name: string; problem: string }[];
+  cameras: RoadCamera[];
+  loops: RoadLoops[];
+}
+
+/** The simulated cameras and loops of the demonstration, and what somebody has done to them. */
+export interface Traffic {
+  cameras: (Installed & { off: boolean; sees: { what: string; lanes: number[] }[] })[];
+  loops: (Installed & { faults: string[] })[];
+  cameraServerOff: boolean;
+  cameraServer: string;
+}
+
+interface Installed {
+  name: string;
+  corridor: string;
+  positionM: number;
+}
+
 /** Which signs several field processors could drive, and how full those are (spec 042). */
 export interface Sharing {
   fields: { fieldProcessorId: string; devices: number; most: number; shared: number; roomElsewhere: number }[];
@@ -408,6 +458,7 @@ export class Api {
   cabinets = () => this.ask<{ cabinets: Cabinet[] }>("GET", "/v1/cabinets");
   alarms = () => this.ask<{ alarms: StandingAlarm[]; nowMs: string }>("GET", "/v1/alarms");
   acknowledge = (keys: string[]) => this.ask<{ keys: string[] }>("POST", "/v1/alarms/acknowledge", { keys });
+  detectors = () => this.ask<Detectors>("GET", "/v1/detectors");
   machines = () => this.ask<{ machines: Machine[] }>("GET", "/v1/machines");
   sharing = () => this.ask<Sharing>("GET", "/v1/sharing");
   orderField = (field: string, order: FieldOrder) =>
@@ -454,6 +505,19 @@ export async function signFace(sign: string): Promise<SignFace> {
 export async function setFault(name: string, fault: string, broken: boolean): Promise<void> {
   const answer = await fetch(`/demo/faults/${part(name)}/${part(fault)}`, { method: broken ? "PUT" : "DELETE" });
   if (answer.status === 409) throw new Refused(409, "", "The field processor of that sign is off, so nobody can set it there.");
+  if (!answer.ok) throw new Refused(answer.status, "", "The demonstration cannot do that.");
+}
+
+export async function traffic(): Promise<Traffic> {
+  const answer = await fetch("/demo/traffic", { signal: AbortSignal.timeout(5_000) });
+  if (!answer.ok) throw new Refused(answer.status, "", "The demonstration does not answer.");
+  return (await answer.json()) as Traffic;
+}
+
+/** `what` is a fault or something to see, and then in these lanes. */
+export async function setTraffic(of: "cameras" | "loops", name: string, what: string, on: boolean, lanes: number[] = []): Promise<void> {
+  const query = lanes.length > 0 ? `?lanes=${lanes.join()}` : "";
+  const answer = await fetch(`/demo/${of}/${part(name)}/${part(what)}${query}`, { method: on ? "PUT" : "DELETE" });
   if (!answer.ok) throw new Refused(answer.status, "", "The demonstration cannot do that.");
 }
 

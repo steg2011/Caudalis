@@ -11,6 +11,7 @@ mod alarms;
 mod commander;
 mod commands;
 mod course;
+mod detectors;
 mod gate;
 mod holders;
 mod journal;
@@ -26,6 +27,7 @@ pub use alarms::{AlarmList, STANDING_KINDS};
 pub use commander::{Commander, Dispatch, NotInControl};
 pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order, Probe, Tally};
 pub use course::{Course, Setting, Source};
+pub use detectors::{CameraSource, Detectors, StationState};
 pub use gate::{
     Gate, Question, Said, Way, compare_releases, gate, mismatch, missing_road, road_name,
     road_number, silent,

@@ -7,6 +7,7 @@ polkit.addRule(function (action, subject) {
     "caudalis-cabinet-nats.service",
     "caudalis-driver-rta.service",
     "caudalis-driver-ntcip.service",
+    "caudalis-driver-loops.service",
     "caudalis-driver-sample.service",
   ];
   if (action.id === "org.freedesktop.systemd1.manage-units") {

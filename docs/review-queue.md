@@ -660,7 +660,7 @@ value it takes one from the configuration.
 - **Made up:** which signs of the demonstration are on the network.
 - **Read first:** `crates/core/src/holders.rs`, `crates/fp-agent/src/holding.rs`, then `crates/sim/tests/sharing.rs`.
 
-## The alarm page, spec 044
+## The alarm page, spec 044: pull request 57
 
 - **Added:** each node works out what is wrong now, and the page "Alarms" shows it with a priority, the place and what to do. An alarm goes when it is
   over and somebody has acknowledged it. Nodes tell each other what was acknowledged.
@@ -669,3 +669,19 @@ value it takes one from the configuration.
 - **Confirm:** 044 A4. If all nodes stop at once, what was acknowledged is new again.
 - **Needs an installation step:** the rights on the bus for `node.NODE.alarms`. `caudalis-node bus-users` writes them.
 - **Read first:** `crates/core/src/alarms.rs`, then `crates/core/src/site/standing.rs`.
+
+## Cameras and road loops, spec 045 and ADR 0023
+
+- **Added:** incident detection cameras over OPC UA and road loops, both simulated. What they tell is an alarm. An operator can make an incident of it.
+- **Accept or change:** ADR 0023 is Proposed.
+- **Needs a document:** the OPC UA plugin of FLIR Cascade (10-0185), and the interface of Excel Technology's XL-1000. Until then their formats are
+  stand-ins of ours.
+- **Confirm:** that "eXcel" is Excel Technology in Brisbane.
+- **Confirm, provisional:** 045 A5, the priority of each kind of incident. It is in `crates/core/src/site/detected.rs`.
+- **Confirm, provisional:** 045 A9. Congestion is 40 km/h or less for 20 seconds, or loops that are covered half of the time with nobody passing, until 60 km/h. Both speeds are lower where the usual limit is.
+  They do not know of a plan: traffic that obeys a 40 is congestion, too.
+- **Made up:** where the cameras and loops of the motorways are (045 A11).
+- **New dependency:** `async-opcua` (MPL-2.0), in `plugins/cascade` and `crates/camera-server`, and so in the demonstration.
+- **Needs an installation step:** the rights on the buses for `plugin.PLUGIN.seen` and `driver.DRIVER.measured`. `caudalis-node bus-users` and
+  `caudalis-fp-agent bus-users` write them.
+- **Read first:** `crates/core/src/detectors.rs`, `crates/core/src/site/detected.rs`, then `plugins/cascade/src/watch.rs`.

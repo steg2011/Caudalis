@@ -12,7 +12,7 @@ use std::time::Duration;
 use async_nats::connection::State;
 use async_nats::{ConnectOptions, Event, HeaderMap};
 use caudalis_etcd::{EtcdStore, Installation};
-use caudalis_fp_agent::{DriversConfig, cabinet_users};
+use caudalis_fp_agent::{DriversConfig, StationConfig, cabinet_users};
 use caudalis_host::{Link, LinkConfig, Tls, bus_users, client_trusting, subject};
 use caudalis_integration::{Docker, Lab, NATS_IMAGE, PLUGIN, Pki, bus_config, free_dir};
 use caudalis_lease::{Scope, StoreOp, StoreRequest};
@@ -96,7 +96,7 @@ const FROM_FIELD: [&str; 5] = [
 ];
 
 /// Everything on the bus of a node that somebody might want.
-const EVERYTHING: [&str; 41] = [
+const EVERYTHING: [&str; 43] = [
     "field.fp1.hold",
     "field.fp1.held",
     "field.fp2.hold",
@@ -134,8 +134,10 @@ const EVERYTHING: [&str; 41] = [
     "manager.fp2.report",
     "plugin.single.lease",
     "plugin.single.answer",
+    "plugin.single.seen",
     "plugin.other.lease",
     "plugin.other.answer",
+    "plugin.other.seen",
     "$SYS.REQ.SERVER.PING",
     "anything",
 ];
@@ -238,7 +240,7 @@ fn inv_05_21_each_user_of_the_bus_has_its_own_rights() {
         let plugin = User::known(&server, &pki.of(&format!("plugin-{PLUGIN}"))).await;
         assert_eq!(
             plugin.may_publish(&EVERYTHING).await,
-            these(["plugin.single.lease"])
+            these(["plugin.single.lease", "plugin.single.seen"])
         );
         assert_eq!(
             plugin.may_subscribe(&all).await,
@@ -340,9 +342,13 @@ fn a_bus_without_users_does_not_start() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// AC2.
+/// AC2, and spec 045, AC11.
 #[test]
 fn a_driver_has_only_its_own_signs() {
+    let station = StationConfig {
+        driver: "loops".into(),
+        lanes: 2,
+    };
     let docker = Docker::new();
     let dir = free_dir();
     let pki = Pki::new(dir.join("pki"), &["cabinet"]);
@@ -352,6 +358,7 @@ fn a_driver_has_only_its_own_signs() {
             ("two".into(), ["s2".into()].into()),
         ]
         .into(),
+        stations: [("det1".into(), station)].into(),
         ..DriversConfig::default()
     });
     std::fs::write(
@@ -393,6 +400,9 @@ fn a_driver_has_only_its_own_signs() {
         "driver.two.s2.show",
         "driver.two.s2.shown",
         "driver.two.status",
+        "driver.two.measured",
+        "driver.loops.s1.shown",
+        "driver.loops.measured",
     ];
     let server = server.to_string();
     let others = Pki::new(dir.join("other"), &["cabinet"]);
@@ -422,6 +432,13 @@ fn a_driver_has_only_its_own_signs() {
             driver.may_subscribe(&all).await,
             these(["driver.one.s1.show", "driver.one.*.show"])
         );
+        let loops = pki.issue("cabinet", "driver-loops", &[]);
+        let loops = User::known(&server, &loops).await;
+        assert_eq!(
+            loops.may_publish(&everything).await,
+            these(["driver.loops.measured"])
+        );
+        assert_eq!(loops.may_subscribe(&everything).await, these([]));
         let agent = User::known(&server, &agent).await;
         assert_eq!(
             agent.may_publish(&everything).await,
@@ -433,6 +450,7 @@ fn a_driver_has_only_its_own_signs() {
         assert_eq!(
             agent.may_subscribe(&all).await,
             these([
+                "driver.loops.measured",
                 "driver.one.s1.shown",
                 "driver.one.s2.shown",
                 "driver.one.status",

@@ -18,6 +18,8 @@ import build as sef  # noqa: E402
 
 VERSION = 1
 FIRST_CABINET = 4  # Those before are the freeway's.
+# Made-up detectors (spec 045, A11): so far apart, alternating, near enough to a sign, and never at the end of the road.
+DETECTORS_EVERY_M, FIRST_LOOP_M, FIRST_CAMERA_M, NEAR_A_SIGN_M, BEFORE_END_M, APART_M = 2_000, 1_000, 2_000, 2_000, 200, 500
 FEW = 4  # Signs that are too few for a cabinet of their own.
 NSM, SX, PRE = "M2 North-South Motorway", "M2 Southern Expressway", "Port River Expressway and Salisbury Highway"
 
@@ -490,6 +492,54 @@ def in_order(gantries):
     return [gantry for group in groups for gantry in sorted(group, key=lambda g: g[1])]
 
 
+def detectors(lines, ways):
+    """Where loops and cameras are, from the lines of the road file: (corridor, position, name, cabinet)."""
+    cabinet = {}
+    for line in lines:
+        if line.startswith("field-processor "):
+            field, *devices = line.split()[1:]
+            cabinet |= dict.fromkeys(devices, field)
+    signs, stations = {}, {}
+    for line in lines:
+        words = line.split()
+        if words[:1] == ["gantry"]:
+            device = next(word for word in words[3:] if word in cabinet)
+            signs.setdefault(words[1], []).append((int(words[2]), cabinet[device]))
+        elif words[:1] == ["station"]:
+            stations.setdefault(words[1], []).append(int(words[2]))
+    loops, cameras = [], []
+    for corridor, length in ways.items():
+        for first, kind, found in ((FIRST_LOOP_M, "LOOP", loops), (FIRST_CAMERA_M, "CAM", cameras)):
+            for at in range(first, length - BEFORE_END_M, DETECTORS_EVERY_M):
+                near, field = min(((abs(sign - at), field) for sign, field in signs.get(corridor, [])), default=(at, ""))
+                taken = kind == "LOOP" and any(abs(other - at) < APART_M for other in stations.get(corridor, []))
+                if field and near <= NEAR_A_SIGN_M and not taken:
+                    way, side = corridor.rsplit("-", 1)
+                    name = f"SYNTH-{kind}-{way.upper()}-{side[0].upper()}-{at // 1_000:02}"
+                    found.append((corridor, at, name, field))
+    return loops, cameras
+
+
+def ways_and_lengths(road):
+    """Every carriageway, with its length."""
+    freeway = json.loads((SEF / "map.geojson").read_text(encoding="utf-8"))["features"]
+    ways = {f["properties"]["corridor"]: max(f["properties"]["position_m"]) for f in freeway if "segments" in f["properties"]}
+    return ways | {corridor: line.length for corridor, line in road.ways.items()}
+
+
+def with_loops(lines, loops):
+    """The road file with the loops, each wired to the cabinet of the nearest sign."""
+    canary = lines.index("canary SYNTH-CANARY")
+    placed = [f"station {corridor} {at} {name}" for corridor, at, name, _ in loops]
+    wired = []
+    for line in lines[canary:]:
+        words = line.split()
+        if words[:1] == ["field-processor"]:
+            line = " ".join([line, *(name for *_, name, field in loops if field == words[1])])
+        wired.append(line)
+    return [*lines[:canary], *placed, "", *wired]
+
+
 def road_conf(road):
     freeway = (SEF / "road.conf").read_text(encoding="utf-8").splitlines()
     first = next(i for i, line in enumerate(freeway) if line.startswith("corridor "))
@@ -521,7 +571,9 @@ def road_conf(road):
         lines.append("")
     lines += ["canary SYNTH-CANARY", "", *wired]
     lines += [f"field-processor {field} {' '.join(devices)}" for field, devices in road.cabinets.items()]
-    return "\n".join(lines) + "\n"
+    loops, cameras = detectors(lines, ways_and_lengths(road))
+    road.cameras = [[name, corridor, at] for corridor, at, name, _ in cameras]
+    return "\n".join(with_loops(lines, loops)) + "\n"
 
 
 def map_lines(road):
@@ -566,6 +618,7 @@ def build():
         HERE / "map.geojson": map_lines(road),
         HERE / "places.csv": "\n".join([header, *freeway, *ours]) + "\n",
         HERE / "static-signs.csv": sef.table(plates, road.plates),
+        HERE / "cameras.csv": sef.table(["camera", "corridor", "position_m"], road.cameras),
     }
 
 

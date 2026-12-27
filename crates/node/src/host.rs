@@ -21,7 +21,7 @@ use caudalis_proto::alarm::AlarmNotes;
 use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, Welcome};
 use caudalis_proto::log::{Overridden, PeerMessage};
 use caudalis_proto::manage::{FieldOrder, FieldOrderAnswer, Heard, MachineReport};
-use caudalis_proto::plugin::{LeaseAnswer, LeaseRequest};
+use caudalis_proto::plugin::{LeaseAnswer, LeaseRequest, Seen};
 use caudalis_proto::share::{HoldAnswer, HoldRequest};
 use caudalis_proto::{Bytes, DecodeError, FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
@@ -148,7 +148,7 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
     });
     let plugins = config.plugins.iter().map(|plugin| BusUser {
         name: format!("plugin-{plugin}"),
-        publish: vec![subject::plugin_lease(plugin)],
+        publish: vec![subject::plugin_lease(plugin), subject::plugin_seen(plugin)],
         subscribe: vec![subject::plugin_answer(plugin)],
     });
     nodes.chain(fields).chain(managers).chain(plugins).collect()
@@ -168,6 +168,7 @@ fn own_subjects(id: &NodeId) -> Vec<String> {
         subject::report("*"),
         subject::telemetry("*"),
         subject::plugin_lease("*"),
+        subject::plugin_seen("*"),
         subject::node_order(id, "*"),
         subject::node_machine(id),
         subject::node_order_answer(id),
@@ -754,7 +755,7 @@ impl Node {
             }),
             (Some("node"), _, Some("telemetry")) => Telemetry::decode(payload).map(|telemetry| {
                 let telemetry = self.gateway.filter_telemetry(telemetry);
-                self.core.on_telemetry(self.clock.now().wall, &telemetry);
+                self.core.on_telemetry(self.clock.now(), &telemetry);
                 if self.telemetry.receiver_count() > 0 {
                     let _ = self.telemetry.send(telemetry);
                 }
@@ -792,6 +793,13 @@ impl Node {
             }
             (Some("plugin"), Some(plugin), Some("lease")) => {
                 LeaseRequest::decode(payload).map(|request| self.lease_for_plugin(plugin, request))
+            }
+            (Some("plugin"), Some(plugin), Some("seen")) => {
+                if !self.plugins.contains_key(plugin) {
+                    return warn!(plugin, "a plugin that is not configured tells of cameras");
+                }
+                let now = self.clock.now().uptime;
+                Seen::decode(payload).map(|seen| self.core.on_seen(now, plugin, &seen))
             }
             (Some("field"), Some(field), Some(what)) => {
                 let Some(field) = self.fields.get(field).cloned() else {

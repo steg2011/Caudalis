@@ -10,12 +10,14 @@ use caudalis_host::{
     subject, token,
 };
 use caudalis_proto::field::OutputValue;
-use caudalis_proto::plugin::{Attend, DriverStatus, Show, Shown};
+use caudalis_proto::plugin::{Attend, DriverStatus, Measured, Show, Shown};
 use caudalis_proto::{DeviceId, Message, Uptime};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, warn};
 
-use crate::{Answered, ControllerRejection, DriverLink, DriverStep, SignDriver};
+use crate::{
+    Answered, ControllerRejection, DriverLink, DriverStep, Loops, SignDriver, StationConfig,
+};
 
 /// How long the agent waits for its drivers when it starts (spec 007, A6).
 const DRIVERS_WITHIN: Duration = Duration::from_secs(3);
@@ -33,6 +35,28 @@ pub struct DriversConfig {
     /// Those that other field processors could drive too. Their drivers leave them alone until this one
     /// has the right to them (ADR 0022).
     pub shared: BTreeSet<DeviceId>,
+    /// The detector stations that a driver reads (spec 045). Such a driver has no signs.
+    pub stations: BTreeMap<DeviceId, StationConfig>,
+}
+
+impl DriversConfig {
+    /// Every driver, with the signs and the stations that need it.
+    pub fn needed(&self) -> BTreeMap<&str, Vec<&DeviceId>> {
+        let mut needed: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        for (driver, signs) in &self.drivers {
+            needed.entry(driver).or_default().extend(signs);
+        }
+        for (id, station) in &self.stations {
+            needed.entry(&station.driver).or_default().push(id);
+        }
+        needed
+    }
+
+    /// The drivers that read detectors.
+    fn readers(&self) -> BTreeSet<&str> {
+        let stations = self.stations.values();
+        stations.map(|station| station.driver.as_str()).collect()
+    }
 }
 
 /// Who may use the bus server of a cabinet, and for what (spec 010, A4). The agent is the user
@@ -55,6 +79,14 @@ pub fn cabinet_users(config: &DriversConfig) -> Vec<BusUser> {
             name: format!("driver-{driver}"),
             publish: shown.chain([subject::driver_status(driver)]).collect(),
             subscribe: vec![subject::show(driver, "*"), subject::attend(driver)],
+        });
+    }
+    for driver in config.readers() {
+        agent.subscribe.push(subject::measured(driver));
+        users.push(BusUser {
+            name: format!("driver-{driver}"),
+            publish: vec![subject::measured(driver)],
+            subscribe: Vec::new(),
         });
     }
     users.insert(0, agent);
@@ -107,6 +139,7 @@ pub struct RemoteSigns {
     clock: Arc<dyn Clock>,
     driver_of: BTreeMap<DeviceId, String>,
     links: Links,
+    loops: Loops,
     link: Arc<Link>,
     answers: Receiver<Shown>,
     /// Ends the thread when dropped.
@@ -135,12 +168,21 @@ impl RemoteSigns {
         Drivers(self.links.clone())
     }
 
+    /// What the drivers of detectors have measured, for the agent to read.
+    pub fn loops(&self) -> Loops {
+        self.loops.clone()
+    }
+
     /// Connects, and waits a little for the drivers to be there.
     pub fn start(config: DriversConfig, clock: Arc<dyn Clock>) -> Result<Self, DriversError> {
         check_server(&config.server)?;
         let mut driver_of = BTreeMap::new();
         let mut links = BTreeMap::new();
         let mut subjects = Vec::new();
+        let loops = Loops::new(&config.stations);
+        for driver in config.readers() {
+            subjects.push(subject::measured(token(driver)?));
+        }
         for (driver, devices) in config.drivers {
             token(&driver)?;
             for device in &devices {
@@ -181,6 +223,7 @@ impl RemoteSigns {
         let listener = Listener {
             clock: clock.clone(),
             links: links.clone(),
+            loops: loops.clone(),
             link: link.clone(),
             answers: answer_sender,
             all_up: Some(all_up),
@@ -195,6 +238,7 @@ impl RemoteSigns {
             clock,
             driver_of,
             links,
+            loops,
             link,
             answers,
             stop: Some(stop),
@@ -295,6 +339,7 @@ impl Drop for RemoteSigns {
 struct Listener {
     clock: Arc<dyn Clock>,
     links: Links,
+    loops: Loops,
     link: Arc<Link>,
     answers: SyncSender<Shown>,
     /// Told once every driver has been heard.
@@ -329,6 +374,11 @@ impl Listener {
         let subject = message.subject;
         let decoded = if let Some((driver, _)) = subject::driver_and_device(&subject) {
             Shown::decode(message.payload).map(|shown| self.on_answer(driver, shown))
+        } else if let Some(driver) = subject::driver(&subject)
+            && subject == subject::measured(driver)
+        {
+            let measured = Measured::decode(message.payload);
+            measured.map(|measured| self.loops.on_measured(driver, &measured))
         } else {
             let driver = subject::driver(&subject).unwrap_or_default();
             DriverStatus::decode(message.payload).map(|status| self.on_status(driver, &status))

@@ -1,7 +1,9 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { AlarmsPage, News, useSound } from "./Alarms";
 import { isNew } from "./alarms";
-import { Api, type Cabinet, Refused, type Road, type StandingAlarm, type View, isDemo } from "./api";
+import { Api, type Cabinet, type Detectors, Refused, type Road, type StandingAlarm, type View, isDemo } from "./api";
+import { DetectorsPage } from "./Detectors";
+import { cameraState, loopsState } from "./detectors";
 import { type Line, type MapFile, lines } from "./geometry";
 import { useKept } from "./kept";
 import { Operations, type Request } from "./Operations";
@@ -34,6 +36,8 @@ export interface Site {
   cabinets: Cabinet[];
   /** What is wrong now, or nobody has acknowledged. */
   alarms: StandingAlarm[];
+  /** What cameras see and road loops measure. */
+  detectors: Detectors;
   /** The clock of the server. That of this computer may be wrong. */
   nowMs: number;
   /** The road that a corridor is, in words. */
@@ -47,6 +51,7 @@ const PAGES = [
   ["alarms", "Alarms", "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5h4"],
   ["incidents", "Incidents", "M12 4 21 20H3zM12 10v4M12 17v.5"],
   ["signs", "Signs", "M4 5h16v10H4zM9 15v5M15 15v5M12 8v4"],
+  ["detectors", "Detectors", "M3 7h11v9H3zM14 10l6-3v9l-6-3M8.5 16v4M5.5 20h6"],
   ["cabinets", "Field processors", "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"],
   ["servers", "Servers", "M4 4h16v7H4zM4 13h16v7H4zM7.5 7.5h.5M7.5 16.5h.5"],
   ["road", "Road", "M8 3 5 21M16 3l3 18M12 4v3M12 10.5v3M12 17v3"],
@@ -122,6 +127,7 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
   const [view, setView] = useState<View>();
   const [cabinets, setCabinets] = useState<Cabinet[]>([]);
   const [alarms, setAlarms] = useState<StandingAlarm[]>();
+  const [detectors, setDetectors] = useState<Detectors>({ sources: [], cameras: [], loops: [] });
   const [nowMs, setNowMs] = useState(0);
   const [sound, setSound] = useKept("alarm-sound", false);
   useSound(alarms, sound);
@@ -149,12 +155,13 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
         setDemo(isIt);
         setMap(lines((await file.json()) as MapFile));
       }
-      const [seen, known, wrong] = await Promise.all([api.view(), api.cabinets(), api.alarms()]);
+      const [seen, known, wrong, traffic] = await Promise.all([api.view(), api.cabinets(), api.alarms(), api.detectors()]);
       // Another version of the road has other signs. Until it is here, the pages stay as they are.
       if (!road || (seen.status?.road && seen.status.road.version !== road.version)) setRoad(await api.road());
       setView(seen);
       setCabinets(known.cabinets);
       setAlarms(wrong.alarms);
+      setDetectors(traffic);
       setNowMs(Number(wrong.nowMs));
       setLost(false);
     } catch (error) {
@@ -168,7 +175,7 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
 
   const signs = useMemo(() => catalog(road), [road]);
   const names = useCallback((corridor: string) => map?.get(corridor)?.name ?? corridor, [map]);
-  const site: Site | undefined = road && map && view && alarms && { api, road, map, signs, view, cabinets, alarms, nowMs, names, look };
+  const site: Site | undefined = road && map && view && alarms && { api, road, map, signs, view, cabinets, alarms, detectors, nowMs, names, look };
 
   const status = view?.status;
   const devices = new Map(view?.devices.map((d) => [d.report?.deviceId ?? "", d]));
@@ -177,6 +184,9 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
     alarms: alarms?.filter(isNew).length,
     incidents: view?.plans.length,
     signs: bad.length,
+    detectors:
+      detectors.cameras.filter((one) => cameraState(one) === "sees").length +
+      detectors.loops.filter((one) => loopsState(one) === "congested").length,
     cabinets: cabinets.filter((c) => c.silent || c.unsaved).length,
   };
 
@@ -190,6 +200,8 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
         return <IncidentsPage site={site} onMap={onMap} />;
       case "signs":
         return <SignsPage key={find} site={site} find={find} />;
+      case "detectors":
+        return <DetectorsPage site={site} onMap={onMap} />;
       case "cabinets":
         return <CabinetsPage site={site} />;
       case "servers":

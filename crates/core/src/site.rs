@@ -1,5 +1,6 @@
 mod blank;
 mod change;
+mod detected;
 mod hold;
 mod standing;
 mod told;
@@ -14,9 +15,7 @@ use caudalis_control::{
 use caudalis_lease::{StoreReply, StoreRequest};
 use caudalis_proto::control::SpeedLimit;
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{
-    AckResult, CommandAck, OutputValue, PlanClaim, StateReport, Telemetry,
-};
+use caudalis_proto::field::{AckResult, CommandAck, OutputValue, PlanClaim, StateReport};
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{
@@ -27,7 +26,7 @@ use caudalis_proto::manage::{FieldOrder, FieldOrderAnswer, MachineReport};
 use caudalis_proto::share::HoldAnswer;
 use caudalis_proto::{
     CorridorId, DeviceId, EventId, FieldProcessorId, IncidentId, NodeId, Now, PlanId, SiteId,
-    Timestamp, Uptime,
+    Uptime,
 };
 use tracing::{error, info, warn};
 
@@ -37,9 +36,9 @@ use crate::journal::{corridor_of, incident_event, plan_event, sign};
 use crate::projection::{incident_entity, override_entity, plan_entity};
 use crate::shadow::Shadow;
 use crate::{
-    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, FORGET_AFTER, Gate, HoldTimes,
-    Holders, LiveState, LogStore, Machines, NotInControl, Order, OrderError, Probe, Projection,
-    Question, Replica, STALE_AFTER, ShadowCounts, gate, order_text,
+    CommandDesk, CommandId, CommandStatus, Commander, Detectors, Dispatch, FORGET_AFTER, Gate,
+    HoldTimes, Holders, LiveState, LogStore, Machines, NotInControl, Order, OrderError, Probe,
+    Projection, Question, Replica, STALE_AFTER, ShadowCounts, gate, order_text,
 };
 
 /// The default of `plan_timeout` (ADR 0016).
@@ -549,6 +548,7 @@ pub struct SiteCore<S> {
     /// When to look for devices without a holder next.
     unplaced_at: Uptime,
     noticed: standing::Noticed,
+    detectors: Detectors,
 }
 
 impl<S: LogStore> SiteCore<S> {
@@ -564,6 +564,7 @@ impl<S: LogStore> SiteCore<S> {
             answers: Vec::new(),
             unplaced_at: Uptime::default(),
             noticed: standing::Noticed::default(),
+            detectors: Detectors::default(),
             shadow: Shadow::new(config.speed_rules.clone(), config.release.clone()),
             config,
             commander,
@@ -662,11 +663,6 @@ impl<S: LogStore> SiteCore<S> {
     /// Takes the messages for other core nodes.
     pub fn take_messages(&mut self) -> Vec<(NodeId, PeerMessage)> {
         self.replica.take_messages()
-    }
-
-    /// Takes measurements from a field processor.
-    pub fn on_telemetry(&mut self, now: Timestamp, telemetry: &Telemetry) {
-        self.shadow.on_telemetry(now, &self.planner.road, telemetry);
     }
 
     /// The limits that queue protection would set now. It runs in shadow.
@@ -894,6 +890,7 @@ impl<S: LogStore> SiteCore<S> {
     pub fn load_road(&mut self, road: RoadModel) {
         self.outdated = self.last_proposal;
         self.shadow.on_road(&self.planner.road, &road);
+        self.detectors.keep(&road);
         self.plan_event(PlanEvent::Road(road));
     }
 

@@ -8,8 +8,8 @@ use caudalis_core::{
     ProposeError, Replica, ReplicaConfig, RoadSource, Setting, SiteConfig, SiteCore, Source,
 };
 use caudalis_fp_agent::{
-    ALGORITHM_HOLD, Agent, AgentConfig, CLAIM_HOLD, DeviceConfig, DeviceKind, MOST_DEVICES,
-    Reading, SignDriver, Stations,
+    ALGORITHM_HOLD, Agent, AgentConfig, CLAIM_HOLD, Detectors, DeviceConfig, DeviceKind,
+    MOST_DEVICES, Reading, SignDriver, Stations,
 };
 use caudalis_fp_manager::Manager;
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId, to_keep};
@@ -1070,6 +1070,24 @@ impl World {
         }
     }
 
+    /// Whether a field processor runs, and this service on it.
+    pub fn runs_service(&self, field: &Endpoint, service: &str) -> bool {
+        let field = self.fields.get(field).filter(|field| field.on);
+        let manager = field.and_then(|field| field.manager.as_ref());
+        manager.is_some_and(|manager| manager.machine().runs(service))
+    }
+
+    /// Has the stations of each field processor be read through something else. For the demonstration.
+    pub fn measure_through(
+        &mut self,
+        mut detectors: impl FnMut(&FieldProcessorId, &BTreeSet<DeviceId>) -> Box<dyn Detectors>,
+    ) {
+        for field in self.fields.values() {
+            let detectors = detectors(&field.config.id, &field.stations);
+            field.detectors.measure_through(detectors);
+        }
+    }
+
     /// Makes a sign controller refuse every new frame, or stop refusing.
     pub fn block_sign(&mut self, device: &DeviceId, blocked: bool) {
         if let Some(field) = self.field_of(device).and_then(|f| self.fields.get(&f)) {
@@ -1082,6 +1100,13 @@ impl World {
     pub fn stations(&self) -> Vec<DeviceId> {
         let all = self.fields.values().flat_map(|f| &f.stations);
         all.cloned().collect()
+    }
+
+    /// The field processor that a detector station is wired to.
+    pub fn field_of_station(&self, station: &DeviceId) -> Option<Endpoint> {
+        let mut fields = self.fields.iter();
+        let field = fields.find(|(_, field)| field.stations.contains(station));
+        field.map(|(name, _)| name.clone())
     }
 
     /// Sets the traffic at a detector station. `None` if it has failed.
@@ -1706,7 +1731,7 @@ impl World {
                             return;
                         };
                         let telemetry = node.gateway.filter_telemetry(telemetry);
-                        self.ask(&to, |core, now| core.on_telemetry(now.wall, &telemetry));
+                        self.ask(&to, |core, now| core.on_telemetry(now, &telemetry));
                     }
                     Err(error) => self.note(format!("undecodable telemetry: {error}")),
                 }

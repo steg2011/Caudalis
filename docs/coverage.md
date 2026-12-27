@@ -537,6 +537,7 @@ In simulation:
 
 - `sim` inv_21_a_node_hears_of_signs_that_its_neighbour_does_not_know
 - `sim` inv_21_a_silent_field_processor_is_one_alarm_until_it_is_back_and_seen
+- `sim` inv_21_loops_tell_of_congestion_and_of_their_own_failure
 - `sim` inv_21_operators_are_told_of_devices_that_nobody_can_take
 - `sim` inv_21_the_next_holder_knows_the_plan_from_the_road
 

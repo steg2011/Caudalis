@@ -11,6 +11,7 @@ use caudalis_proto::{DeviceId, SiteId};
 use crate::host::FieldConfig;
 use crate::{
     ALGORITHM_HOLD, AgentConfig, CLAIM_HOLD, DeviceConfig, DeviceKind, DriversConfig, MOST_DEVICES,
+    StationConfig,
 };
 
 const NONE: Duration = Duration::ZERO;
@@ -108,9 +109,21 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
                 }
             }
             "station" => {
-                let [station] = line.exactly()?;
-                let station = identifier(&line, station)?;
-                if !stations.insert(DeviceId::new(station)) {
+                let ([station], reader) = line.first()?;
+                let station = DeviceId::new(identifier(&line, station)?);
+                match reader {
+                    [] => {}
+                    [driver, lanes] => {
+                        let driver = identifier(&line, driver)?.to_owned();
+                        let lanes = lanes.parse().ok().filter(|lanes| (1..=16).contains(lanes));
+                        let lanes =
+                            lanes.ok_or_else(|| line.wrong("a station has 1 to 16 lanes"))?;
+                        let read = StationConfig { driver, lanes };
+                        drivers.stations.insert(station.clone(), read);
+                    }
+                    _ => return Err(line.wrong("a station has a driver and a number of lanes")),
+                }
+                if !stations.insert(station) {
                     return Err(line.wrong("this station is there already"));
                 }
             }
@@ -170,6 +183,12 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
     }
     if let Some(sign) = agent.shared.iter().find(|id| !devices.contains_key(*id)) {
         return Err(whole(format!("{sign} is shared and has no device line")));
+    }
+    let mut readers = drivers.stations.values().map(|station| &station.driver);
+    if let Some(driver) = readers.find(|driver| drivers.drivers.contains_key(*driver)) {
+        return Err(whole(format!(
+            "{driver} has signs, so it cannot read detectors"
+        )));
     }
     // The right to a shared sign runs out after 75 s. It has to be blank by then (ADR 0022).
     let longest = agent.claim_hold.max(agent.algorithm_timeout);
