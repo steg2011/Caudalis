@@ -892,6 +892,16 @@ impl<L: Line> Controller for Station<L> {
         Ok(())
     }
 
+    fn leave(&mut self) {
+        // There is no connection. But another driver may write other messages and faces.
+        self.drawn.clear();
+        self.written.clear();
+        self.clear.clear();
+        (self.facts, self.spare, self.task) = (None, None, None);
+        (self.heard, self.asked, self.trouble) = (None, None, None);
+        self.faces_refused = false;
+    }
+
     fn poll(&mut self, until: Uptime) -> Result<(), Refused> {
         Ok(self.ask(until)?)
     }

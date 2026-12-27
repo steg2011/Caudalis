@@ -28,7 +28,8 @@ RestartSteps=5
 RestartMaxDelaySec=30
 # Whatever is wrong with a plugin, the agent beside it needs room (ADR 0010).
 MemoryMax=128M
-TasksMax=64
+# A thread for each controller, of its own signs and of those that it may take over.
+TasksMax=160
 CPUQuota=50%
 
 [Install]

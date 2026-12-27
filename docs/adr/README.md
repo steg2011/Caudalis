@@ -30,3 +30,4 @@ supersedes part of an earlier one, the later one wins.
 | 0019 | The motorways of Adelaide beside the South Eastern Freeway. Extends 0017 | Proposed |
 | 0020 | The driver for the RTA protocol follows issue 5.0. Supersedes part of 0017 | Accepted |
 | 0021 | Field processors are managed from the operator interface, by a program of their own. Extends 0009 and 0010 | Proposed |
+| 0022 | A device on the network can go to another field processor when its own fails. Extends 0003, 0004, 0005 and 0010 | Proposed |

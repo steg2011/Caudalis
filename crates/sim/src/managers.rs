@@ -74,13 +74,14 @@ impl SimMachine {
         }
     }
 
-    /// Memory of a service, and its share of one processor in thousandths.
+    /// Memory of a service, and its share of one processor in thousandths. Those of the agent and the drivers were
+    /// measured on a PC (spec 042, A7), and the others are made up.
     fn needs(name: &str, devices: u32) -> (u64, u32) {
         match name {
-            AGENT => (9 * MIB, 4 + devices / 4),
+            AGENT => (4 * MIB + u64::from(devices) * (MIB / 64), 6),
             "cabinet-bus" => (18 * MIB, 5),
             "manager" => (6 * MIB, 3),
-            _ => (7 * MIB + u64::from(devices) * (MIB / 8), 2 + devices),
+            _ => (5 * MIB + u64::from(devices) * (MIB / 28), 4 + devices / 6),
         }
     }
 }

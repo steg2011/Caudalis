@@ -87,7 +87,8 @@ fn these<'a>(subjects: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
     subjects.into_iter().map(str::to_owned).collect()
 }
 
-const FROM_FIELD: [&str; 4] = [
+const FROM_FIELD: [&str; 5] = [
+    "field.fp1.hold",
     "field.fp1.hello",
     "field.fp1.ack",
     "field.fp1.report",
@@ -95,7 +96,13 @@ const FROM_FIELD: [&str; 4] = [
 ];
 
 /// Everything on the bus of a node that somebody might want.
-const EVERYTHING: [&str; 34] = [
+const EVERYTHING: [&str; 40] = [
+    "field.fp1.hold",
+    "field.fp1.held",
+    "field.fp2.hold",
+    "node.a1.hold",
+    "node.a1.held.a1",
+    "node.a1.held.b1",
     "field.fp1.hello",
     "field.fp1.ack",
     "field.fp1.report",
@@ -212,7 +219,7 @@ fn inv_05_21_each_user_of_the_bus_has_its_own_rights() {
         assert_eq!(field.allowed(&["node.a1.command.a1"]).await, these([]));
         assert_eq!(
             field.may_subscribe(&all).await,
-            these(["field.fp1.command", "field.fp1.welcome"])
+            these(["field.fp1.held", "field.fp1.command", "field.fp1.welcome"])
         );
 
         // Spec 041, AC5: the manager cannot speak for a sign, and gives no order.
@@ -242,6 +249,8 @@ fn inv_05_21_each_user_of_the_bus_has_its_own_rights() {
         assert_eq!(
             node.may_publish(&EVERYTHING).await,
             these([
+                "node.a1.hold",
+                "node.a1.held.b1",
                 "node.a1.command.b1",
                 "node.a1.ack",
                 "node.a1.report",

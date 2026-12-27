@@ -454,6 +454,31 @@ message Machine {
   repeated FieldOrderState orders = 4;
 }
 
+// GET /v1/sharing: which devices several field processors could drive, and how full those are (spec 042).
+message Sharing {
+  repeated FieldLoad fields = 1;
+  repeated SharedDevice devices = 2;
+}
+
+message FieldLoad {
+  string field_processor_id = 1;
+  // Its own devices, wherever they are now, and those of others that it drives.
+  uint32 devices = 2;
+  // How many it can carry.
+  uint32 most = 3;
+  // How many of its own devices others could drive, and for how many of them these have room now.
+  uint32 shared = 4;
+  uint32 room_elsewhere = 5;
+}
+
+message SharedDevice {
+  string device_id = 1;
+  // The field processor that it belongs to.
+  string home = 2;
+  // The one that drives it now. Empty if none does.
+  string holder = 3;
+}
+
 message FieldOrderState {
   string order_id = 1;
   // For people, such as "restart driver-rta".

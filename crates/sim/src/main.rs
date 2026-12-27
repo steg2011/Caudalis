@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use caudalis_sim::{Mix, Report, SCENARIOS, run_scenario, run_seed_with, run_sef_seed};
+use caudalis_sim::{
+    Mix, Report, SCENARIOS, run_scenario, run_seed_with, run_sef_seed, run_sharing_seed,
+};
 
 const USAGE: &str = "usage: caudalis-sim run [SEEDS]
        caudalis-sim replay SEED [SCENARIO]";
@@ -27,7 +29,10 @@ fn main() -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
     let names: Vec<_> = SCENARIOS.iter().map(|s| s.name).collect();
-    eprintln!("scenarios: {}, {SEF}, {RANDOM}", names.join(", "));
+    eprintln!(
+        "scenarios: {}, {SEF}, {SHARING}, {RANDOM}",
+        names.join(", ")
+    );
     ExitCode::from(2)
 }
 
@@ -36,6 +41,9 @@ const RANDOM: &str = "random";
 
 /// The random workload on the South Eastern Freeway (spec 030).
 const SEF: &str = "sef";
+
+/// The random workload with signs that several field processors can drive (spec 042).
+const SHARING: &str = "sharing";
 
 /// Added to a name to have some machines on another release. The seed decides which.
 const MIXED: &str = "-mixed";
@@ -52,12 +60,16 @@ fn run_one(name: &str, seed: u64) -> Option<Report> {
     if name == SEF {
         return Some(run_sef_seed(seed, mix));
     }
+    if name == SHARING {
+        // The release before knows nothing of this.
+        return Some(run_sharing_seed(seed));
+    }
     let scenario = SCENARIOS.iter().find(|s| s.name == name)?;
     Some(run_scenario(scenario, seed, mix))
 }
 
 /// Runs the random workload over many seeds, and every scenario and the freeway over a tenth as
-/// many. Runs a fifth of the random seeds, and a fiftieth of the others', again on mixed releases.
+/// many, and shared signs over half as many. Runs a fifth of the random seeds, and a fiftieth of the others', again on mixed releases.
 /// Uses one thread per core. Each run is single-threaded, so the result does not depend on how
 /// they are shared out.
 fn run(seeds: u64) -> ExitCode {
@@ -71,6 +83,7 @@ fn run(seeds: u64) -> ExitCode {
     }
     add(SEF, seeds.div_ceil(10));
     add(&format!("{SEF}{MIXED}"), seeds.div_ceil(50));
+    add(SHARING, seeds.div_ceil(2));
     add(RANDOM, seeds);
     add(&format!("{RANDOM}{MIXED}"), seeds.div_ceil(5));
 

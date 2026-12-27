@@ -26,6 +26,15 @@ pub trait SignDriver {
 
     /// Is the device lit and answering?
     fn healthy(&self, device: &DeviceId) -> bool;
+
+    /// Whether this field processor looks after the device from now on (ADR 0022). If not, nobody may
+    /// touch it before the next call says otherwise. Only called for one that others could drive too.
+    fn attend(&mut self, _device: &DeviceId, _held: bool) {}
+
+    /// Whether the device could be driven, as far as is known without asking it.
+    fn ready(&self, _device: &DeviceId) -> bool {
+        true
+    }
 }
 
 /// What a detector station has counted since it was last read.

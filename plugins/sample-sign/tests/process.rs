@@ -71,6 +71,7 @@ impl Cabinet {
             server: self.server.clone(),
             tls: None,
             drivers: [("sample".into(), devices.clone().into())].into(),
+            shared: Default::default(),
         };
         let device = DeviceConfig {
             kind: DeviceKind::Speed,
@@ -84,6 +85,8 @@ impl Cabinet {
             algorithm_timeout: Duration::from_secs(60),
             claim_hold: Duration::from_secs(60),
             snapshot_every: Duration::from_secs(5),
+            shared: Default::default(),
+            most: caudalis_fp_agent::MOST_DEVICES,
         };
         let signs = RemoteSigns::start(drivers, self.clock.clone()).unwrap();
         let state = StateFile(self.dir.join("state"));

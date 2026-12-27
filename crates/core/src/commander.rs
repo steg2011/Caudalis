@@ -87,6 +87,16 @@ impl Commander {
         Ok(self.to_all(command))
     }
 
+    /// Uses up the next number in the command sequence of a device: a command sent before is older than
+    /// whatever gets it, and one sent later is newer.
+    pub(crate) fn reserve(
+        &mut self,
+        now: Now,
+        device: &DeviceId,
+    ) -> Result<(u64, u64), NotInControl> {
+        Ok(self.open_desk(now)?.reserve(device))
+    }
+
     fn open_desk(&mut self, now: Now) -> Result<&mut CommandDesk, NotInControl> {
         let epoch = self.lease.authority(now.uptime).ok_or(NotInControl)?;
         let desk = self.desk.as_mut().filter(|desk| desk.epoch() == epoch);

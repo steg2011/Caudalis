@@ -39,5 +39,7 @@ pub use scenarios::{SCENARIOS, Scenario, run_scenario};
 pub use sef::{ADELAIDE_ROAD, SEF_ROAD, busy_hour};
 pub use signs::{SimDetectors, SimDisk, SimSigns};
 pub use versions::{Mix, Release, new_fields};
-pub use workload::{Report, deadly_event, road_version, run_seed, run_seed_with, run_sef_seed};
+pub use workload::{
+    Report, deadly_event, road_version, run_seed, run_seed_with, run_sef_seed, run_sharing_seed,
+};
 pub use world::{WITNESS, World, WorldConfig};

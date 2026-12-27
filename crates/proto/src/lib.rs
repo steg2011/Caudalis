@@ -64,6 +64,12 @@ pub mod manage {
     include!(concat!(env!("OUT_DIR"), "/caudalis.manage.v1.rs"));
 }
 
+/// Who drives a device that several field processors could drive, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod share {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.share.v1.rs"));
+}
+
 /// The operator API, version 1.
 #[allow(missing_docs, clippy::all)]
 pub mod api {

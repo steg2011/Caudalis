@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use caudalis_api::{self as api, Api, ApiConfig, Role, token_hash};
-use caudalis_core::{ReplicaConfig, SiteConfig};
+use caudalis_core::{HoldTimes, ReplicaConfig, SiteConfig};
 use caudalis_fp_agent::host::{FieldConfig, FieldEvent, FieldHandle};
 use caudalis_fp_agent::{AgentConfig, ControllerRejection, Detectors, Reading, SignDriver};
 use caudalis_host::{BusUser, Tls, bus_users, subject};
@@ -245,6 +245,17 @@ impl Lab {
         lab
     }
 
+    /// Puts signs on the network, where every field processor can drive them (ADR 0022). The times are short, but longer
+    /// than the claim hold here. Call it before anything starts.
+    pub fn share(&mut self, networked: impl Fn(&DeviceId) -> bool) {
+        self.world = self.world.clone().on_the_network(networked);
+        self.world.hold = HoldTimes {
+            lasts: Duration::from_secs(10),
+            margin: Duration::from_secs(2),
+            home_after: Duration::from_secs(5),
+        };
+    }
+
     fn start_bus(&self, node: &str) {
         let (name, users) = (format!("bus-{node}"), bus_users(&self.bus_users(node)));
         let config = format!("{name}.conf");
@@ -465,6 +476,7 @@ impl Lab {
             log: self.dir.join(format!("{node}.log")),
             site: SiteConfig {
                 plan_timeout: self.world.plan_timeout,
+                hold: self.world.hold,
                 shadow_steps: self.world.shadow_steps,
                 ..SiteConfig::default()
             },
@@ -656,14 +668,24 @@ impl Lab {
             at.map(|node| self.bus[&(field.as_str().to_owned(), node)].clone())
                 .collect()
         };
+        let guests = self.world.guests.values().flatten();
+        let shared: BTreeSet<_> = guests.cloned().collect();
+        let all = self.world.fields.values().flatten();
+        let mut devices = self.world.fields[field].clone();
+        devices.extend(
+            all.filter(|(id, _)| shared.contains(*id))
+                .map(|(id, device)| (id.clone(), device.clone())),
+        );
         let config = FieldConfig {
             agent: AgentConfig {
                 id: field.clone(),
-                devices: self.world.fields[field].clone(),
+                devices,
                 expiry_tolerance: Duration::ZERO,
                 algorithm_timeout: self.world.algorithm_timeout,
                 claim_hold: self.world.claim_hold,
                 snapshot_every: Duration::from_secs(5),
+                shared,
+                most: caudalis_fp_agent::MOST_DEVICES,
             },
             stations: self.world.stations.get(field).cloned().unwrap_or_default(),
             sites: ["a", "b"].map(|site| (site.into(), servers(site))).into(),
@@ -716,16 +738,25 @@ impl Lab {
 
     /// What a device shows, as its agent sees it.
     pub fn output(&self, device: &DeviceId) -> Option<OutputValue> {
-        let handle = {
-            let fields = self.fields.lock().unwrap();
-            let owner = fields
-                .iter()
-                .find(|(field, _)| self.world.fields[*field].contains_key(device));
-            owner?.1.handle.clone()
-        };
-        let device = device.clone();
-        let ask = handle.ask(move |agent, _| agent.output(device.as_str()).cloned());
-        self.runtime.block_on(ask).ok().flatten()
+        self.driven_by(device)?.1
+    }
+
+    /// The field processor that drives a device, and what the device shows as far as its agent knows.
+    pub fn driven_by(&self, device: &DeviceId) -> Option<(FieldProcessorId, Option<OutputValue>)> {
+        let fields = self.fields.lock().unwrap();
+        let handles = fields
+            .iter()
+            .map(|(id, field)| (id.clone(), field.handle.clone()));
+        let handles: Vec<_> = handles.collect();
+        drop(fields);
+        handles.into_iter().find_map(|(field, handle)| {
+            let device = device.clone();
+            let ask = handle.ask(move |agent, _| {
+                let holds = agent.holds(&device);
+                holds.then(|| agent.output(device.as_str()).cloned())
+            });
+            Some((field, self.runtime.block_on(ask).ok()??))
+        })
     }
 
     /// The node in control at this moment.

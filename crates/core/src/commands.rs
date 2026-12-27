@@ -239,6 +239,13 @@ impl CommandDesk {
         command
     }
 
+    /// Uses up the next number of a device without a command, to order something else among its commands.
+    pub fn reserve(&mut self, device: &DeviceId) -> (u64, u64) {
+        let last = self.last_sequence.entry(device.clone()).or_default();
+        *last += 1;
+        (self.epoch, *last)
+    }
+
     /// How many commands there were.
     pub fn tally(&self) -> Tally {
         self.tally

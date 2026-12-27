@@ -9,7 +9,9 @@ use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::{DeviceId, SiteId};
 
 use crate::host::FieldConfig;
-use crate::{ALGORITHM_HOLD, AgentConfig, CLAIM_HOLD, DeviceConfig, DeviceKind, DriversConfig};
+use crate::{
+    ALGORITHM_HOLD, AgentConfig, CLAIM_HOLD, DeviceConfig, DeviceKind, DriversConfig, MOST_DEVICES,
+};
 
 const NONE: Duration = Duration::ZERO;
 const SECOND: Duration = Duration::from_secs(1);
@@ -54,9 +56,14 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
         algorithm_timeout: ALGORITHM_HOLD,
         claim_hold: CLAIM_HOLD,
         snapshot_every: Duration::from_secs(5),
+        shared: BTreeSet::new(),
+        most: MOST_DEVICES,
     };
     for line in read_settings(text)? {
-        if !matches!(line.key(), "site" | "device" | "station" | "driver") {
+        if !matches!(
+            line.key(),
+            "site" | "device" | "station" | "driver" | "shared"
+        ) {
             once.check(&line)?;
         }
         match line.key() {
@@ -107,6 +114,19 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
                     return Err(line.wrong("this station is there already"));
                 }
             }
+            "shared" => {
+                let ([first], more) = line.first()?;
+                for sign in [first].into_iter().chain(more.iter().map(String::as_str)) {
+                    if !agent.shared.insert(DeviceId::new(sign)) {
+                        return Err(line.wrong(format!("{sign} is shared already")));
+                    }
+                }
+            }
+            "most-devices" => {
+                let [most] = line.exactly()?;
+                let most = most.parse().ok().filter(|most| (1..=1_000).contains(most));
+                agent.most = most.ok_or_else(|| line.wrong("a number from 1 to 1000"))?;
+            }
             "cabinet-bus" => {
                 let [server] = line.exactly()?;
                 check_server(server).map_err(|error| line.wrong(error))?;
@@ -148,6 +168,17 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
     if let Some(both) = stations.iter().find(|id| devices.contains_key(*id)) {
         return Err(whole(format!("{both} is both a sign and a station")));
     }
+    if let Some(sign) = agent.shared.iter().find(|id| !devices.contains_key(*id)) {
+        return Err(whole(format!("{sign} is shared and has no device line")));
+    }
+    // The right to a shared sign runs out after 75 s. It has to be blank by then (ADR 0022).
+    let longest = agent.claim_hold.max(agent.algorithm_timeout);
+    if !agent.shared.is_empty() && longest > MINUTE {
+        return Err(whole(
+            "with shared signs, claim-hold and algorithm-timeout must not be over 60 s".into(),
+        ));
+    }
+    drivers.shared.clone_from(&agent.shared);
     agent.id = id;
     agent.devices = devices;
     Ok(Program {
@@ -285,6 +316,17 @@ mod tests {
             ("buffer 1441min", "from 10s"),
             ("site b x:1", "x:1 is there already"),
             ("site b y:1 y:1", "y:1 is there already"),
+            ("shared s", "s is shared and has no device line"),
+            (
+                "device s speed 100\ndriver d s\nshared s s",
+                "s is shared already",
+            ),
+            (
+                "device s speed 100\ndriver d s\nshared s\nclaim-hold 61s",
+                "must not be over 60 s",
+            ),
+            ("most-devices 0", "most-devices"),
+            ("most-devices 1001", "most-devices"),
         ] {
             let error = read_config(&format!("{good}{added}")).unwrap_err();
             assert!(error.to_string().contains(problem), "{added}: {error}");
@@ -303,11 +345,24 @@ mod tests {
         assert!(error.to_string().contains("no site"), "{error}");
     }
 
+    /// Spec 042, A1.
+    #[test]
+    fn devices_are_shared_only_if_the_file_says_so() {
+        let good = good_text("no-tls");
+        let agent = read_config(&good).unwrap().field.agent;
+        assert!(agent.shared.is_empty());
+        assert_eq!(agent.most, crate::MOST_DEVICES);
+        let shared =
+            "device s speed 100\ndevice t speed 100\ndriver d s t\nshared t\nmost-devices 8";
+        let agent = read_config(&format!("{good}{shared}")).unwrap().field.agent;
+        assert_eq!((agent.shared, agent.most), (["t".into()].into(), 8));
+    }
+
     proptest! {
         #[test]
         fn no_file_makes_it_panic(
             lines in proptest::collection::vec(
-                "(field-processor|state|site|device|driver|station|claim-hold|health|cabinet-bus|tls|no-tls)\
+                "(field-processor|state|site|device|driver|station|shared|most-devices|claim-hold|health|cabinet-bus|tls|no-tls)\
                  ( [a-z0-9:.]{0,6}| speed| lane| open| 5s| \"\")*",
                 0..12,
             )

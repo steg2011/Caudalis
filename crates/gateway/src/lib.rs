@@ -7,9 +7,11 @@
 //! and never decides whether a command is current. The field processor does.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use caudalis_proto::field::{AckResult, Command, CommandAck, StateReport, Telemetry};
-use caudalis_proto::{DeviceId, FieldProcessorId};
+use caudalis_proto::share::{HoldAnswer, HoldRequest};
+use caudalis_proto::{DeviceId, FieldProcessorId, Uptime};
 use tracing::warn;
 
 /// Which field processor each device is wired to, detector stations included.
@@ -32,10 +34,25 @@ pub enum Delivery {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionId(pub u64);
 
+/// How long to go by an answer that said who drives a device. Longer than any right lasts (ADR 0022).
+const HELD_FOR: Duration = Duration::from_secs(90);
+
+/// Who drives a device that several could drive, from the last answer that named it.
+#[derive(Clone, Debug)]
+struct Holder {
+    field: FieldProcessorId,
+    /// The later one counts.
+    term: (u64, u64),
+    heard_at: Uptime,
+}
+
 /// The field gateway of one node.
 #[derive(Clone, Debug)]
 pub struct Gateway {
+    /// Where each device belongs.
     routes: Routes,
+    /// Where it is, if somebody has said so lately.
+    holders: BTreeMap<DeviceId, Holder>,
     /// The latest session of each field processor that has one.
     sessions: BTreeMap<FieldProcessorId, SessionId>,
 }
@@ -56,8 +73,49 @@ impl Gateway {
     pub fn new(routes: Routes) -> Self {
         Self {
             routes,
+            holders: BTreeMap::new(),
             sessions: BTreeMap::new(),
         }
+    }
+
+    /// Names the real sender of a question about what it may drive.
+    pub fn relay_hold(&self, from: &FieldProcessorId, mut request: HoldRequest) -> HoldRequest {
+        from.as_str().clone_into(&mut request.field_processor_id);
+        request
+    }
+
+    /// The node in control says what a field processor may drive. From now on that one speaks for
+    /// these devices, and commands for them go there. Returns whether it has a session here.
+    pub fn on_held(&mut self, now: Uptime, answer: &HoldAnswer) -> Option<FieldProcessorId> {
+        let field = FieldProcessorId::new(&answer.field_processor_id);
+        for holding in answer.grants.iter().filter_map(|g| g.holding.as_ref()) {
+            let term = holding.term.unwrap_or_default();
+            let term = (term.epoch, term.sequence);
+            let device = DeviceId::new(&holding.device_id);
+            let known = self.holders.get(&device);
+            if known.is_none_or(|known| known.term <= term) {
+                let holder = Holder {
+                    field: field.clone(),
+                    term,
+                    heard_at: now,
+                };
+                self.holders.insert(device, holder);
+            }
+        }
+        self.sessions.contains_key(&field).then_some(field)
+    }
+
+    /// Forgets holders of whom nobody has spoken for longer than a right lasts.
+    pub fn on_tick(&mut self, now: Uptime) {
+        self.holders
+            .retain(|_, holder| now.since(holder.heard_at) < HELD_FOR);
+    }
+
+    /// The field processor that drives a device of the road.
+    pub fn owner(&self, device: &str) -> Option<&FieldProcessorId> {
+        let home = self.routes.get(device)?;
+        let holder = self.holders.get(device);
+        Some(holder.map_or(home, |holder| &holder.field))
     }
 
     /// Takes other routes. They must include those that [`to_keep`] names.
@@ -96,7 +154,7 @@ impl Gateway {
                 return Delivery::Refuse(command.ack(AckResult::Malformed, missing.to_string()));
             }
         };
-        match self.routes.get(&header.device) {
+        match self.owner(header.device.as_str()) {
             Some(field) if self.sessions.contains_key(field) => Delivery::Forward(field.clone()),
             Some(_) => Delivery::NoSession,
             None => {
@@ -119,12 +177,12 @@ impl Gateway {
     }
 
     fn owns(&self, from: &FieldProcessorId, device: &str) -> bool {
-        self.routes.get(device) == Some(from)
+        self.owner(device) == Some(from)
     }
 
     /// Whether some node may know that this device is on this field processor, though this one need not.
     fn may_own(&self, from: &FieldProcessorId, device: &str) -> bool {
-        self.routes.get(device).is_none_or(|owner| owner == from)
+        self.owner(device).is_none_or(|owner| owner == from)
     }
 
     /// One line however many there were, so that a field processor cannot flood the log.
@@ -257,6 +315,45 @@ mod tests {
         let ack = refusal(gateway.on_command(&command("s2")));
         assert_eq!(ack.result(), AckResult::UnknownDevice);
         assert_eq!(gateway.on_command(&command("s1")), to("fp1"));
+    }
+
+    /// ADR 0022: a device follows its holder, and the later term counts, in whatever order they come.
+    #[test]
+    fn inv_08_commands_go_to_whoever_has_the_device_now() {
+        use caudalis_proto::share::{Grant, Holding, Term};
+        let answer = |field: &str, sequence, device: &str| HoldAnswer {
+            field_processor_id: field.into(),
+            grants: vec![Grant {
+                holding: Some(Holding {
+                    device_id: device.into(),
+                    term: Some(Term { epoch: 2, sequence }),
+                }),
+                slots: None,
+            }],
+            ..HoldAnswer::default()
+        };
+        let at = Uptime::from_millis;
+        let mut gateway = gateway();
+        let to = |field: &str| Delivery::Forward(field.into());
+        assert_eq!(
+            gateway.on_held(at(0), &answer("fp1", 5, "s2")),
+            Some("fp1".into())
+        );
+        assert_eq!(gateway.on_command(&command("s2")), to("fp1"));
+        assert!(gateway.authorises(&"fp1".into(), "s2"));
+        assert!(!gateway.authorises(&"fp2".into(), "s2"));
+        gateway.on_held(at(1), &answer("fp2", 4, "s2"));
+        assert_eq!(gateway.on_command(&command("s2")), to("fp1"));
+        // One without a session here is noted all the same.
+        assert_eq!(gateway.on_held(at(2), &answer("fp3", 6, "s2")), None);
+        assert_eq!(gateway.on_command(&command("s2")), Delivery::NoSession);
+        // Nobody can add a device to the road.
+        gateway.on_held(at(2), &answer("fp1", 6, "s9"));
+        assert!(!gateway.authorises(&"fp1".into(), "s9"));
+        gateway.on_tick(at(90_001));
+        assert_eq!(gateway.on_command(&command("s2")), Delivery::NoSession);
+        gateway.on_tick(at(90_002));
+        assert_eq!(gateway.on_command(&command("s2")), to("fp2"));
     }
 
     #[test]

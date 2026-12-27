@@ -229,6 +229,12 @@ export interface Cabinet {
   revision: string;
 }
 
+/** Which signs several field processors could drive, and how full those are (spec 042). */
+export interface Sharing {
+  fields: { fieldProcessorId: string; devices: number; most: number; shared: number; roomElsewhere: number }[];
+  devices: { deviceId: string; home: string; holder: string }[];
+}
+
 /** What the manager of a field processor says of its machine (spec 041). What it could not read is absent. */
 export interface MachineReport {
   fieldProcessorId: string;
@@ -378,6 +384,7 @@ export class Api {
     this.ask<{ version: string }>("PUT", "/v1/groups", { deviceIds, byDistance });
   cabinets = () => this.ask<{ cabinets: Cabinet[] }>("GET", "/v1/cabinets");
   machines = () => this.ask<{ machines: Machine[] }>("GET", "/v1/machines");
+  sharing = () => this.ask<Sharing>("GET", "/v1/sharing");
   orderField = (field: string, order: FieldOrder) =>
     this.ask<{ orderId: string }>("POST", `/v1/cabinets/${part(field)}/orders`, order);
   nodes = () => this.ask<{ nodes: SiteNode[] }>("GET", "/v1/nodes");

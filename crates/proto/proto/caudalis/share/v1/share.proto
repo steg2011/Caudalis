@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+// Which field processor drives a device that several could drive (ADR 0022).
+//
+// Fields are only ever added. Never renumber or reuse one (ADR 0011).
+package caudalis.share.v1;
+
+import "caudalis/field/v1/field.proto";
+
+// Orders the holders of one device: the epoch, and a number from its command sequence that no
+// command has. The higher one is the later.
+message Term {
+  uint64 epoch = 1;
+  uint64 sequence = 2;
+}
+
+// A device and the term under which somebody has it.
+message Holding {
+  string device_id = 1;
+  Term term = 2;
+}
+
+// Field processor to the node in control, through every gateway: may I go on?
+message HoldRequest {
+  // The gateway fills this in.
+  string field_processor_id = 1;
+  // Tells runs of the agent apart.
+  uint64 boot = 2;
+  // Rises by one with each request of a run.
+  uint64 request = 3;
+  // The highest epoch that it has seen.
+  uint64 epoch = 4;
+  // What it drives now.
+  repeated Holding held = 5;
+  // What it drove last, with its state kept, and may not drive now.
+  repeated Holding idle = 6;
+  // Every shared device that it could drive.
+  repeated string able = 7;
+  // It has let go of these for good, and this is how they were. Repeated until there is an answer.
+  repeated LetGo let_go = 8;
+  // How many devices it has that never move.
+  uint32 fixed = 9;
+  // How many it can carry.
+  uint32 most = 10;
+  // Every device that its configuration lets others drive too, whether it can drive it now or not.
+  repeated string shared = 11;
+}
+
+message LetGo {
+  Holding holding = 1;
+  caudalis.field.v1.DeviceReport report = 2;
+}
+
+// The answer. It is about all shared devices: the field processor lets go of what is not in it.
+message HoldAnswer {
+  string field_processor_id = 1;
+  // Both from the request.
+  uint64 boot = 2;
+  uint64 request = 3;
+  // Under which it was given.
+  uint64 epoch = 4;
+  // How long this counts, from when the request was sent.
+  uint32 lasts_ms = 5;
+  repeated Grant grants = 6;
+}
+
+message Grant {
+  Holding holding = 1;
+  // What the device is to show and why, for a field processor that has it new. Absent if it has
+  // told that it has the device under this term already.
+  caudalis.field.v1.Slots slots = 2;
+}

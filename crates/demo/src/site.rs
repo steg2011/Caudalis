@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use caudalis_api::{GroupChange, Site};
 use caudalis_core::{Dispatch, SiteCore};
+use caudalis_fp_agent::DeviceKind;
 use caudalis_host::{Clock, random};
 use caudalis_node::{NodeEvent, Stopped};
 use caudalis_noded::regroup;
 use caudalis_proto::demo::{SignFace, Simulation};
-use caudalis_proto::{DeviceId, Now};
+use caudalis_proto::{DeviceId, FieldProcessorId, Now};
 use caudalis_sim::{
     ADELAIDE_ROAD, Endpoint, Event, LinkProfile, SimLogDisk, World, WorldConfig, busy_hour,
 };
@@ -23,8 +24,11 @@ const NODES: [&str; 4] = ["a1", "a2", "b1", "b2"];
 const STEP: Duration = Duration::from_millis(20);
 /// How far it may fall behind, as when a laptop sleeps. More than this is left out.
 const BEHIND: Duration = Duration::from_secs(5);
-/// How long the platform takes to choose who has control and to hear of every sign.
-const SETTLE: Duration = Duration::from_secs(20);
+/// How long the platform takes to choose who has control, to hear of every sign, and to say who drives those that
+/// several field processors could drive (ADR 0022).
+const SETTLE: Duration = Duration::from_secs(110);
+/// How many field processors on each side could take over the signs of one.
+const NEIGHBOURS: usize = 2;
 
 type Action = Box<dyn FnOnce(&mut Stage) + Send>;
 
@@ -88,11 +92,13 @@ impl Demo {
         thread.spawn(move || {
             let mut config = WorldConfig::adelaide(LinkProfile::steady(10));
             config.start = clock.now().wall;
+            share_with_neighbours(&mut config);
             let version = config.road.version;
             let mut world = World::new(config.clone(), random());
             let controllers = Controllers::connect(&mut world, &clock, protocol);
             for (field, signs) in &config.fields {
-                let services = controllers.services(signs.keys());
+                let guests = config.guests.get(field).into_iter().flatten();
+                let services = controllers.services(signs.keys().chain(guests));
                 world.install_manager(&Endpoint::new(field.as_str()), services);
             }
             let faults = Faults::new(&config, &world, &controllers);
@@ -164,6 +170,34 @@ impl Demo {
         });
         self.actions.send(action).map_err(|_| Stopped)?;
         answer.await.map_err(|_| Stopped)
+    }
+}
+
+/// Puts the speed signs and the message signs on the network, where the next field processors along the road
+/// can drive them too. Lane signs stay wired, and so do detectors. Nobody has published how the real ones are connected.
+fn share_with_neighbours(config: &mut WorldConfig) {
+    let number = |field: &FieldProcessorId| {
+        let digits = field
+            .as_str()
+            .trim_start_matches(|c: char| !c.is_ascii_digit());
+        digits.parse::<u32>().unwrap_or(u32::MAX)
+    };
+    let mut fields: Vec<_> = config.fields.keys().cloned().collect();
+    fields.sort_by_key(number);
+    let canary = config.road.canary.clone();
+    for (at, field) in fields.iter().enumerate() {
+        let near = at.saturating_sub(NEIGHBOURS)..(at + NEIGHBOURS + 1).min(fields.len());
+        let others = near
+            .filter(|other| *other != at)
+            .filter_map(|other| fields.get(other));
+        let signs = others
+            .filter_map(|other| config.fields.get(other))
+            .flatten();
+        let networked = signs.filter(|(sign, device)| {
+            device.kind != DeviceKind::Lane && Some(*sign) != canary.as_ref()
+        });
+        let guests = networked.map(|(sign, _)| sign.clone()).collect();
+        config.guests.insert(field.clone(), guests);
     }
 }
 

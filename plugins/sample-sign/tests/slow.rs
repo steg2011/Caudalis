@@ -140,6 +140,8 @@ impl Rig {
             algorithm_timeout: Duration::from_secs(60),
             claim_hold: Duration::from_secs(60),
             snapshot_every: Duration::from_secs(5),
+            shared: Default::default(),
+            most: caudalis_fp_agent::MOST_DEVICES,
         };
         let drivers = drivers.iter().map(|(name, ids)| {
             let ids = ids.iter().map(|id| (*id).into()).collect();
@@ -149,6 +151,7 @@ impl Rig {
             server: self.server.clone(),
             tls: None,
             drivers: drivers.collect(),
+            shared: Default::default(),
         };
         (agent, drivers)
     }

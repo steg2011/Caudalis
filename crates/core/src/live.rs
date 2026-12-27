@@ -30,16 +30,51 @@ pub struct Cabinet {
     pub revision: u64,
 }
 
-#[derive(Clone, Debug)]
-struct Live {
-    /// The field processor that said so.
-    field: FieldProcessorId,
+/// When a report was made, and in what state its field processor was.
+#[derive(Clone, Copy, Debug)]
+struct Word {
     /// Revision and serial number of the report.
     version: (u64, u64),
     boot: u64,
     started_at_ms: u64,
     unsaved: bool,
     heard_at: Uptime,
+}
+
+impl Word {
+    fn new(now: Uptime, report: &StateReport) -> Self {
+        Self {
+            version: (report.revision, report.serial),
+            boot: report.boot,
+            started_at_ms: report.started_at_ms,
+            unsaved: report.unsaved,
+            heard_at: now,
+        }
+    }
+
+    /// Whether another word of the same field processor was made before this one.
+    fn comes_after(&self, other: &Self) -> bool {
+        let earlier = other.version < self.version;
+        if other.boot != 0 && other.boot == self.boot {
+            return earlier;
+        }
+        // Another start. If its disk was full before, it may count from less again.
+        // One of the previous release does not say when it started.
+        let (started, known) = (other.started_at_ms, self.started_at_ms);
+        let earlier = match started.cmp(&known) {
+            Ordering::Equal => earlier,
+            _ if started == 0 || known == 0 => earlier,
+            order => order.is_lt(),
+        };
+        earlier && other.heard_at.since(self.heard_at) < FORGET_AFTER
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Live {
+    /// The field processor that said so.
+    field: FieldProcessorId,
+    word: Word,
     report: DeviceReport,
     /// The count of changes when the report last said something new.
     changed: u64,
@@ -52,6 +87,8 @@ struct Live {
 #[derive(Clone, Debug, Default)]
 pub struct LiveState {
     devices: BTreeMap<DeviceId, Live>,
+    /// The last word of each field processor, even of one that has no device now.
+    words: BTreeMap<FieldProcessorId, Word>,
     /// Counts the times that something changed.
     changes: u64,
     /// When this node began to listen.
@@ -69,27 +106,21 @@ impl LiveState {
 
     /// Takes a report. Reports may arrive twice or out of order.
     pub fn on_report(&mut self, now: Uptime, report: &StateReport) {
-        let version = (report.revision, report.serial);
+        let word = Word::new(now, report);
+        let field = FieldProcessorId::new(&report.field_processor_id);
+        let last = self.words.get(&field);
+        if last.is_none_or(|last| !last.comes_after(&word)) {
+            self.words.insert(field.clone(), word);
+        }
         for device in &report.devices {
             let id = DeviceId::new(&device.device_id);
             let old = self.devices.get(&id).is_some_and(|live| {
-                let earlier = version < live.version;
-                if report.boot != 0 && report.boot == live.boot {
-                    return earlier;
-                }
-                // Another start. If its disk was full before, it may count from less again.
-                // One of the previous release does not say when it started.
-                let (started, known) = (report.started_at_ms, live.started_at_ms);
-                let earlier = match started.cmp(&known) {
-                    Ordering::Equal => earlier,
-                    _ if started == 0 || known == 0 => earlier,
-                    order => order.is_lt(),
-                };
-                earlier && now.since(live.heard_at) < FORGET_AFTER
+                // The gateway lets only the one through that has the device now (ADR 0022).
+                live.field == field && live.word.comes_after(&word)
             });
             if !old {
                 let same = self.devices.get(&id).filter(|live| {
-                    live.report == *device && now.since(live.heard_at) < STALE_AFTER
+                    live.report == *device && now.since(live.word.heard_at) < STALE_AFTER
                 });
                 let changed = same.map_or_else(
                     || {
@@ -99,13 +130,9 @@ impl LiveState {
                     |live| live.changed,
                 );
                 let live = Live {
-                    field: FieldProcessorId::new(&report.field_processor_id),
+                    field: field.clone(),
                     changed,
-                    version,
-                    boot: report.boot,
-                    started_at_ms: report.started_at_ms,
-                    unsaved: report.unsaved,
-                    heard_at: now,
+                    word,
                     report: device.clone(),
                 };
                 self.devices.insert(id, live);
@@ -127,7 +154,7 @@ impl LiveState {
         now: Uptime,
     ) -> impl Iterator<Item = (&DeviceReport, bool)> {
         self.devices.values().filter_map(move |live| {
-            let silent = |at: Uptime| at.since(live.heard_at) >= STALE_AFTER;
+            let silent = |at: Uptime| at.since(live.word.heard_at) >= STALE_AFTER;
             let changed = live.changed > changes || silent(now) != silent(then);
             changed.then(|| (&live.report, silent(now)))
         })
@@ -138,16 +165,21 @@ impl LiveState {
         self.devices.get(device).map(|live| &live.report)
     }
 
+    /// The field processor that last reported on a device, however long ago.
+    pub fn reporter(&self, device: &DeviceId) -> Option<&FieldProcessorId> {
+        self.devices.get(device).map(|live| &live.field)
+    }
+
     /// Has this device been reported on lately?
     pub fn heard(&self, now: Uptime, device: &DeviceId) -> bool {
         let live = self.devices.get(device);
-        live.is_some_and(|live| now.since(live.heard_at) < STALE_AFTER)
+        live.is_some_and(|live| now.since(live.word.heard_at) < STALE_AFTER)
     }
 
     /// How long nobody has reported on this device. Since this node began to listen, if nobody ever has.
     pub fn silent_for(&self, now: Uptime, device: &DeviceId) -> Duration {
         let live = self.devices.get(device);
-        now.since(live.map_or(self.since, |live| live.heard_at))
+        now.since(live.map_or(self.since, |live| live.word.heard_at))
     }
 
     /// Has this device been reported on lately, and later than the given moment? Not if the
@@ -155,7 +187,8 @@ impl LiveState {
     /// what it let go of, so nothing may be concluded from it.
     pub fn heard_since(&self, now: Uptime, device: &DeviceId, moment: Uptime) -> bool {
         let live = self.devices.get(device);
-        self.heard(now, device) && live.is_some_and(|live| live.heard_at >= moment && !live.unsaved)
+        self.heard(now, device)
+            && live.is_some_and(|live| live.word.heard_at >= moment && !live.word.unsaved)
     }
 
     /// Every device ever reported on.
@@ -165,23 +198,20 @@ impl LiveState {
 
     /// Every field processor that was ever heard (INV-21).
     pub fn cabinets(&self) -> BTreeMap<FieldProcessorId, Cabinet> {
-        let mut cabinets: BTreeMap<_, Cabinet> = BTreeMap::new();
-        for (device, live) in &self.devices {
-            let cabinet = cabinets.entry(live.field.clone());
-            let cabinet = cabinet.or_insert_with(|| Cabinet {
+        let words = self.words.iter().map(|(field, word)| {
+            let cabinet = Cabinet {
                 devices: BTreeSet::new(),
-                heard_at: live.heard_at,
-                started_at_ms: live.started_at_ms,
-                unsaved: live.unsaved,
-                revision: live.version.0,
-            });
-            cabinet.devices.insert(device.clone());
-            // Its last word counts. A report need not name every device.
-            if (live.heard_at, live.version.0) >= (cabinet.heard_at, cabinet.revision) {
-                cabinet.heard_at = live.heard_at;
-                cabinet.started_at_ms = live.started_at_ms;
-                cabinet.unsaved = live.unsaved;
-                cabinet.revision = live.version.0;
+                heard_at: word.heard_at,
+                started_at_ms: word.started_at_ms,
+                unsaved: word.unsaved,
+                revision: word.version.0,
+            };
+            (field.clone(), cabinet)
+        });
+        let mut cabinets: BTreeMap<_, _> = words.collect();
+        for (device, live) in &self.devices {
+            if let Some(cabinet) = cabinets.get_mut(&live.field) {
+                cabinet.devices.insert(device.clone());
             }
         }
         cabinets
@@ -192,7 +222,7 @@ impl LiveState {
     pub fn available(&self, now: Uptime, device: &DeviceId) -> bool {
         self.devices.get(device).is_some_and(|live| {
             let slots = live.report.slots.as_ref();
-            now.since(live.heard_at) < STALE_AFTER
+            now.since(live.word.heard_at) < STALE_AFTER
                 && !live.report.faulty
                 && slots.is_none_or(|slots| slots.local_maintenance.is_none())
         })
@@ -261,6 +291,26 @@ mod tests {
 
     fn shows(live: &LiveState, id: &str) -> Option<Value> {
         live.device(&id.into())?.output.clone()?.value
+    }
+
+    /// Spec 042, AC9: it is still there, and heard, when others have all its devices.
+    #[test]
+    fn inv_21_a_field_processor_without_devices_is_still_known() {
+        let mut live = LiveState::default();
+        live.on_report(at(0), &report(1, vec![device("s1", 80)]));
+        let other = StateReport {
+            field_processor_id: "fp2".into(),
+            ..report(1, vec![device("s1", 60)])
+        };
+        live.on_report(at(1_000), &other);
+        live.on_report(at(2_000), &report(2, vec![]));
+        assert_eq!(shows(&live, "s1"), Some(Value::SpeedKmh(60)));
+        assert_eq!(live.reporter(&"s1".into()), Some(&"fp2".into()));
+        let cabinets = live.cabinets();
+        let of = |field: &str| &cabinets[&FieldProcessorId::new(field)];
+        assert!(of("fp1").devices.is_empty());
+        assert_eq!(of("fp1").heard_at, at(2_000));
+        assert_eq!(of("fp2").devices, ["s1".into()].into());
     }
 
     #[test]

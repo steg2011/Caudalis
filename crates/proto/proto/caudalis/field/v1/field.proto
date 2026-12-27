@@ -209,6 +209,10 @@ message DeviceState {
   // The slots as they will be if the controller accepts the last command, saved before it
   // was asked. Whether it did is not yet recorded.
   Slots pending_slots = 8;
+  // The term under which this field processor had the device last, if others may have it too
+  // (ADR 0022). Absent if it never had it.
+  optional uint64 term_epoch = 9;
+  optional uint64 term_sequence = 10;
 }
 
 // A field processor says this to the gateway it is connected to, over and over.

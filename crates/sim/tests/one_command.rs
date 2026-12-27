@@ -317,6 +317,8 @@ fn random_runs_keep_every_invariant() {
                     Alarm::PlanReplaced { .. } => "plan replaced",
                     Alarm::ChangeIncomplete { .. } => "change incomplete",
                     Alarm::FieldOrdered { .. } => "field ordered",
+                    Alarm::DevicesMoved { .. } => "devices moved",
+                    Alarm::NoHolder { .. } => "no holder",
                     Alarm::SkippedSignReturned { .. } => "returned",
                 })),
                 _ => {}

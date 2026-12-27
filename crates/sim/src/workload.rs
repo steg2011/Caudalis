@@ -2,12 +2,13 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use caudalis_control::{Changes, Incident, IncidentKind, RoadModel, fixture};
+use caudalis_core::HoldTimes;
 use caudalis_fp_agent::{DeviceKind, Reading};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::{Deletion, Event};
-use caudalis_proto::{CorridorId, IncidentId, Message, PlanId};
+use caudalis_proto::{CorridorId, DeviceId, IncidentId, Message, PlanId};
 
 use crate::sef::busy_hour;
 use crate::{
@@ -47,6 +48,24 @@ pub fn run_sef_seed(seed: u64, mix: Option<Mix>) -> Report {
     run_on(WorldConfig::sef, seed, mix)
 }
 
+/// The same with speed signs and message signs that both field processors can drive, and with field
+/// processors that are off for long (ADR 0022).
+pub fn run_sharing_seed(seed: u64) -> Report {
+    run_on(shared_road, seed, None)
+}
+
+fn shared_road(links: LinkProfile) -> WorldConfig {
+    let networked = |id: &DeviceId| !id.as_str().starts_with("lane");
+    let mut config = WorldConfig::small(links).on_the_network(networked);
+    // As short beside the claim hold of a random run as the real ones are.
+    config.hold = HoldTimes {
+        lasts: Duration::from_secs(15),
+        margin: Duration::from_secs(3),
+        home_after: Duration::from_secs(8),
+    };
+    config
+}
+
 fn run_on(road: fn(LinkProfile) -> WorldConfig, seed: u64, mix: Option<Mix>) -> Report {
     let mut rng = Rng::new(seed);
     let links = LinkProfile {
@@ -81,6 +100,7 @@ fn run_on(road: fn(LinkProfile) -> WorldConfig, seed: u64, mix: Option<Mix>) -> 
     if probes && config.road.canary.is_none() {
         config = config.with_canary();
     }
+    let shares = !config.guests.is_empty();
     let mut world = World::new(config, rng.bits());
     let mut clock = || NodeClock {
         offset_ms: rng.between(0, 1_000) as i64 - 500,
@@ -96,6 +116,14 @@ fn run_on(road: fn(LinkProfile) -> WorldConfig, seed: u64, mix: Option<Mix>) -> 
     for station in world.stations() {
         let traffic = busy_hour(&station).unwrap_or_else(free_flow);
         world.set_traffic(&station, Some(traffic));
+    }
+
+    if shares {
+        for _ in 0..rng.between(1, 3) {
+            let begin = Duration::from_millis(rng.between(0, 60_000));
+            let lasts = Duration::from_millis(rng.between(5_000, 28_000));
+            world.after(begin, move |world| long_outage(world, lasts));
+        }
     }
 
     let mut at = Duration::ZERO;
@@ -446,6 +474,22 @@ fn field_fault(world: &mut World, field: Endpoint) {
                 vec![field],
             );
         }
+    }
+}
+
+/// A field processor is off, or out of reach of both sites, for long enough to lose its shared devices.
+/// It is there again by the time that everything is repaired.
+fn long_outage(world: &mut World, lasts: Duration) {
+    let fields = world.field_names();
+    let Some(field) = world.rng.pick(&fields).cloned() else {
+        return;
+    };
+    if world.rng.chance(500) {
+        world.stop_field(&field);
+        world.after(lasts, move |world| world.start_field(&field));
+    } else {
+        let sites = SITE_NODES.map(Endpoint::new).to_vec();
+        cut_for(world, lasts, sites, vec![field]);
     }
 }
 

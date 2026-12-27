@@ -148,6 +148,12 @@ fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
             on(MethodFilter::GET, machines),
         ),
         (
+            Method::GET,
+            "/v1/sharing",
+            Viewer,
+            on(MethodFilter::GET, sharing),
+        ),
+        (
             Method::POST,
             "/v1/cabinets/{field}/orders",
             Administrator,
@@ -673,6 +679,11 @@ async fn cabinets<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Cabin
 async fn machines<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Machines> {
     let machines = look(&shared, show::machines).await?;
     Ok(Json(machines))
+}
+
+async fn sharing<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Sharing> {
+    let sharing = look(&shared, show::sharing).await?;
+    Ok(Json(sharing))
 }
 
 async fn order_field<S: Site>(

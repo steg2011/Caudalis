@@ -86,7 +86,9 @@ Kept by the session that works on ADR 0017.
 - **All motorways of Adelaide** are in `data/adelaide/`, the freeway among them, and the demonstration runs on them:
   `specs/038-adelaide-motorways.md` and ADR 0019, which is Proposed. After a change of `data/sef/`, run both `build.py`. Most numbers of
   lanes there are provisional (A6).
-- **Field processors are managed from the interface**: `specs/041-field-processor-management.md` and ADR 0021, which is Proposed. The program is
+- **Signs on the network fail over** to other field processors, if the configuration shares them: `specs/042-shared-devices.md` and ADR 0022, which
+  is Proposed. `crates/core/src/holders.rs` decides who drives what. The demonstration shares the speed signs and message signs.
+- **Field processors are managed from the interface**: `specs/041-field-processor-management.md`, pull request 54, and ADR 0021, which is Proposed. The program is
   `caudalis-fp-manager`, apart from the agent.
 - **The road model** has limits by place, a largest distance for speed signs, ramps and static signs:
   `specs/031-road-model.md`. A plan warns where the road has too few signs, and an operator can override that with a

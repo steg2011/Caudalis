@@ -11,6 +11,7 @@ mod commander;
 mod commands;
 mod course;
 mod gate;
+mod holders;
 mod journal;
 mod live;
 mod log;
@@ -27,6 +28,7 @@ pub use gate::{
     Gate, Question, Said, Way, compare_releases, gate, mismatch, missing_road, road_name,
     road_number, silent,
 };
+pub use holders::{HoldTimes, Holders, Load};
 pub use journal::incident_event;
 pub use live::{Cabinet, FORGET_AFTER, LiveState, STALE_AFTER};
 pub use log::{Extent, LogStore, LogStoreError, StoredLog};

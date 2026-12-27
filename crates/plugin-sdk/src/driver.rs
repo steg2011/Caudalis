@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use caudalis_host::{Clock, Link, LinkConfig, Tls, subject};
 use caudalis_proto::field::OutputValue;
-use caudalis_proto::plugin::{DriverStatus, Show, Shown, SignStatus};
+use caudalis_proto::plugin::{Attend, DriverStatus, Show, Shown, SignStatus};
 use caudalis_proto::{DeviceId, Message};
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
@@ -43,7 +44,16 @@ pub trait Driver {
     /// Every sign of this driver as its controller sees it. Called twice a second. Requests
     /// wait meanwhile, so return what is known and do not wait for a controller.
     fn signs(&mut self) -> Vec<Sign>;
+
+    /// The field processor looks after these signs only, and another one may look after the others: leave their
+    /// controllers alone, and give up any connection to them (ADR 0022). Called again whenever that changes.
+    /// It is not called if the field processor looks after all, so begin with all of them.
+    fn attend(&mut self, _devices: &BTreeSet<DeviceId>) {}
 }
+
+/// How long a field processor that has said what it looks after may be silent, before the driver takes it
+/// for gone.
+const ATTEND_WITHIN: Duration = Duration::from_secs(10);
 
 /// Where a driver finds the bus of its cabinet.
 #[derive(Clone, Debug)]
@@ -63,7 +73,10 @@ pub async fn run_driver(config: DriverConfig, clock: Arc<dyn Clock>, driver: imp
         id: 0,
         server: config.server,
         name: format!("driver {}", config.name),
-        subjects: vec![subject::show(&config.name, "*")],
+        subjects: vec![
+            subject::show(&config.name, "*"),
+            subject::attend(&config.name),
+        ],
         tls: config.tls,
     };
     let link = Link::open(link, clock, sender);
@@ -76,6 +89,8 @@ pub async fn run_driver(config: DriverConfig, clock: Arc<dyn Clock>, driver: imp
 pub async fn serve_driver(name: &str, mut wire: Wire, mut driver: impl Driver) {
     // The last request carried out.
     let mut done = (0, 0);
+    // What the field processor looks after, once it has said so, and for how many ticks it has not since.
+    let mut attended: Option<(BTreeSet<DeviceId>, Duration)> = None;
     let mut tick = tokio::time::interval(STATUS_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -84,6 +99,14 @@ pub async fn serve_driver(name: &str, mut wire: Wire, mut driver: impl Driver) {
             biased;
             message = wire.inbox.recv() => message,
             _ = tick.tick() => {
+                if let Some((devices, silent)) = &mut attended {
+                    *silent += STATUS_EVERY;
+                    if *silent > ATTEND_WITHIN && !devices.is_empty() {
+                        warn!(driver = name, "the field processor is silent, so the controllers are left alone");
+                        devices.clear();
+                        driver.attend(devices);
+                    }
+                }
                 let signs = driver.signs().into_iter().map(|sign| SignStatus {
                     device_id: sign.device.as_str().to_owned(),
                     shows: sign.shows,
@@ -101,6 +124,27 @@ pub async fn serve_driver(name: &str, mut wire: Wire, mut driver: impl Driver) {
         let Some(message) = message else {
             return;
         };
+        if message.subject == subject::attend(name) {
+            match Attend::decode(message.payload) {
+                Ok(attend) => {
+                    let devices = attend.device_ids.iter().map(DeviceId::new).collect();
+                    let same = attended
+                        .as_ref()
+                        .is_some_and(|(known, _)| *known == devices);
+                    if !same {
+                        info!(
+                            driver = name,
+                            count = devices.len(),
+                            "looks after these signs"
+                        );
+                        driver.attend(&devices);
+                    }
+                    attended = Some((devices, Duration::ZERO));
+                }
+                Err(error) => warn!(%error, "undecodable message"),
+            }
+            continue;
+        }
         let Some((_, device)) = subject::driver_and_device(&message.subject) else {
             continue;
         };

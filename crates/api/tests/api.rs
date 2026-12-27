@@ -13,9 +13,10 @@ use caudalis_node::NodeEvent;
 use caudalis_proto::EventId;
 use caudalis_proto::api::{
     AdjustIncident, AdjustedSign, Cabinets, CommandProgress, CommandSent, CommandState, Confirm,
-    Confirmed, Done, FieldOrderGiven, GiveFieldOrder, HandOver, Layout, Machines, NodeStatus,
-    Nodes, OverrideWarnings, Plan, PlanProgress, Probed, Proposal, ReportIncident, Road,
-    SetOverride, View, Working, give_field_order::What, watch_message::Message,
+    Confirmed, Done, FieldLoad, FieldOrderGiven, GiveFieldOrder, HandOver, Layout, Machines,
+    NodeStatus, Nodes, OverrideWarnings, Plan, PlanProgress, Probed, Proposal, ReportIncident,
+    Road, SetOverride, SharedDevice, Sharing, View, Working, give_field_order::What,
+    watch_message::Message,
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, OutputValue};
@@ -25,6 +26,7 @@ use caudalis_proto::log::{
     Comparison, Event, IncidentKind, Overridden, PeerMessage, Standing, StandingRoad, Status,
 };
 use caudalis_proto::manage::{FieldOrderAnswer, MachineReport};
+use caudalis_proto::share::{HoldRequest, Holding, Term};
 use common::bench::Disk;
 use common::{Fake, Server, refused};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -63,7 +65,7 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
 
 /// Every route that there is, with the role that it needs. Written out here, so that a mistake
 /// in the list of the server is found.
-const ROUTES: [(&str, &str, Role); 23] = [
+const ROUTES: [(&str, &str, Role); 24] = [
     ("GET", "/v1/status", Role::Viewer),
     ("GET", "/v1/view", Role::Viewer),
     ("GET", "/v1/watch", Role::Viewer),
@@ -79,6 +81,7 @@ const ROUTES: [(&str, &str, Role); 23] = [
     ("PUT", "/v1/groups", Role::Administrator),
     ("GET", "/v1/cabinets", Role::Viewer),
     ("GET", "/v1/machines", Role::Viewer),
+    ("GET", "/v1/sharing", Role::Viewer),
     ("POST", "/v1/cabinets/fp1/orders", Role::Administrator),
     ("GET", "/v1/nodes", Role::Viewer),
     ("POST", "/v1/adjustments", Role::Operator),
@@ -1268,6 +1271,65 @@ async fn field_processors_and_nodes_are_shown() {
         panic!("{nodes:?}");
     };
     assert!(this.ready && this.complete && !this.site_id.is_empty());
+}
+
+/// Spec 042, AC9: how full each field processor is, and who drives what others could drive too.
+#[tokio::test]
+async fn who_drives_the_shared_signs_is_shown() {
+    let server = Server::new();
+    server.settle().await;
+    let lee = server.client("viewer");
+    let sharing: Sharing = lee.get("/v1/sharing").await.unwrap();
+    assert_eq!(sharing, Sharing::default());
+    // fp1 has two signs of its own, one of them shared. fp2 has 9 and could take one more.
+    let ask = |field: &str, fixed, most, held: &[&str]| HoldRequest {
+        field_processor_id: field.into(),
+        boot: 1,
+        request: 1,
+        fixed,
+        most,
+        shared: vec!["speed1".into()],
+        able: vec!["speed1".into()],
+        held: held.iter().map(|id| holding(id)).collect(),
+        ..HoldRequest::default()
+    };
+    let (first, second) = (ask("fp1", 1, 64, &["speed1"]), ask("fp2", 9, 10, &[]));
+    server.node.with(move |node| {
+        let now = common::bench::at(node.bench.now);
+        let home = ("speed1".into(), "fp1".into());
+        node.bench.core.set_homes([home].into());
+        node.bench.core.on_hold_request(now, &first);
+        node.bench.core.on_hold_request(now, &second);
+    });
+    let sharing: Sharing = lee.get("/v1/sharing").await.unwrap();
+    let load = |field: &str, devices, most, shared, room_elsewhere| FieldLoad {
+        field_processor_id: field.into(),
+        devices,
+        most,
+        shared,
+        room_elsewhere,
+    };
+    assert_eq!(
+        sharing.fields,
+        [load("fp1", 2, 64, 1, 1), load("fp2", 9, 10, 0, 0)]
+    );
+    let speed1 = SharedDevice {
+        device_id: "speed1".into(),
+        home: "fp1".into(),
+        holder: "fp1".into(),
+    };
+    assert_eq!(sharing.devices, [speed1]);
+}
+
+/// A device that a field processor says it has.
+fn holding(device: &str) -> Holding {
+    Holding {
+        device_id: device.into(),
+        term: Some(Term {
+            epoch: 1,
+            sequence: 1,
+        }),
+    }
 }
 
 /// Spec 041, AC3: an administrator gives an order, sees what came of it, and everybody is told.

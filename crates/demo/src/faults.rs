@@ -188,8 +188,10 @@ impl Faults {
         if self.active.contains(&key) == broken {
             return Ok(());
         }
-        let off = |cabinet: &str| self.active.contains(&(cabinet.to_owned(), "off"));
-        if *fault == "local" && off(&thing.place) {
+        // Another field processor may drive the sign now (ADR 0022).
+        let off = |cabinet: &Endpoint| self.active.contains(&(cabinet.to_string(), "off"));
+        let cabinet = world.field_of(&DeviceId::new(part));
+        if *fault == "local" && cabinet.is_some_and(|cabinet| off(&cabinet)) {
             return Err(NotDone::CabinetOff);
         }
         switch(world, broken);

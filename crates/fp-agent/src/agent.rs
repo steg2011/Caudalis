@@ -6,6 +6,7 @@ use caudalis_proto::field::{
     self, AckResult, AgentState, Command, CommandAck, DeviceReport, DeviceState, OutputValue,
     SourceClass, StateReport,
 };
+use caudalis_proto::share::{HoldAnswer, HoldRequest};
 use caudalis_proto::{
     CommandHeader, DecodeError, DeviceId, FieldProcessorId, Instruction, Message, Now, PlanId,
     SiteId, Timestamp, Uptime,
@@ -13,6 +14,7 @@ use caudalis_proto::{
 use tracing::{debug, error, info, warn};
 
 use crate::acceptance::{Applied, Refusal, accept};
+use crate::holding::{Rights, holding, term_of};
 use crate::ports::{ControllerRejection, SignDriver, StateStore, StoreError};
 use crate::slots::{Claim, Slots};
 
@@ -69,6 +71,9 @@ pub const CLAIM_HOLD: Duration = Duration::from_secs(60);
 /// The default of `algorithm_timeout` (ADR 0016).
 pub const ALGORITHM_HOLD: Duration = Duration::from_secs(60);
 
+/// PROVISIONAL (spec 042, A7). How many devices a field processor carries unless told otherwise.
+pub const MOST_DEVICES: u32 = 64;
+
 /// Settings of one field processor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentConfig {
@@ -84,6 +89,11 @@ pub struct AgentConfig {
     pub claim_hold: Duration,
     /// How often to report every device, changed or not.
     pub snapshot_every: Duration,
+    /// Those of its devices that others could drive too. It drives them only while it has the right to
+    /// (ADR 0022).
+    pub shared: BTreeSet<DeviceId>,
+    /// How many devices it can carry.
+    pub most: u32,
 }
 
 /// The agent could not start.
@@ -100,6 +110,9 @@ pub enum StartError {
 /// A request at the cabinet could not be carried out.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MaintenanceError {
+    /// Another field processor may be driving it (ADR 0022).
+    #[error("another field processor may be driving this device now")]
+    Away,
     /// There is no such device here, or it cannot show the value.
     #[error("no device here can show that")]
     Unsuitable,
@@ -136,6 +149,8 @@ struct Device {
     /// controller accepts it.
     unsettled: Option<Unsettled>,
     faulty: bool,
+    /// Under which this field processor has it, or had it last. Only if it is shared.
+    term: Option<Applied>,
 }
 
 /// A command that may have been acknowledged as applied, or may still be refused.
@@ -213,6 +228,7 @@ pub struct Agent<D, S> {
     changed: BTreeSet<DeviceId>,
     /// How many reports this process has made.
     reports: u64,
+    rights: Rights,
 }
 
 impl<D: SignDriver, S: StateStore> Agent<D, S> {
@@ -232,6 +248,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             None => AgentState::default(),
         };
         let mut agent = Self {
+            rights: Rights::new(config.shared.clone()),
             config,
             driver,
             store,
@@ -308,7 +325,23 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             refused: None,
             unsettled: None,
             faulty: false,
+            term: saved
+                .term_epoch
+                .zip(saved.term_sequence)
+                .map(|(epoch, sequence)| Applied { epoch, sequence }),
         };
+        if self.rights.shared().contains(&id) {
+            // Somebody else may have it by now. What is pending is settled when it is driven again.
+            if let Some(pending) = saved.pending_slots {
+                let pending = self.usable(&id, Some(pending));
+                device.unsettled = Some(Unsettled {
+                    command: applied,
+                    without: std::mem::replace(&mut device.slots, pending),
+                });
+            }
+            self.devices.insert(id, device);
+            return;
+        }
         // Finish a command that was saved but perhaps not shown.
         if let Some(pending) = saved.pending_slots {
             let unfinished = applied.map(|applied| (id.clone(), applied));
@@ -395,6 +428,10 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             warn!(device = %id, epoch, plan, sequence = header.sequence, ?kind, "command value does not suit the device");
             return command.ack(AckResult::Malformed, format!("not a {kind:?} value"));
         }
+        if self.rights.away(&id) {
+            debug!(device = %id, epoch, plan, sequence = header.sequence, "command for a device that another field processor may have");
+            return command.ack(AckResult::UnknownDevice, "it has no right to it now");
+        }
         let before = self.devices.get(&id).cloned().unwrap_or_default();
         let Some(slots) = change(&before.slots, &header) else {
             warn!(device = %id, epoch, sequence = header.sequence, source = ?header.source, "command for a slot that is not the centre's");
@@ -470,6 +507,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                     (without != slots).then_some(Unsettled { command, without })
                 }),
             faulty: before.faulty,
+            term: before.term,
         };
         self.devices.insert(id.clone(), accepted);
         if let Err(error) = self.save((!stands).then_some((&id, &slots))) {
@@ -533,6 +571,9 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         id: &DeviceId,
         value: Option<OutputValue>,
     ) -> Result<(), MaintenanceError> {
+        if self.rights.away(id) {
+            return Err(MaintenanceError::Away);
+        }
         let kind = self.config.devices.get(id).map(|c| c.kind);
         let suitable = kind.is_some_and(|kind| value.as_ref().is_none_or(|v| kind.suits(v)));
         let Some(device) = self.devices.get_mut(id).filter(|_| suitable) else {
@@ -574,6 +615,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     /// devices may show their default again (ADR 0013). If not, all of them do, as they did
     /// before there was such a command.
     pub fn on_connect(&mut self, now: Uptime, site: SiteId, settles_unknown: bool) {
+        self.check_rights(now);
         if !settles_unknown && self.devices.values().any(|d| d.slots.unknown) {
             warn!(field_processor = %self.config.id, %site, "this site is of an older release, so blank signs show their default");
             for (id, device) in &mut self.devices {
@@ -586,6 +628,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             self.drive_all();
         }
         self.connected.insert(site);
+        self.rights.ask_now(now);
         self.cut_off_since = None;
         // The next tick saves that.
         (self.cut_off_before, self.cut_off) = (Duration::ZERO, Duration::ZERO);
@@ -603,13 +646,24 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         }
     }
 
+    /// Lets go of what it has no right to any more (ADR 0022). Call it before anything else that may
+    /// change a sign, because the machine may have been frozen.
+    pub fn check_rights(&mut self, now: Uptime) {
+        for id in self.rights.lapsed(now) {
+            warn!(device = %id, field_processor = %self.config.id, "the right to drive it has run out");
+            self.driver.attend(&id, false);
+        }
+    }
+
     /// Does what is due. Call it several times a second.
     pub fn on_tick(&mut self, now: Uptime) -> Vec<AgentEvent> {
+        self.check_rights(now);
         let events = self.check_outage(now);
         if now >= self.retry_at {
             self.retry_at = now + RETRY_EVERY;
             self.retry();
-            for (id, device) in &mut self.devices {
+            let rights = &self.rights;
+            for (id, device) in self.devices.iter_mut().filter(|(id, _)| !rights.away(id)) {
                 let faulty = !self.driver.healthy(id);
                 if device.faulty != faulty {
                     device.faulty = faulty;
@@ -729,6 +783,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         let included = self
             .devices
             .iter()
+            .filter(|(id, _)| !self.rights.away(id))
             .filter(|(id, _)| snapshot || changed.contains(*id));
         let devices = included.map(|(id, device)| device.report(id));
         self.reports += 1;
@@ -746,13 +801,165 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
 
     /// How every device is, for somebody at the cabinet.
     pub fn look(&self) -> impl Iterator<Item = DeviceReport> {
-        self.devices.iter().map(|(id, device)| device.report(id))
+        let here = self.devices.iter().filter(|(id, _)| !self.rights.away(id));
+        here.map(|(id, device)| device.report(id))
+    }
+
+    /// The question to the node in control whether it may go on driving what others could drive too, if
+    /// it is time for one. It goes through every site.
+    pub fn take_hold_request(&mut self, now: Uptime) -> Option<HoldRequest> {
+        if self.connected.is_empty() {
+            return None;
+        }
+        let request = self.rights.ask(now)?;
+        let shared = self.rights.shared().iter();
+        let known = shared.filter_map(|id| Some((id, self.devices.get(id)?.term?)));
+        let (idle, held): (Vec<_>, Vec<_>) = known.partition(|(id, _)| self.rights.away(id));
+        let list = |devices: Vec<(&DeviceId, Applied)>| {
+            let devices = devices.into_iter();
+            devices.map(|(id, term)| holding(id, term)).collect()
+        };
+        let able = self.rights.shared().iter();
+        let able = able.filter(|id| self.driver.ready(id));
+        let fixed = self.devices.len() - self.rights.shared().len();
+        Some(HoldRequest {
+            field_processor_id: self.config.id.as_str().to_owned(),
+            boot: self.boot,
+            request,
+            epoch: self.highest_epoch,
+            held: list(held),
+            idle: list(idle),
+            able: able.map(|id| id.as_str().to_owned()).collect(),
+            shared: self
+                .rights
+                .shared()
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect(),
+            let_go: self.rights.told(),
+            fixed: u32::try_from(fixed).unwrap_or(u32::MAX),
+            most: self.config.most,
+        })
+    }
+
+    /// Takes the answer: goes on with the devices in it, takes those that are new, and lets go of all others.
+    pub fn on_hold_answer(&mut self, now: Uptime, answer: &HoldAnswer) {
+        self.check_rights(now);
+        if answer.boot != self.boot || answer.epoch < self.highest_epoch {
+            return;
+        }
+        let Some(until) = self.rights.counts(now, answer) else {
+            return;
+        };
+        let mut held = BTreeSet::new();
+        let mut woken = Vec::new();
+        // What there was before, should the disk fail.
+        let mut before = Vec::new();
+        for grant in &answer.grants {
+            let Some(granted) = &grant.holding else {
+                continue;
+            };
+            let (id, term) = (
+                DeviceId::new(&granted.device_id),
+                term_of(granted.term.as_ref()),
+            );
+            let Some(device) = self.devices.get(&id) else {
+                continue;
+            };
+            if !self.rights.shared().contains(&id) {
+                continue;
+            }
+            if device.term == Some(term) {
+                if self.rights.away(&id) {
+                    woken.push(id.clone());
+                }
+                held.insert(id);
+            } else if device.term.is_none_or(|known| known < term)
+                && self.rights.away(&id)
+                && let Some(slots) = &grant.slots
+            {
+                let mut slots = self.usable(&id, Some(slots.clone()));
+                slots.local_maintenance = None;
+                info!(device = %id, field_processor = %self.config.id, epoch = term.epoch, sequence = term.sequence, "takes a device over");
+                let device = Device {
+                    applied: Some(term),
+                    term: Some(term),
+                    slots,
+                    ..Device::default()
+                };
+                self.unfinished.remove(&id);
+                if let Some(old) = self.devices.insert(id.clone(), device) {
+                    before.push((id.clone(), old));
+                }
+                woken.push(id.clone());
+                held.insert(id);
+            }
+        }
+        let epoch_before = self.highest_epoch;
+        self.highest_epoch = answer.epoch;
+        if (!before.is_empty() || epoch_before != answer.epoch)
+            && let Err(error) = self.save(None)
+        {
+            // It must not forget what it has, nor the fence.
+            error!(field_processor = %self.config.id, %error, "could not save the right to devices");
+            self.highest_epoch = epoch_before;
+            for (id, old) in before {
+                held.remove(&id);
+                woken.retain(|other| *other != id);
+                self.devices.insert(id, old);
+            }
+            if epoch_before != answer.epoch {
+                return;
+            }
+        }
+        let gone: Vec<_> = self.rights.held().difference(&held).cloned().collect();
+        self.rights.accept(now, answer, until, held);
+        for id in gone {
+            info!(device = %id, field_processor = %self.config.id, "lets go of a device");
+            self.driver.attend(&id, false);
+            if let Some(device) = self.devices.get(&id) {
+                let term = device.term.unwrap_or(Applied {
+                    epoch: 0,
+                    sequence: 0,
+                });
+                let report = device.report(&id);
+                self.rights.give_back(now, &id, term, report);
+            }
+        }
+        for id in woken {
+            self.driver.attend(&id, true);
+            self.changed.insert(id.clone());
+            // Nobody has looked after it for a while.
+            let Some(device) = self.devices.get_mut(&id) else {
+                continue;
+            };
+            let before = device.shown.take();
+            let slots = device.slots.clone();
+            let value = self.wanted(&id, &slots);
+            if let Err(rejection) = self.drive(&id, &value) {
+                warn!(device = %id, %rejection, "a device taken over does not follow yet");
+                // If it was its own before, it still shows what it did, as after any restart.
+                let refused = matches!(rejection, ControllerRejection::Refused(_));
+                if let Some(device) = self.devices.get_mut(&id)
+                    && device.shown.is_none()
+                    && !(refused && before.as_ref() == Some(&value))
+                {
+                    device.shown = before;
+                }
+            }
+        }
+    }
+
+    /// Whether it drives this device now.
+    pub fn holds(&self, device: &DeviceId) -> bool {
+        self.devices.contains_key(device) && !self.rights.away(device)
     }
 
     /// What every device shows now and why, for history (spec 012, A7). Neither counted nor
     /// timed yet.
     pub fn showing(&self) -> impl Iterator<Item = field::Shown> {
-        self.devices.iter().map(|(id, device)| {
+        let here = self.devices.iter().filter(|(id, _)| !self.rights.away(id));
+        here.map(|(id, device)| {
             // If the controller refuses what the slots call for, they did not decide this.
             let decided = device.slots.highest();
             let decided = decided.filter(|(_, value)| device.shown.as_ref() == Some(value));
@@ -811,6 +1018,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         let wanted: Vec<_> = self
             .devices
             .iter()
+            .filter(|(id, _)| !self.rights.away(id))
             .map(|(id, d)| (id.clone(), self.wanted(id, &d.slots)))
             .collect();
         for (id, value) in wanted {
@@ -823,7 +1031,8 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     /// The same, but at most one controller is asked that refuses or does not answer. Each may
     /// take a while, and commands for the others wait meanwhile.
     fn retry(&mut self) {
-        let ids: Vec<_> = self.devices.keys().cloned().collect();
+        let here = self.devices.keys().filter(|id| !self.rights.away(id));
+        let ids: Vec<_> = here.cloned().collect();
         let last = self.retried.take();
         let from = ids.partition_point(|id| last.as_ref().is_some_and(|last| id <= last));
         for id in ids.iter().skip(from).chain(ids.iter().take(from)) {
@@ -958,6 +1167,8 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
                 .map(|(_, slots)| slots)
                 .or(device.unsettled.as_ref().map(|_| &device.slots))
                 .map(Slots::to_proto),
+            term_epoch: device.term.map(|term| term.epoch),
+            term_sequence: device.term.map(|term| term.sequence),
         });
         let state = AgentState {
             highest_epoch: self.highest_epoch,

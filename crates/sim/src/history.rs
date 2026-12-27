@@ -5,7 +5,7 @@ use caudalis_control::RoadModel;
 use caudalis_core::{Alarm, CommandId, CommandStatus, ShadowCounts};
 use caudalis_fp_agent::{AgentConfig, AgentEvent};
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::field::{AckResult, Command, CommandAction, LaneState, OutputValue};
+use caudalis_proto::field::{AckResult, Command, CommandAction, LaneState, OutputValue, Slots};
 use caudalis_proto::log::LogRecord;
 use caudalis_proto::log::event::Change;
 use caudalis_proto::{DeviceId, EventId, PlanId, SiteId, Timestamp};
@@ -53,6 +53,46 @@ pub enum Event {
     },
     /// Which devices a field processor has, and its settings. Comes before anything it does.
     Configured(AgentConfig),
+    /// A field processor was given the right to a device that others could drive too (ADR 0022).
+    Took {
+        /// The field processor.
+        field: Endpoint,
+        /// The device.
+        device: DeviceId,
+        /// Its place among the commands to the device: epoch and number.
+        term: (u64, u64),
+        /// What it was told to go on with. `None` if it had the device last under this term, and goes on
+        /// as before.
+        slots: Option<Slots>,
+    },
+    /// It has let go of a device, or its right has run out.
+    Left {
+        /// The field processor.
+        field: Endpoint,
+        /// The device.
+        device: DeviceId,
+    },
+    /// It asked a sign for something that it has no right to. That must never happen.
+    Trespassed {
+        /// The field processor.
+        field: Endpoint,
+        /// The device.
+        device: DeviceId,
+    },
+    /// It has heard of an epoch otherwise than by a command.
+    HeardEpoch {
+        /// The field processor.
+        field: Endpoint,
+        /// The epoch.
+        epoch: u64,
+    },
+    /// At the end: a device that others could drive too, and whether anybody drives it.
+    Shared {
+        /// The device.
+        device: DeviceId,
+        /// Who.
+        holder: Option<Endpoint>,
+    },
     /// Somebody at the cabinet set or emptied the local maintenance slot.
     Maintenance {
         /// The device.
@@ -383,6 +423,26 @@ impl fmt::Display for Event {
             Self::Configured(config) => {
                 write!(f, "{} has {} devices", config.id, config.devices.len())
             }
+            Self::Took {
+                field,
+                device,
+                term: (epoch, sequence),
+                slots,
+            } => {
+                let how = if slots.is_some() {
+                    "takes over"
+                } else {
+                    "goes on with"
+                };
+                write!(f, "{field} {how} {device} under {epoch}.{sequence}")
+            }
+            Self::Left { field, device } => write!(f, "{field} leaves {device}"),
+            Self::Trespassed { field, device } => write!(f, "{field} touched {device}"),
+            Self::HeardEpoch { field, epoch } => write!(f, "{field} heard of epoch {epoch}"),
+            Self::Shared { device, holder } => match holder {
+                Some(holder) => write!(f, "{device} is on {holder}"),
+                None => write!(f, "{device} is on nobody"),
+            },
             Self::Maintenance {
                 device,
                 value: Some(value),

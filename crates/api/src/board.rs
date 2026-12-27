@@ -248,6 +248,17 @@ pub fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
             Vec::new(),
             format!("{operator} asked field processor {field}: {what}"),
         ),
+        CoreAlarm::DevicesMoved { to, devices } => (
+            "",
+            devices.iter().map(|id| id.as_str().to_owned()).collect(),
+            format!("field processor {to} drives these signs now"),
+        ),
+        CoreAlarm::NoHolder { devices } => (
+            "",
+            devices.iter().map(|id| id.as_str().to_owned()).collect(),
+            "no field processor drives these signs, and none has room for them or can reach them"
+                .to_owned(),
+        ),
     };
     Alarm {
         number,

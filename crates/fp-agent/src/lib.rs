@@ -13,6 +13,7 @@ pub mod cabinet;
 mod config;
 mod displays;
 mod driver_link;
+mod holding;
 pub mod host;
 mod outbox;
 mod ports;
@@ -25,7 +26,7 @@ mod telemetry;
 pub use acceptance::{Applied, Refusal, accept};
 pub use agent::{
     ALGORITHM_HOLD, Agent, AgentConfig, AgentEvent, CLAIM_HOLD, DeviceConfig, DeviceKind,
-    MaintenanceError, StartError,
+    MOST_DEVICES, MaintenanceError, StartError,
 };
 pub use config::{Program, read_config};
 pub use displays::Displays;
