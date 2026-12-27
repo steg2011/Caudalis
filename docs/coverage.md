@@ -191,6 +191,7 @@ In one crate:
 - `rta-sign` inv_10_33_every_face_is_shown_and_read_back
 - `rta-sign` inv_10_a_bad_line_tells_no_lie
 - `rta-sign` inv_10_a_frame_without_an_answer_is_unknown
+- `rta-sign` inv_10_a_line_that_never_falls_silent_does_not_hold_the_driver
 - `rta-sign` inv_10_an_acknowledgement_is_not_a_display
 - `sample-sign` inv_10_15_a_driver_that_starts_late
 - `sample-sign` inv_10_the_agent_does_not_undo_its_own_command
@@ -250,7 +251,9 @@ In one crate:
 - `control` inv_13_33_a_gantry_with_a_dark_sign_is_no_step_for_a_later_plan
 - `control` inv_13_33_no_drop_when_signs_come_back
 - `control` inv_13_33_no_drop_with_zones_and_ramps_when_signs_come_back
+- `control` inv_13_a_drop_from_a_ramp_is_seen_past_a_message_sign
 - `control` inv_13_a_lane_without_a_sign_is_slowed_down_before_two_arrows
+- `control` inv_13_a_message_sign_alone_hides_no_limit
 - `control` inv_13_a_plan_that_hides_a_limit_slows_traffic_down_instead
 - `control` inv_13_a_ramp_follows_a_limit_that_begins_earlier
 - `control` inv_13_a_road_that_is_not_too_steep_has_no_steep_step
@@ -539,6 +542,7 @@ In one crate:
 
 - `api` inv_24_a_node_that_hangs_serves_nobody
 - `api` inv_24_a_node_that_is_not_ready_serves_nobody
+- `core` inv_24_26_a_node_does_not_wait_for_what_only_a_lost_node_had
 - `core` inv_24_a_large_backlog_comes_in_small_messages
 - `core` inv_24_a_node_that_falls_behind_is_not_ready
 - `core` inv_24_a_node_that_is_not_ready_serves_no_operator
@@ -549,6 +553,7 @@ In one crate:
 
 In simulation:
 
+- `sim` inv_24_26_a_site_goes_on_without_what_only_the_lost_site_had
 - `sim` inv_24_a_node_alone_starts_after_ten_seconds
 - `sim` inv_24_a_node_that_cannot_save_does_not_take_over
 - `sim` inv_24_a_returning_node_catches_up_first
@@ -581,8 +586,13 @@ Any single failure of a node, a site, the witness or the inter-site link interru
 
 Missing: real machines. The interruptions are measured in simulation and in Docker.
 
+In one crate:
+
+- `core` inv_24_26_a_node_does_not_wait_for_what_only_a_lost_node_had
+
 In simulation:
 
+- `sim` inv_24_26_a_site_goes_on_without_what_only_the_lost_site_had
 - `sim` inv_26_27_every_scenario_ends_as_it_should
 - `sim` inv_26_probes_miss_no_more_than_five_seconds
 

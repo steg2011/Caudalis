@@ -15,7 +15,8 @@ spec that you work on.
   `docs/audit.md` has the results.
 - Everything has been tried in simulation and in Docker. **Nothing has ever run on real machines, with
   systemd, or with a real sign.**
-- No person has reviewed any of it yet.
+- No person has reviewed any of it yet. An independent audit of the whole repository is `specs/042-independent-audit.md`:
+  what it repaired, and what it left for a sign-off or a decision.
 
 ## To see it work
 
@@ -149,6 +150,8 @@ messages cut down to an earlier schema, because there is no previous release (00
 - Users and plan rules are not versioned, though ADR 0008 lists them (011 A2).
 - A node that the database does not tell of a new version of the road cannot release a sign of it that somebody has set
   through another node (011 A8). It takes three faults at once, and passes when the database answers.
+- Three defects in code that needs a sign-off, and several in the sign drivers and the shadow gate that need a decision,
+  were found and not changed: the Handoff of `specs/042-independent-audit.md` lists them with their places.
 - The event log is never trimmed. What that costs is in "The profile" in spec 018.
 - `Cargo.lock` was compared with the advisories of OSV for crates.io on 2026-12-25: 273 packages, none with a known
   one. Nothing repeats that by itself.

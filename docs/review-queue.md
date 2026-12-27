@@ -38,6 +38,12 @@ that a failing test proved.
   `Status.standing` (what a node runs and has found) and `HandoverAsked.overridden`. In `api.proto`:
   `HandOver.override_reason`, `NodeStatus.shadow_steps`, and `ShadowCount.differed` and `blind`.
 
+- **Found by the audit of spec 042, and not changed.** Three defects in this code wait for your word, each with the
+  place: a command that is blamed for the refused value of another claim (`crates/fp-agent/src/agent.rs`), a node
+  that holds a lease it does not know of and is not ready (`crates/lease/src/manager.rs`), and reserved field numbers
+  that the test of compatibility does not see (`crates/proto/tests/compatible.rs`). They are under "Needs a sign-off"
+  in the Handoff of `specs/042-independent-audit.md`.
+
 ## Open questions, with provisional defaults
 
 `docs/architecture.md` leaves these open. The code does not decide them. Where it needs a
@@ -645,3 +651,20 @@ value it takes one from the configuration.
   the page says that nothing is known of the machine.
 - **Never run on a real field processor.**
 - **Read first:** `crates/fp-manager/src/manager.rs`, then `deploy/polkit/50-caudalis-manager.rules`.
+
+## An independent audit, spec 042
+
+- **Added:** nothing. The repository was read by somebody who had not seen it before, and what a failing test could
+  prove was repaired: a site that waited for events of a lost site before it took control, proposals without a bound,
+  a message sign that was planned as a speed sign, a driver that the manager left switched off, a wait of the RTA
+  driver that had no end, a production node without an audit log, and smaller things. Each has its test in
+  `specs/042-independent-audit.md`.
+- **Confirm:** 042 A1. A node that has not been heard for `join_timeout` holds nobody back from control.
+- **Confirm:** 042 A2. A site forgets all but the 1,000 newest proposals that nobody confirmed.
+- **Confirm:** 042 A5 and A6. A production node does not start without `history` and `audit-log`, or with a network
+  whose name begins with `plugin-`. An installation that has either must change its configuration first.
+- **Confirm:** 042 A8. `deploy/systemd/caudalis.tmpfiles` gives the directories of the agent's keys mode 0700, and the
+  unit of the manager cannot see them.
+- **Decide:** the list under "Needs a decision" in the Handoff of the spec: the shadow gate's count over corridors, a
+  sign with a fault that is answered as showing, the timing of both sign drivers, two gantries at one position.
+- **Read first:** the Handoff of `specs/042-independent-audit.md`, then `crates/core/src/replica.rs` at `watch_health`.
