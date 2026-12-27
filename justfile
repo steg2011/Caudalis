@@ -64,9 +64,11 @@ lab: _lab-image
     docker compose -f deploy/lab/compose.yaml up --detach --wait
     @echo "a1 https://127.0.0.1:8101, a2 :8102, b1 :8103, b2 :8104, token lab, authorities in deploy/lab/run/api-a1/ca.pem"
 
+# Each argument stays one argument, also with spaces in it, as the note of `admin config add`.
 # Plays outages in the lab, for example `just lab-play kill a1`.
+[positional-arguments]
 lab-play *args:
-    deploy/lab/play {{args}}
+    deploy/lab/play "$@"
 
 lab-down:
     docker compose -f deploy/lab/compose.yaml --profile "*" down --volumes --timeout 0

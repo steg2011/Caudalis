@@ -18,6 +18,8 @@ User=caudalis-manager
 Group=caudalis-manager
 # To read /etc/caudalis.
 SupplementaryGroups=caudalis
+# But not what the agent is known by: the manager cannot speak for a sign (ADR 0021).
+InaccessiblePaths=-/etc/caudalis/tls/field -/etc/caudalis/tls/agent
 StateDirectory=caudalis-fp-manager
 StateDirectoryMode=0700
 MemoryMax=64M
