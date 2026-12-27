@@ -202,3 +202,25 @@ shown as not heard after 12 s. It comes back by itself: the agent within seconds
 
 **Do.** Nothing, if you know why. The page "Field processors" says under "Last orders" what came of it. If a machine is not back after five
 minutes, somebody has to go there: [signs.md](signs.md).
+
+## devices_moved
+
+**What it means.** Signs that are on the network, and not wired to a cabinet, are driven by another field processor now (ADR 0022). The
+detail says by which. Mostly their own field processor is off or cannot be reached. The alarm comes again when they are back.
+
+**By itself.** The signs show what they showed before, and take commands again. They go home when their own field processor has been there for
+five minutes and no plan or operator has anything on them.
+
+**Do.** Find out what is wrong with the field processor that they belong to: the page "Field processors" shows it. Its wired signs do not
+move, so look at those first: [signs.md](signs.md).
+
+## no_holder
+
+**What it means.** The field processor of these signs is gone, and no other can take them: the others are full, are off, or do not have the
+signs in their configuration. A sign with somebody at its cabinet does not move either.
+
+**By itself.** The signs keep what they show, as far as their controllers do. Nobody can change them. As soon as a field processor has room,
+or their own is back, they are driven again.
+
+**Do.** Bring a field processor back: [signs.md](signs.md). If this happens although only one is off, the others have too little
+room: the page "Field processors" says how full each is. Warn drivers in another way as long as the signs are wrong.

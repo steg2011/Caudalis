@@ -16,6 +16,7 @@ use caudalis_host::{
 use caudalis_proto::field::{
     AckResult, Command, CommandAck, Hello, StateReport, Telemetry, Welcome,
 };
+use caudalis_proto::share::{HoldAnswer, HoldRequest};
 use caudalis_proto::{DeviceId, FieldProcessorId, Message, SiteId, Uptime};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
@@ -243,6 +244,7 @@ pub struct FieldRunner<D> {
     outbox: Outbox,
     counts: SharedCounts,
     tls: Option<Tls>,
+    shares: bool,
     sessions: u64,
     inbox: mpsc::Receiver<Incoming>,
     /// For new links.
@@ -264,6 +266,7 @@ pub fn start<D: SignDriver>(
     for server in config.sites.values().flatten() {
         check_server(server)?;
     }
+    let shares = !config.agent.shared.is_empty();
     let started = clock.now();
     let now = started.uptime;
     let agent = Agent::start(
@@ -308,6 +311,7 @@ pub fn start<D: SignDriver>(
         outbox: Outbox::new(config.buffer),
         counts,
         tls: config.tls,
+        shares,
         // Counts up from here. No other process starts at the same number.
         sessions: random() >> 1,
         inbox,
@@ -346,6 +350,7 @@ impl<D: SignDriver + Send + 'static> FieldRunner<D> {
             outbox: self.outbox,
             counts: self.counts,
             tls: self.tls,
+            shares: self.shares,
             last_id: self.sessions,
             inbox: self.inbox_sender,
             events: self.events,
@@ -382,6 +387,8 @@ enum Work<D> {
     /// The site, and whether it settles what is unknown.
     Connected(Uptime, SiteId, bool),
     Disconnected(Uptime, SiteId),
+    /// What it may go on driving.
+    Held(HoldAnswer),
     Ask(Request<D>),
 }
 
@@ -390,6 +397,8 @@ enum Done {
     /// It has decided on a command that came on this connection.
     Decided(u64, Command, CommandAck),
     Report(StateReport),
+    /// It asks what it may go on driving.
+    Hold(HoldRequest),
     /// What signs show now, and did not before.
     Shown(Telemetry),
     GaveUp(AgentEvent),
@@ -429,6 +438,7 @@ impl<D: SignDriver> Worker<D> {
                 }
             }
             if let Some((link, command)) = self.commands.pop_front() {
+                self.agent.check_rights(self.clock.now().uptime);
                 // The clock as it is now: the command may have expired while it waited.
                 let ack = self.agent.on_command(self.clock.now().wall, &command);
                 self.tell(Done::Decided(link, command, ack));
@@ -446,6 +456,10 @@ impl<D: SignDriver> Worker<D> {
             if let Some(report) = self.agent.take_report(self.clock.now().uptime) {
                 self.tell(Done::Report(report));
             }
+            // After the report, so that a site knows how a device was when it hears that it is free.
+            if let Some(request) = self.agent.take_hold_request(self.clock.now().uptime) {
+                self.tell(Done::Hold(request));
+            }
             let (boot, showing) = (self.agent.boot(), self.agent.showing());
             if let Some(shown) = self.displays.look(self.clock.now().wall, boot, showing) {
                 self.tell(Done::Shown(shown));
@@ -454,6 +468,7 @@ impl<D: SignDriver> Worker<D> {
     }
 
     fn take(&mut self, work: Work<D>) {
+        self.agent.check_rights(self.clock.now().uptime);
         match work {
             Work::Command(_, command) if self.commands.len() >= CAPACITY => {
                 warn!(
@@ -472,6 +487,10 @@ impl<D: SignDriver> Worker<D> {
                 }
             }
             Work::Disconnected(at, site) => self.agent.on_disconnect(at, &site),
+            Work::Held(answer) => {
+                let now = self.clock.now().uptime;
+                self.agent.on_hold_answer(now, &answer);
+            }
             Work::Ask(request) => request(&mut self.agent, self.clock.now().uptime),
         }
     }
@@ -521,6 +540,8 @@ impl<D> Drop for WorkerThread<D> {
 /// The connections to the sites.
 struct Sessions<D> {
     tls: Option<Tls>,
+    /// Others could drive some of its devices too.
+    shares: bool,
     id: FieldProcessorId,
     stations: Stations<Box<dyn Detectors + Send>>,
     clock: Arc<dyn Clock>,
@@ -549,11 +570,17 @@ impl<D> Sessions<D> {
                         let Some(server) = site.servers.get(server) else {
                             continue;
                         };
+                        let mut subjects =
+                            vec![subject::command(&self.id), subject::welcome(&self.id)];
+                        // A bus of an older release does not let it hear this.
+                        if self.shares {
+                            subjects.push(subject::held(&self.id));
+                        }
                         let link = LinkConfig {
                             id,
                             server: server.clone(),
                             name: format!("field processor {}", self.id),
-                            subjects: vec![subject::command(&self.id), subject::welcome(&self.id)],
+                            subjects,
                             tls: self.tls.clone(),
                         };
                         let inbox = self.inbox.clone();
@@ -629,9 +656,16 @@ impl<D> Sessions<D> {
             }
             return;
         }
-        // The only other subject it listens to. A command on a connection that has been
+        // A command, or what it may drive, on a connection that has been
         // given up is no longer answered, as nobody would hear it.
         if self.site(link).is_none() {
+            return;
+        }
+        if subject == subject::held(&self.id) {
+            match HoldAnswer::decode(message.payload) {
+                Ok(answer) => self.worker.send(Work::Held(answer)),
+                Err(error) => warn!(subject, %error, "undecodable message"),
+            }
             return;
         }
         match Command::decode(message.payload) {
@@ -660,6 +694,7 @@ impl<D> Sessions<D> {
                 let _ = self.events.send(decided);
             }
             Done::Report(report) => self.send_to_sites(&subject::report(&self.id), &report),
+            Done::Hold(request) => self.send_to_sites(&subject::hold(&self.id), &request),
             Done::Shown(mut shown) => {
                 self.id.as_str().clone_into(&mut shown.field_processor_id);
                 self.outbox.push(self.clock.now().uptime, &shown);

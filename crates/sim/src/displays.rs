@@ -4,7 +4,7 @@ use std::time::Duration;
 use caudalis_fp_agent::{AgentConfig, AgentEvent};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{
-    AckResult, Command, CommandAction, LaneState, OutputValue, SourceClass,
+    AckResult, Command, CommandAction, LaneState, OutputValue, Slots, SourceClass,
 };
 use caudalis_proto::{DeviceId, PlanId, SiteId, Timestamp};
 
@@ -72,6 +72,8 @@ struct Field<'a> {
     /// One that was in doubt when a command for another slot of the same sign was carried out. The
     /// sign need not tell, so what the field processor reports of the plans does.
     maybe: Option<&'a Command>,
+    /// Those that were in doubt when it lost sight of the device. They are settled when it has it again.
+    away: BTreeMap<DeviceId, &'a Command>,
     /// Its signs were just told that they may show their defaults. If it crashes at that moment,
     /// nobody knows whether that is on its disk.
     defaults_in_doubt: bool,
@@ -144,11 +146,16 @@ pub fn displays<'a>(
                 });
             }
             for device in std::mem::take(&mut touched) {
-                let Some(field) = owner.get(device).and_then(|f| fields.get(f)) else {
+                let Some(field) = owner.get(device).and_then(|f| fields.get_mut(f)) else {
                     continue;
                 };
-                let wanted = field.wanted(device);
                 let shown = showing.get(device).copied();
+                if let Some(value) = shown.filter(|_| field.away.contains_key(device)) {
+                    // As below: one that is hidden by another changes no sign.
+                    field.finish_doubtful(device, value);
+                    field.away.remove(device);
+                }
+                let wanted = field.wanted(device);
                 let excused = refused.get(device).is_some_and(|(v, _)| **v == wanted);
                 if field.running && shown != Some(&wanted) && !excused {
                     found.push(Violation {
@@ -172,7 +179,9 @@ pub fn displays<'a>(
         };
         match event {
             Event::Configured(config) => {
-                for device in config.devices.keys() {
+                // Those that others could drive too have nobody yet.
+                let own = config.devices.keys();
+                for device in own.filter(|device| !config.shared.contains(*device)) {
                     owner.insert(device, config.id.as_str());
                     touched.insert(device);
                 }
@@ -227,6 +236,25 @@ pub fn displays<'a>(
                     field.before = field.wants.clone();
                 }
             }
+            Event::Took {
+                field,
+                device,
+                slots,
+                ..
+            } => {
+                restarting = false;
+                if let Some(field) = fields.get_mut(field.as_str()) {
+                    owner.insert(device, field.config.id.as_str());
+                    touched.insert(device);
+                    if let Some(slots) = slots {
+                        field.take(device, slots);
+                    }
+                }
+            }
+            Event::Left { device, .. } => {
+                owner.remove(device);
+                refused.remove(device);
+            }
             Event::Maintenance { device, value } => {
                 restarting = false;
                 let field = owner.get(device).and_then(|f| fields.get_mut(f));
@@ -267,7 +295,14 @@ pub fn displays<'a>(
                     if !unsaved {
                         // A command that is hidden by another changes no sign when a restart
                         // carries it out. Only a controller that refuses would have said so.
-                        if let Some(command) = field.in_doubt
+                        let absent = field.in_doubt.filter(|command| {
+                            let holder = owner.get(&DeviceId::new(&command.device_id));
+                            holder != Some(&field.config.id.as_str())
+                        });
+                        if let Some(command) = absent {
+                            let device = DeviceId::new(&command.device_id);
+                            field.away.insert(device, command);
+                        } else if let Some(command) = field.in_doubt
                             && let Some((device, _)) =
                                 showing.get_key_value(&DeviceId::new(&command.device_id))
                             && let Some(value) = showing.get(device).copied()
@@ -338,7 +373,9 @@ pub fn displays<'a>(
             Event::Showed { device, value, .. } => {
                 let field = owner.get(device).and_then(|f| fields.get_mut(f));
                 let wanted = field.map(|field| {
-                    if restarting && field.wanted(device) != *value {
+                    // One that it had before it stopped is finished only once it has it again.
+                    let finishes = restarting || field.config.shared.contains(device);
+                    if finishes && field.wanted(device) != *value {
                         if std::mem::take(&mut field.defaults_in_doubt) {
                             field.forget_unknown();
                         }
@@ -419,6 +456,7 @@ impl<'a> Field<'a> {
             on_disk: None,
             in_doubt: None,
             maybe: None,
+            away: BTreeMap::new(),
             defaults_in_doubt: false,
             gave_up_at: None,
             running: true,
@@ -432,6 +470,46 @@ impl<'a> Field<'a> {
             unsure: false,
             timed_out: false,
             hold_expired: false,
+        }
+    }
+
+    /// It takes a device over, and goes on with what it is told.
+    fn take(&mut self, device: &DeviceId, slots: &Slots) {
+        let mut wants = BTreeMap::new();
+        let mut want = |who, value: &Option<OutputValue>| {
+            if let Some(value) = value {
+                wants.insert(who, Want::plain(value));
+            }
+        };
+        want(Who::Operator, &slots.operator);
+        want(Who::Algorithm, &slots.algorithm);
+        want(Who::Fallback, &slots.local_fallback);
+        if slots.unknown {
+            want(Who::Unknown, &Some(OutputValue::blank()));
+        }
+        for plan in &slots.plans {
+            if let (Some(claim), Some(value)) = (&plan.claim, &plan.value) {
+                let want = Want {
+                    value: value.clone(),
+                    priority: claim.priority,
+                    distance_m: claim.distance_m,
+                };
+                wants.insert(Who::Plan(claim.plan_id.clone()), want);
+            }
+        }
+        let of_it = |command: &&Command| command.device_id == device.as_str();
+        self.in_doubt = self.in_doubt.filter(|command| !of_it(command));
+        self.maybe = self.maybe.filter(|command| !of_it(command));
+        self.away.remove(device);
+        for all in [
+            Some(&mut self.wants),
+            Some(&mut self.before),
+            self.on_disk.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            all.insert(device.clone(), wants.clone());
         }
     }
 
@@ -487,11 +565,13 @@ impl<'a> Field<'a> {
     /// Carries out the command in doubt, if that explains the value on display.
     fn finish_doubtful(&mut self, device: &DeviceId, value: &OutputValue) {
         let doubtful = self.in_doubt.filter(|c| c.device_id == device.as_str());
+        let doubtful = doubtful.or_else(|| self.away.get(device).copied());
         if let Some(command) = doubtful {
             let without = self.wants.clone();
             self.obey(command);
             if self.wanted(device) == *value {
                 self.in_doubt = None;
+                self.away.remove(device);
                 // Whatever happens next, another restart would do the same again.
                 self.before = self.wants.clone();
             } else {

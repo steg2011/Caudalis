@@ -4,12 +4,12 @@ use std::time::Duration;
 use caudalis_control::{Changes, Incident, PlanState, Proposal, RoadModel, SpeedRules, fixture};
 use caudalis_core::{
     Alarm, ClearError, CommandDesk, CommandId, Commander, ConfirmError, Course, DEFAULT_VALIDITY,
-    Dispatch, HandoverError, NotInControl, PLAN_TIMEOUT, Probe, ProposalId, ProposeError, Replica,
-    ReplicaConfig, RoadSource, Setting, SiteConfig, SiteCore, Source,
+    Dispatch, HandoverError, HoldTimes, NotInControl, PLAN_TIMEOUT, Probe, ProposalId,
+    ProposeError, Replica, ReplicaConfig, RoadSource, Setting, SiteConfig, SiteCore, Source,
 };
 use caudalis_fp_agent::{
-    ALGORITHM_HOLD, Agent, AgentConfig, CLAIM_HOLD, DeviceConfig, DeviceKind, Reading, SignDriver,
-    Stations,
+    ALGORITHM_HOLD, Agent, AgentConfig, CLAIM_HOLD, DeviceConfig, DeviceKind, MOST_DEVICES,
+    Reading, SignDriver, Stations,
 };
 use caudalis_fp_manager::Manager;
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId, to_keep};
@@ -18,16 +18,17 @@ use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{Command, CommandAck, OutputValue, StateReport, Telemetry};
 use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{LogRecord, Overridden, PeerMessage, Records};
+use caudalis_proto::share::{HoldAnswer, HoldRequest, Holding};
 use caudalis_proto::{
-    Bytes, DeviceId, EventId, FieldProcessorId, IncidentId, Message, Now, PlanId, SiteId,
-    Timestamp, Uptime,
+    Bytes, DecodeError, DeviceId, EventId, FieldProcessorId, IncidentId, Message, Now, PlanId,
+    SiteId, Timestamp, Uptime,
 };
 
 use crate::etcd::EtcdCluster;
 use crate::log_disk::deadly;
 use crate::managers::SimMachine;
 use crate::sessions::{Session, SessionChange};
-use crate::signs::SignChange;
+use crate::signs::{Road, SignChange};
 use crate::versions::translate;
 use crate::workload::DEADLY_ENTITY;
 use crate::{
@@ -77,6 +78,13 @@ pub struct WorldConfig {
     pub claim_hold: Duration,
     /// How long the signs of a plan have to acknowledge.
     pub plan_timeout: Duration,
+    /// Devices that a field processor could drive beside its own, because they are on the network
+    /// (ADR 0022).
+    pub guests: BTreeMap<FieldProcessorId, BTreeSet<DeviceId>>,
+    /// How many devices each field processor can carry.
+    pub most: u32,
+    /// How long the right to such a device lasts.
+    pub hold: HoldTimes,
     /// How many steps the gate asks for before control goes to something newer. With 0 it only keeps
     /// out what differs.
     pub shadow_steps: u64,
@@ -129,6 +137,18 @@ impl WorldConfig {
         Self::on_road(road, 500, field_links)
     }
 
+    /// Puts these signs on the network, where every field processor can drive them (ADR 0022). The others
+    /// stay wired to theirs.
+    pub fn on_the_network(mut self, networked: impl Fn(&DeviceId) -> bool) -> Self {
+        let all = self.fields.values().flat_map(BTreeMap::keys);
+        let all: BTreeSet<_> = all.filter(|id| networked(id)).cloned().collect();
+        for (field, own) in &self.fields {
+            let others = all.iter().filter(|id| !own.contains_key(*id));
+            self.guests.insert(field.clone(), others.cloned().collect());
+        }
+        self
+    }
+
     /// Adds a canary for probes, on a field processor of its own (spec 013).
     pub fn with_canary(mut self) -> Self {
         let canary = DeviceId::new("canary");
@@ -177,6 +197,9 @@ impl WorldConfig {
             algorithm_timeout: ALGORITHM_HOLD,
             claim_hold: CLAIM_HOLD,
             plan_timeout: PLAN_TIMEOUT,
+            guests: BTreeMap::new(),
+            most: MOST_DEVICES,
+            hold: HoldTimes::default(),
             shadow_steps: 0,
         }
     }
@@ -199,6 +222,10 @@ pub(crate) enum Channel {
     MachineToCore,
     AnswerToGateway,
     AnswerToCore,
+    HoldToGateway,
+    HoldToCore,
+    HeldToGateway,
+    HeldToField,
     Peer,
 }
 
@@ -213,6 +240,8 @@ impl Channel {
             Self::OrderToGateway | Self::OrderToManager => ".caudalis.manage.v1.FieldOrder",
             Self::MachineToGateway | Self::MachineToCore => ".caudalis.manage.v1.MachineReport",
             Self::AnswerToGateway | Self::AnswerToCore => ".caudalis.manage.v1.FieldOrderAnswer",
+            Self::HoldToGateway | Self::HoldToCore => ".caudalis.share.v1.HoldRequest",
+            Self::HeldToGateway | Self::HeldToField => ".caudalis.share.v1.HoldAnswer",
             Self::Peer => ".caudalis.log.v1.PeerMessage",
         }
     }
@@ -267,6 +296,9 @@ pub(crate) struct FieldNode {
     /// `None` while the agent is stopped.
     agent: Option<Agent<SimSigns, SimDisk>>,
     counter: Option<Stations<SimDetectors>>,
+    /// The shared devices that it drove when last looked at, and the highest epoch it knew.
+    held: BTreeSet<DeviceId>,
+    epoch: u64,
     /// Whether the agent's disk was behind when last looked at.
     unsaved: bool,
     /// One per site.
@@ -314,6 +346,7 @@ pub struct World {
     versions: BTreeMap<Endpoint, Versions>,
     mix: Option<Mix>,
     plan_timeout: Duration,
+    hold: HoldTimes,
     shadow_steps: u64,
     /// Nodes whose queue protection has other settings.
     speed_rules: BTreeMap<Endpoint, SpeedRules>,
@@ -366,11 +399,21 @@ impl World {
         };
         let settled = config.fields.keys().filter(|field| !is_new(field));
         let settled: Vec<_> = settled.map(|f| Endpoint::new(f.as_str())).collect();
-        for (field, devices) in config.fields {
+        let road = Road::default();
+        let shared: BTreeSet<_> = config.guests.values().flatten().cloned().collect();
+        let all: BTreeMap<_, _> = config.fields.values().flatten().collect();
+        let all: BTreeMap<DeviceId, DeviceConfig> = all
+            .into_iter()
+            .map(|(id, device)| (id.clone(), device.clone()))
+            .collect();
+        for (field, mut devices) in config.fields {
             let stations = config.stations.get(&field).cloned().unwrap_or_default();
             for device in devices.keys().chain(&stations) {
                 routes.insert(device.clone(), field.clone());
             }
+            // They belong to another one, which is where the routes lead.
+            let guests = config.guests.get(&field).into_iter().flatten();
+            devices.extend(guests.filter_map(|id| Some((id.clone(), all.get(id)?.clone()))));
             let disk = if is_new(&field) {
                 SimDisk::default()
             } else {
@@ -380,19 +423,27 @@ impl World {
                 clock: NodeClock::default(),
                 config: AgentConfig {
                     id: field.clone(),
+                    shared: devices
+                        .keys()
+                        .filter(|id| shared.contains(*id))
+                        .cloned()
+                        .collect(),
+                    most: config.most,
                     devices,
                     expiry_tolerance: Duration::ZERO,
                     algorithm_timeout: config.algorithm_timeout,
                     claim_hold: config.claim_hold,
                     snapshot_every: Duration::from_secs(5),
                 },
-                signs: SimSigns::default(),
+                signs: SimSigns::on(&road),
                 detectors: SimDetectors::default(),
                 stations,
                 disk,
                 crash_downtime: Duration::ZERO,
                 agent: None,
                 counter: None,
+                held: BTreeSet::new(),
+                epoch: 0,
                 unsaved: false,
                 sessions: ["a", "b"]
                     .map(|site| Session::new(nodes_at(site), start))
@@ -420,6 +471,7 @@ impl World {
             versions: BTreeMap::new(),
             mix: config.mix,
             plan_timeout: config.plan_timeout,
+            hold: config.hold,
             shadow_steps: config.shadow_steps,
             speed_rules: BTreeMap::new(),
             etcd: EtcdCluster::new(
@@ -472,7 +524,10 @@ impl World {
     /// Every device and what kind it is.
     pub fn devices(&self) -> Vec<(DeviceId, DeviceKind)> {
         let all = self.fields.values().flat_map(|f| &f.config.devices);
-        all.map(|(id, device)| (id.clone(), device.kind)).collect()
+        let all: BTreeMap<_, _> = all.map(|(id, device)| (id, device.kind)).collect();
+        all.into_iter()
+            .map(|(id, kind)| (id.clone(), kind))
+            .collect()
     }
 
     /// Runs a step of the script after a delay.
@@ -913,6 +968,7 @@ impl World {
             now.kept.retain(|sign, _| !free.contains(sign));
             routes.extend(now.kept.clone());
             if let Some(node) = self.nodes.get_mut(name) {
+                node.core.set_homes(routes.clone());
                 node.gateway.load(routes);
             }
         }
@@ -1052,10 +1108,31 @@ impl World {
         }
     }
 
-    fn field_of(&self, device: &DeviceId) -> Option<Endpoint> {
+    /// The field processor that drives a device, or the one that it belongs to if none does.
+    pub fn field_of(&self, device: &DeviceId) -> Option<Endpoint> {
         let mut fields = self.fields.iter();
-        let (name, _) = fields.find(|(_, f)| f.config.devices.contains_key(device))?;
-        Some(name.clone())
+        let holds = |node: &FieldNode| node.agent.as_ref().is_some_and(|a| a.holds(device));
+        let holder = fields.find(|(_, node)| holds(node)).map(|(name, _)| name);
+        let home = || Endpoint::new(self.routes.get(device).map_or("", |home| home.as_str()));
+        let field = holder.cloned().unwrap_or_else(home);
+        self.fields.contains_key(&field).then_some(field)
+    }
+
+    /// The field processor that each device belongs to.
+    pub fn homes(&self) -> &Routes {
+        &self.routes
+    }
+
+    /// Whether a field processor drives a device at this moment.
+    pub fn drives(&self, field: &Endpoint, device: &DeviceId) -> bool {
+        let agent = self.fields.get(field).and_then(|node| node.agent.as_ref());
+        agent.is_some_and(|agent| agent.holds(device))
+    }
+
+    /// The devices that several field processors could drive.
+    fn shared(&self) -> BTreeSet<DeviceId> {
+        let shared = self.fields.values().flat_map(|node| &node.config.shared);
+        shared.cloned().collect()
     }
 
     /// Records what every node knows about every device, for the checker to compare with the
@@ -1071,6 +1148,11 @@ impl World {
                 node: node.clone(),
                 device,
             }));
+        }
+        for device in self.shared() {
+            let mut fields = self.fields.keys();
+            let holder = fields.find(|field| self.drives(field, &device)).cloned();
+            known.push(Event::Shared { device, holder });
         }
         for (node, site_node) in &self.nodes {
             let projection = site_node.core.projection();
@@ -1207,8 +1289,9 @@ impl World {
         let config = ReplicaConfig::new(node.as_str().into(), peers.collect());
         let disk = self.logs.get(node)?.clone();
         let replica = Replica::start(config, disk, self.rng.bits(), now).ok()?;
-        Some(SiteCore::new(
+        let mut core = SiteCore::new(
             SiteConfig {
+                hold: self.hold,
                 plan_timeout: self.plan_timeout,
                 shadow_steps: self.shadow_steps,
                 speed_rules: self.speed_rules.get(node).cloned().unwrap_or_default(),
@@ -1220,7 +1303,12 @@ impl World {
                 road: self.road_of(self.versions_at(node).course.now.ours).clone(),
                 ..PlanState::default()
             },
-        ))
+        );
+        let versions = self.versions_at(node);
+        let mut homes = self.routes_of(&versions.course);
+        homes.extend(versions.kept);
+        core.set_homes(homes);
+        Some(core)
     }
 
     /// Records and sends what followed from a call to a core. If an event killed it, it
@@ -1291,6 +1379,7 @@ impl World {
         let ended = node.core.take_ended();
         let messages = node.core.take_messages();
         let orders = node.core.take_orders();
+        let answers = node.core.take_hold_answers();
         for event in events {
             self.record(event);
         }
@@ -1300,6 +1389,11 @@ impl World {
         }
         for (to, message) in messages {
             self.send(name, &to.as_str().into(), Channel::Peer, &message);
+        }
+        for answer in answers {
+            for (gateway, _) in NODES {
+                self.send(name, &gateway.into(), Channel::HeldToGateway, &answer);
+            }
         }
         for order in orders {
             for (gateway, _) in NODES {
@@ -1417,6 +1511,7 @@ impl World {
             && node.agent.take().is_some()
         {
             node.signs.disarm_crash();
+            self.record_holdings(field, None);
             self.record(Event::Stopped {
                 field: field.clone(),
                 crashed: false,
@@ -1549,9 +1644,10 @@ impl World {
             // Everything for a node comes through its own server, and a gateway sends to a
             // field processor through it too.
             Payload::Bus(..) if self.busless.contains(&to) => return,
-            Payload::Bus(Channel::GatewayToField | Channel::OrderToManager, _)
-                if self.busless.contains(&from) =>
-            {
+            Payload::Bus(
+                Channel::GatewayToField | Channel::OrderToManager | Channel::HeldToField,
+                _,
+            ) if self.busless.contains(&from) => {
                 return;
             }
             Payload::Bus(channel, bytes) => (channel, bytes),
@@ -1611,12 +1707,125 @@ impl World {
                     self.note(format!("undecodable message of a manager: {error}"));
                 }
             }
+            Channel::HoldToGateway
+            | Channel::HoldToCore
+            | Channel::HeldToGateway
+            | Channel::HeldToField => {
+                if let Err(error) = self.deliver_holding(channel, &from, &to, bytes) {
+                    self.note(format!("undecodable message about shared devices: {error}"));
+                }
+            }
             Channel::Peer => match PeerMessage::decode(bytes) {
                 Ok(message) => {
                     self.ask(&to, |core, now| core.on_peer(now.uptime, &message));
                 }
                 Err(error) => self.note(format!("undecodable message: {error}")),
             },
+        }
+    }
+
+    fn deliver_holding(
+        &mut self,
+        channel: Channel,
+        from: &Endpoint,
+        to: &Endpoint,
+        bytes: Bytes,
+    ) -> Result<(), DecodeError> {
+        match channel {
+            Channel::HoldToGateway => {
+                let request = HoldRequest::decode(bytes)?;
+                let Some(node) = self.nodes.get(to) else {
+                    return Ok(());
+                };
+                let from = FieldProcessorId::new(from.as_str());
+                let request = node.gateway.relay_hold(&from, request);
+                for (core, _) in NODES {
+                    self.send(to, &core.into(), Channel::HoldToCore, &request);
+                }
+            }
+            Channel::HoldToCore => {
+                let request = HoldRequest::decode(bytes)?;
+                self.ask(to, |core, now| core.on_hold_request(now, &request));
+            }
+            Channel::HeldToGateway => {
+                let answer = HoldAnswer::decode(bytes)?;
+                let (start, now) = (self.start, self.now);
+                let Some(node) = self.nodes.get_mut(to) else {
+                    return Ok(());
+                };
+                let now = node.clock.uptime(start, now);
+                if let Some(field) = node.gateway.on_held(now, &answer) {
+                    let field = Endpoint::new(field.as_str());
+                    self.send(to, &field, Channel::HeldToField, &answer);
+                }
+            }
+            _ => {
+                let answer = HoldAnswer::decode(bytes)?;
+                self.field_holds(to, from, &answer);
+            }
+        }
+        Ok(())
+    }
+
+    /// The node in control has told a field processor what it may drive.
+    fn field_holds(&mut self, field: &Endpoint, gateway: &Endpoint, answer: &HoldAnswer) {
+        let Some(node) = self.fields.get_mut(field) else {
+            return;
+        };
+        if !node.sessions.iter().any(|s| s.server() == Some(gateway)) {
+            return;
+        }
+        let Some(agent) = &mut node.agent else { return };
+        let clock = node.clock.uptime(self.start, self.now);
+        agent.on_hold_answer(clock, answer);
+        self.record_holdings(field, Some(answer));
+        self.agent_acted(field);
+    }
+
+    /// Records which shared devices a field processor has taken or left since the last call.
+    fn record_holdings(&mut self, field: &Endpoint, answer: Option<&HoldAnswer>) {
+        let Some(node) = self.fields.get_mut(field) else {
+            return;
+        };
+        let agent = node.agent.as_ref();
+        let shared = node.config.shared.iter();
+        let now: BTreeSet<_> = shared
+            .filter(|device| agent.is_some_and(|agent| agent.holds(device)))
+            .cloned()
+            .collect();
+        let before = std::mem::replace(&mut node.held, now.clone());
+        let mut events = Vec::new();
+        let epoch = agent.map_or(0, Agent::highest_epoch);
+        if answer.is_some() && epoch > node.epoch {
+            let field = field.clone();
+            events.push(Event::HeardEpoch { field, epoch });
+        }
+        node.epoch = epoch;
+        for device in before.difference(&now) {
+            let (field, device) = (field.clone(), device.clone());
+            events.push(Event::Left { field, device });
+        }
+        for device in now.difference(&before) {
+            let mut grants = answer.into_iter().flat_map(|answer| &answer.grants);
+            let of_it = |holding: &Holding| holding.device_id == device.as_str();
+            let grant = grants.find(|grant| grant.holding.as_ref().is_some_and(of_it));
+            let term = grant.and_then(|grant| grant.holding.as_ref()?.term);
+            let term = term.unwrap_or_default();
+            events.push(Event::Took {
+                field: field.clone(),
+                device: device.clone(),
+                term: (term.epoch, term.sequence),
+                slots: grant.and_then(|grant| grant.slots.clone()),
+            });
+        }
+        let touched = node.signs.take_touched().into_iter();
+        let strange = touched.filter(|d| node.config.shared.contains(d) && !now.contains(d));
+        for device in strange.collect::<Vec<_>>() {
+            let field = field.clone();
+            events.push(Event::Trespassed { field, device });
+        }
+        for event in events {
+            self.record(event);
         }
     }
 
@@ -1683,11 +1892,15 @@ impl World {
             };
             let wall = node.clock.read(self.start, self.now);
             let report = node.agent.as_mut().and_then(|a| a.take_report(clock));
+            let hold = node.agent.as_mut().and_then(|a| a.take_hold_request(clock));
             let telemetry = node.counter.as_mut().and_then(|c| c.take(wall));
             let servers = node.sessions.iter().filter_map(|s| s.server().cloned());
             for server in servers.collect::<Vec<_>>() {
                 if let Some(report) = &report {
                     self.send(&field, &server, Channel::ReportToGateway, report);
+                }
+                if let Some(request) = &hold {
+                    self.send(&field, &server, Channel::HoldToGateway, request);
                 }
                 if let Some(telemetry) = &telemetry {
                     self.send(&field, &server, Channel::TelemetryToGateway, telemetry);
@@ -1700,6 +1913,10 @@ impl World {
         for (name, site) in NODES {
             let name = Endpoint::new(name);
             self.take_road(&name, site);
+            if let Some(node) = self.nodes.get_mut(&name) {
+                let now = node.clock.uptime(self.start, self.now);
+                node.gateway.on_tick(now);
+            }
             let request = self.ask(&name, SiteCore::on_tick).flatten();
             let decided = self.nodes.get_mut(&name);
             let decided = decided.map(|node| node.core.take_dispatches());
@@ -1910,6 +2127,7 @@ impl World {
             return;
         }
         let Some(agent) = &mut node.agent else { return };
+        agent.check_rights(node.clock.uptime(self.start, self.now));
         let clock = node.clock.read(self.start, self.now);
         let ack = agent.on_command(clock, command);
         let in_doubt = agent.in_doubt(command);
@@ -1927,6 +2145,7 @@ impl World {
 
     /// Records what followed from a call to an agent. Returns false if the agent crashed.
     fn agent_acted(&mut self, field: &Endpoint) -> bool {
+        self.record_holdings(field, None);
         self.record_displays(field);
         let Some(node) = self.fields.get_mut(field) else {
             return false;
@@ -1952,6 +2171,7 @@ impl World {
         };
         node.agent = None;
         let (downtime, name) = (node.crash_downtime, field.clone());
+        self.record_holdings(field, None);
         self.record(Event::Stopped {
             field: field.clone(),
             crashed: true,

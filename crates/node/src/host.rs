@@ -21,6 +21,7 @@ use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, 
 use caudalis_proto::log::{Overridden, PeerMessage};
 use caudalis_proto::manage::{FieldOrder, FieldOrderAnswer, Heard, MachineReport};
 use caudalis_proto::plugin::{LeaseAnswer, LeaseRequest};
+use caudalis_proto::share::{HoldAnswer, HoldRequest};
 use caudalis_proto::{Bytes, DecodeError, FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
@@ -93,6 +94,7 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
         subject::ack,
         subject::report,
         subject::telemetry,
+        subject::hold,
     ];
     let to_nodes = [
         subject::node_ack,
@@ -101,6 +103,7 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
         subject::node_peer,
         subject::node_machine,
         subject::node_order_answer,
+        subject::node_hold,
     ];
     let nodes = config.nodes.keys().map(|node| {
         // Through this server a node reaches this one, and nobody else. Only its own node hears
@@ -108,11 +111,13 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
         let mut publish: Vec<_> = to_nodes.iter().map(|subject| subject(me)).collect();
         publish.push(subject::node_command(me, node));
         publish.push(subject::node_order(me, node));
+        publish.push(subject::node_held(me, node));
         let mut subscribe = Vec::new();
         if node == me {
             publish.extend([subject::command("*"), subject::welcome("*")]);
             publish.push(subject::plugin_answer("*"));
             publish.extend([subject::field_order("*"), subject::machine_heard("*")]);
+            publish.push(subject::held("*"));
             subscribe = own_subjects(me);
         }
         BusUser {
@@ -133,7 +138,11 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
     let fields = fields.into_iter().map(|field| BusUser {
         name: format!("field-{field}"),
         publish: from_fields.iter().map(|subject| subject(field)).collect(),
-        subscribe: vec![subject::command(field), subject::welcome(field)],
+        subscribe: vec![
+            subject::command(field),
+            subject::welcome(field),
+            subject::held(field),
+        ],
     });
     let plugins = config.plugins.iter().map(|plugin| BusUser {
         name: format!("plugin-{plugin}"),
@@ -159,6 +168,9 @@ fn own_subjects(id: &NodeId) -> Vec<String> {
         subject::node_order(id, "*"),
         subject::node_machine(id),
         subject::node_order_answer(id),
+        subject::node_hold(id),
+        subject::node_held(id, "*"),
+        subject::hold("*"),
         subject::machine_report("*"),
         subject::field_order_answer("*"),
     ]
@@ -404,7 +416,7 @@ pub async fn start(
         now.uptime,
     )?;
     let gateways = config.nodes.keys().cloned().collect();
-    let core = SiteCore::new(
+    let mut core = SiteCore::new(
         config.site,
         Commander::new(lease, gateways, DEFAULT_VALIDITY),
         replica,
@@ -413,6 +425,7 @@ pub async fn start(
             ..PlanState::default()
         },
     );
+    core.set_homes(config.routes.clone());
     let (inbox_sender, inbox) = mpsc::channel(CAPACITY);
     let (reply_sender, replies) = mpsc::channel(CAPACITY);
     let (plugin_answers, answers) = mpsc::channel(CAPACITY);
@@ -557,6 +570,7 @@ impl Node {
     fn on_tick(&mut self) {
         let now = self.clock.now();
         self.counts.ticked(now.uptime);
+        self.gateway.on_tick(now.uptime);
         if let Some(request) = self.core.on_tick(now) {
             self.ask_store(request);
         }
@@ -633,6 +647,7 @@ impl Node {
 
     fn load_road(&mut self, road: Option<RoadModel>, routes: Routes) {
         self.fields = routes.values().cloned().collect();
+        self.core.set_homes(routes.clone());
         self.gateway.load(routes);
         // Whoever is on neither road any more has no session. One that comes back says hello.
         let gone = self
@@ -672,6 +687,12 @@ impl Node {
         }
         for (to, message) in self.core.take_messages() {
             self.send(&to, subject::node_peer(&to), &message);
+        }
+        for answer in self.core.take_hold_answers() {
+            // Each gateway has to know where a device is, whether the field processor is there or not.
+            for node in self.nodes.keys() {
+                self.send(node, subject::node_held(node, &self.id), &answer);
+            }
         }
         for order in self.core.take_orders() {
             // Every way there is (spec 041, A7). The manager carries it out once.
@@ -729,6 +750,14 @@ impl Node {
             }),
             (Some("node"), _, Some("peer")) => PeerMessage::decode(payload)
                 .map(|message| self.core.on_peer(self.clock.now().uptime, &message)),
+            (Some("node"), _, Some("hold")) => HoldRequest::decode(payload)
+                .map(|request| self.core.on_hold_request(self.clock.now(), &request)),
+            (Some("node"), _, Some("held")) => HoldAnswer::decode(payload).map(|answer| {
+                let now = self.clock.now().uptime;
+                if let Some(field) = self.gateway.on_held(now, &answer) {
+                    self.send(&self.id, subject::held(field), &answer);
+                }
+            }),
             (Some("node"), _, Some("order")) => FieldOrder::decode(payload).map(|order| {
                 if let Some(field) = self.fields.get(order.field_processor_id.as_str()) {
                     self.send(&self.id, subject::field_order(field), &order);
@@ -762,6 +791,13 @@ impl Node {
                     "report" => {
                         StateReport::decode(payload).map(|report| self.report_from(&field, report))
                     }
+                    "hold" => HoldRequest::decode(payload).map(|request| {
+                        let request = self.gateway.relay_hold(&field, request);
+                        // Only the node in control answers, and any other may be next.
+                        for node in self.nodes.keys() {
+                            self.send(node, subject::node_hold(node), &request);
+                        }
+                    }),
                     "telemetry" => Telemetry::decode(payload).map(|telemetry| {
                         let telemetry = self.gateway.relay_telemetry(&field, telemetry);
                         self.send_to_site(|node| subject::node_telemetry(node), &telemetry);

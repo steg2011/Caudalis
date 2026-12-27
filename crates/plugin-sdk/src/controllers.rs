@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,6 +17,13 @@ const ASK_WITHIN: Duration = Duration::from_millis(400);
 /// How long a controller has to show a value. The contract of drivers leaves 200 ms.
 const SHOW_WITHIN: Duration = Duration::from_millis(180);
 const GIVE_UP: Duration = Duration::from_millis(200);
+
+/// What the thread of a controller is told.
+enum Told {
+    Show(Request),
+    /// Whether anybody here looks after its signs (ADR 0022).
+    Attend(bool),
+}
 
 struct Request {
     device: DeviceId,
@@ -44,6 +51,10 @@ pub trait Controller {
 
     /// Every sign, as the controller last said.
     fn signs(&self) -> Vec<Sign>;
+
+    /// Gives up the connection and forgets everything about the controller, because the driver of another
+    /// field processor may talk to it from now on. A later call begins anew.
+    fn leave(&mut self);
 }
 
 /// The signs of one controller, as its thread last knew them.
@@ -52,7 +63,7 @@ type View = Arc<Mutex<Vec<Sign>>>;
 /// Drives many controllers, each on a thread of its own, so that one that hangs holds up no other.
 pub struct Controllers {
     views: Vec<View>,
-    signs: BTreeMap<DeviceId, Sender<Request>>,
+    signs: BTreeMap<DeviceId, Sender<Told>>,
     clock: Arc<dyn Clock>,
 }
 
@@ -85,16 +96,29 @@ impl Controllers {
     }
 }
 
-fn run<C: Controller>(
-    mut controller: C,
-    inbox: &Receiver<Request>,
-    view: &View,
-    clock: &dyn Clock,
-) {
-    let mut wait = Duration::ZERO;
+fn run<C: Controller>(mut controller: C, inbox: &Receiver<Told>, view: &View, clock: &dyn Clock) {
+    // By then the field processor has said which signs it looks after, if it does not look after all.
+    let mut wait = ASK_EVERY;
+    let mut attended = true;
     loop {
-        let reply = match inbox.recv_timeout(wait) {
-            Ok(request) => {
+        let told = if attended {
+            inbox.recv_timeout(wait)
+        } else {
+            inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        let reply = match told {
+            Ok(Told::Attend(now)) => {
+                if attended && !now {
+                    controller.leave();
+                }
+                (attended, wait) = (now, Duration::ZERO);
+                None
+            }
+            Ok(Told::Show(request)) if !attended => {
+                let nobody = "this field processor does not look after the sign";
+                Some((request.reply, Err(Refused(nobody.to_owned()))))
+            }
+            Ok(Told::Show(request)) => {
                 // Whoever asked has given up if it waited behind others for too long.
                 let late = clock.now().uptime >= request.until;
                 let result = if late {
@@ -132,8 +156,20 @@ impl Driver for Controllers {
             reply,
         };
         let gone = || Refused("the controller does not answer in time".to_owned());
-        to.send(request).map_err(|_| gone())?;
+        to.send(Told::Show(request)).map_err(|_| gone())?;
         answer.recv_timeout(GIVE_UP).map_err(|_| gone())?
+    }
+
+    fn attend(&mut self, devices: &BTreeSet<DeviceId>) {
+        // A controller with several signs is needed as long as one of them is.
+        for view in &self.views {
+            let signs = view.lock().unwrap_or_else(PoisonError::into_inner);
+            let needed = signs.iter().any(|sign| devices.contains(&sign.device));
+            if let Some(to) = signs.first().and_then(|sign| self.signs.get(&sign.device)) {
+                // It is gone only if the driver is.
+                let _ = to.send(Told::Attend(needed));
+            }
+        }
     }
 
     fn signs(&mut self) -> Vec<Sign> {

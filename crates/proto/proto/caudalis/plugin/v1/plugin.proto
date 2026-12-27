@@ -27,6 +27,18 @@ message Show {
   caudalis.field.v1.OutputValue value = 3;
 }
 
+// Field processor to driver, about once a second on `driver.<driver>.attend`: the devices that it
+// looks after now (ADR 0022). Another field processor may look after the others, and many
+// controllers take one connection only. So the driver leaves alone every controller of which it is
+// not told here, and all of them if it has heard this and then nothing for 10 s.
+//
+// A field processor of a release before this message never sends it. Then the driver looks after all.
+message Attend {
+  // Tells runs of the agent apart.
+  uint64 agent = 1;
+  repeated string device_ids = 2;
+}
+
 // Driver to field processor: the answer to `Show`.
 message Shown {
   // Both from the request.

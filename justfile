@@ -49,6 +49,11 @@ sim-replay seed scenario="random":
 integration:
     cargo nextest run --locked --no-fail-fast -p caudalis-integration -p caudalis-sample-sign -p caudalis-rta-sign -p caudalis-ntcip-dms -p caudalis-fp-manager --features {{docker}} -E 'not binary(compose)'
 
+# How many sign controllers on the network one field processor can carry. Needs Docker, and about a minute.
+capacity counts="16 32 64 128":
+    cargo build --release --locked -p caudalis-fp-agent
+    CAUDALIS_COUNTS="{{counts}}" cargo test -q --release --locked -p caudalis-rta-sign --features docker --test capacity -- --ignored --nocapture
+
 # So many field processors lose their sites at once and come back. Needs Docker and the whole machine:
 # 4 cores for 5,000 with the site in control, and 8 or more with both sites.
 storm fields="5000" sites="one":

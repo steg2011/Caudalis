@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useState } from "react";
 import { type Site, useEvery } from "./App";
-import type { Cabinet, FieldOrder, FieldOrderState, Machine, MachineService } from "./api";
+import type { Cabinet, FieldOrder, FieldOrderState, Machine, MachineService, Sharing } from "./api";
 import { Table, useAction } from "./pages";
 import { type Sign, health } from "./signs";
 import { distance, lasting, percent, size, span } from "./words";
@@ -123,12 +123,84 @@ function Services({ machine, busy, ask, give }: {
   );
 }
 
-function Details({ site, cabinet, machine, signs, held }: {
+/** What it can take from others, and what others can take from it. Nothing if none of its signs is on the network. */
+function Failover({ field, sharing }: { field: string; sharing: Sharing }) {
+  const load = sharing.fields.find((f) => f.fieldProcessorId === field);
+  const own = sharing.devices.filter((d) => d.home === field);
+  const guests = sharing.devices.filter((d) => d.holder === field && d.home !== field);
+  const away = own.filter((d) => d.holder && d.holder !== field);
+  const nowhere = own.filter((d) => !d.holder);
+  if (!load && own.length === 0) return null;
+  const signs = (count: number) => (count === 1 ? "1 sign" : `${count} signs`);
+  const named = (list: Sharing["devices"], other: (device: Sharing["devices"][number]) => string) => {
+    const fields = new Map<string, string[]>();
+    for (const device of list) fields.set(other(device), [...(fields.get(other(device)) ?? []), device.deviceId]);
+    return [...fields].map(([name, ids]) => (
+      <div key={name}>
+        <b>{name}</b>: {ids.join(", ")}
+      </div>
+    ));
+  };
+  const room = load?.roomElsewhere ?? 0;
+  return (
+    <div>
+      <h4>Failover</h4>
+      <dl>
+        {load && (
+          <>
+            <dt>Load</dt>
+            <dd>
+              {signs(load.devices)} of at most {load.most}
+              {load.devices > load.most && <span className="chip bad">More than it should have</span>}
+              <Bar share={load.devices / load.most} />
+            </dd>
+          </>
+        )}
+        {away.length === 0 && (
+          <>
+            <dt>If it fails</dt>
+            <dd>
+              {own.length === 0
+                ? "All its signs are wired to it, so nothing else can drive them."
+                : load && room < own.length
+                  ? `The others have room for ${room} of its ${signs(own.length)} on the network.`
+                  : `Others take over its ${signs(own.length)} on the network after about 90 seconds.`}
+              {load && own.length > 0 && room < own.length && <span className="chip bad">Not enough room</span>}
+            </dd>
+          </>
+        )}
+        {away.length > 0 && (
+          <>
+            <dt>Moved away</dt>
+            <dd>{named(away, (d) => d.holder)}</dd>
+          </>
+        )}
+        {nowhere.length > 0 && (
+          <>
+            <dt>Driven by none</dt>
+            <dd>
+              {nowhere.map((d) => d.deviceId).join(", ")} <small>They keep what they show.</small>
+            </dd>
+          </>
+        )}
+        {guests.length > 0 && (
+          <>
+            <dt>Taken over</dt>
+            <dd>{named(guests, (d) => `From ${d.home}`)}</dd>
+          </>
+        )}
+      </dl>
+    </div>
+  );
+}
+
+function Details({ site, cabinet, machine, signs, held, sharing }: {
   site: Site;
   cabinet: Cabinet;
   machine?: Machine;
   signs: Sign[];
   held: Sign[];
+  sharing: Sharing;
 }) {
   const { busy, act, note } = useAction(site);
   const [question, setQuestion] = useState<Question>();
@@ -214,6 +286,7 @@ function Details({ site, cabinet, machine, signs, held }: {
           <Services machine={machine} busy={busy} ask={setQuestion} give={give} />
         </>
       )}
+      <Failover field={field} sharing={sharing} />
       {question && (
         <div className="ask" role="alertdialog" aria-label={question.title}>
           <b>{question.title}</b>
@@ -287,10 +360,12 @@ export function CabinetsPage({ site }: { site: Site }) {
   const { api } = site;
   const [machines, setMachines] = useState(new Map<string, Machine>());
   const [open, setOpen] = useState<string>();
+  const [sharing, setSharing] = useState<Sharing>({ fields: [], devices: [] });
   useEvery(
     useCallback(async () => {
       try {
-        const known = (await api.machines()).machines;
+        const [{ machines: known }, shared] = await Promise.all([api.machines(), api.sharing()]);
+        setSharing(shared);
         setMachines(new Map(known.map((machine) => [machine.report.fieldProcessorId, machine])));
       } catch {
         // The heading says that there is no connection.
@@ -298,6 +373,7 @@ export function CabinetsPage({ site }: { site: Site }) {
     }, [api]),
   );
   const devices = new Map(site.view.devices.map((d) => [d.report?.deviceId ?? "", d]));
+  const loads = new Map(sharing.fields.map((load) => [load.fieldProcessorId, load]));
   const simulated = [...machines.values()].some((machine) => machine.report.simulated);
   // fp2 before fp10.
   const cabinets = [...site.cabinets].sort((a, b) => a.fieldProcessorId.localeCompare(b.fieldProcessorId, "en", { numeric: true }));
@@ -306,7 +382,8 @@ export function CabinetsPage({ site }: { site: Site }) {
     <div className="content">
       <p className="lead">
         A field processor stands at the road, drives the signs near it, and keeps them right when it loses every site. Select one to
-        see its details, restart it, or switch features on where they are needed.
+        see its details, restart it, or switch features on where they are needed. Signs on the network go to another one if theirs
+        fails.
         {simulated && " This is a demonstration: the CPU, memory and addresses are simulated."}
       </p>
       <Table heads={heads} none="None has been heard since this server started.">
@@ -314,6 +391,9 @@ export function CabinetsPage({ site }: { site: Site }) {
           const field = cabinet.fieldProcessorId;
           const machine = machines.get(field);
           const signs = cabinet.devices.flatMap((id) => site.signs.get(id) ?? []);
+          const most = loads.get(field)?.most;
+          const away = sharing.devices.filter((d) => d.home === field && d.holder && d.holder !== field).length;
+          const guests = sharing.devices.filter((d) => d.home !== field && d.holder === field).length;
           const bad = signs.filter((s) => ["fault", "refuses"].includes(health(devices.get(s.id), s)));
           const held = signs.filter((s) => devices.get(s.id)?.report?.slots?.operator);
           const at = signs.map((s) => s.positionM);
@@ -354,7 +434,12 @@ export function CabinetsPage({ site }: { site: Site }) {
                   {used === undefined ? "–" : percent(used * 1_000)}
                   {used !== undefined && <Bar share={used} />}
                 </td>
-                <td>{cabinet.devices.length}</td>
+                <td>
+                  {cabinet.devices.length}
+                  {most !== undefined && <small> of {most}</small>}
+                  {guests > 0 && <span className="chip wait">{guests} taken over</span>}
+                  {away > 0 && <span className="chip wait">{away} moved away</span>}
+                </td>
                 <td>{bad.length > 0 ? <span className="chip bad">{bad.length}</span> : 0}</td>
                 <td>{lasting(Number(cabinet.heardMsAgo))}</td>
                 <td>
@@ -364,7 +449,7 @@ export function CabinetsPage({ site }: { site: Site }) {
               {isOpen && (
                 <tr className="detail">
                   <td colSpan={heads.length}>
-                    <Details site={site} cabinet={cabinet} machine={machine} signs={signs} held={held} />
+                    <Details site={site} cabinet={cabinet} machine={machine} signs={signs} held={held} sharing={sharing} />
                   </td>
                 </tr>
               )}

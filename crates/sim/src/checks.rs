@@ -36,6 +36,7 @@ pub fn check(history: &History) -> Vec<Violation> {
     let mut found = Vec::new();
     authority(history, &mut found);
     decisions(history, &mut found);
+    holdings(history, &mut found);
     plans(history, &mut found);
     let signs = displays(history, &mut found);
     let log = replication(history, &mut found);
@@ -106,6 +107,69 @@ fn authority(history: &History, found: &mut Vec<Violation>) {
 
 type Position = (u64, u64);
 
+/// ADR 0022: a device that several field processors could drive is driven by one at most, each later one
+/// comes later in the order of its commands, and nobody has more than it can carry.
+fn holdings(history: &History, found: &mut Vec<Violation>) {
+    let mut configs = BTreeMap::new();
+    let mut holders: BTreeMap<&DeviceId, &Endpoint> = BTreeMap::new();
+    let mut terms: BTreeMap<&DeviceId, Position> = BTreeMap::new();
+    for Entry { at, event } in &history.entries {
+        let mut report = |detail| {
+            found.push(Violation {
+                rule: "ADR-0022",
+                at: *at,
+                detail,
+            })
+        };
+        match event {
+            Event::Configured(config) => {
+                configs.insert(config.id.as_str(), config);
+            }
+            Event::Took {
+                field,
+                device,
+                term,
+                slots,
+            } => {
+                if let Some(other) = holders.insert(device, field) {
+                    report(format!("{field} took {device}, which {other} has"));
+                }
+                let last = terms.insert(device, *term).unwrap_or_default();
+                let later = if slots.is_some() {
+                    *term > last
+                } else {
+                    *term >= last
+                };
+                if !later {
+                    report(format!(
+                        "{field} took {device} under {term:?} after {last:?}"
+                    ));
+                }
+                if let Some(config) = configs.get(field.as_str()) {
+                    let has = holders.values().filter(|holder| **holder == field).count();
+                    let all = config.devices.len() - config.shared.len() + has;
+                    if all > config.most as usize {
+                        report(format!("{field} has {all} devices"));
+                    }
+                }
+            }
+            Event::Left { field, device } => {
+                if holders.get(device) == Some(&field) {
+                    holders.remove(device);
+                }
+            }
+            Event::Trespassed { field, device } => {
+                report(format!("{field} touched {device} without a right"));
+            }
+            Event::Shared {
+                device,
+                holder: None,
+            } => report(format!("nobody drives {device} though nothing is broken")),
+            _ => {}
+        }
+    }
+}
+
 /// INV-05, INV-06, INV-07 and INV-09 over what each field processor applied, and the
 /// converse: a command that was current must not be refused.
 fn decisions(history: &History, found: &mut Vec<Violation>) {
@@ -115,6 +179,22 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
     let mut last_used: BTreeMap<DeviceId, (Position, AckResult)> = BTreeMap::new();
 
     for Entry { at, event } in &history.entries {
+        match event {
+            // Nothing sent before counts any more, and no command has this number.
+            Event::Took {
+                device,
+                term,
+                slots: Some(_),
+                ..
+            } => {
+                last_used.insert(device.clone(), (*term, AckResult::Applied));
+            }
+            Event::HeardEpoch { field, epoch } => {
+                let seen = highest_seen.entry(field).or_default();
+                *seen = (*epoch).max(*seen);
+            }
+            _ => {}
+        }
         let Event::Decided {
             field,
             clock,
@@ -333,11 +413,24 @@ fn beliefs(history: &History, found: &mut Vec<Violation>) {
 /// INV-21: what a node knows at the end is what the signs show.
 fn knowledge(history: &History, found: &mut Vec<Violation>) {
     let mut showing = BTreeMap::new();
+    // Nobody has seen these since another field processor took them over.
+    let mut unseen = BTreeSet::new();
     for Entry { at, event } in &history.entries {
         match event {
             Event::Showed { device, value, .. } => {
                 showing.insert(device, value);
+                unseen.remove(device);
             }
+            Event::Took {
+                device,
+                slots: Some(_),
+                ..
+            } => drop(unseen.insert(device)),
+            Event::Known {
+                device,
+                value: None,
+                ..
+            } if unseen.contains(device) => {}
             Event::OutOfReach { node, device } => found.push(Violation {
                 rule: "reach",
                 at: *at,

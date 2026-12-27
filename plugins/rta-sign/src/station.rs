@@ -472,6 +472,16 @@ impl<L: Line> Controller for Station<L> {
         Ok(())
     }
 
+    fn leave(&mut self) {
+        self.line.reset();
+        self.packets.clear();
+        // Another driver may put other pictures into the frames.
+        self.frames.clear();
+        self.asked.clear();
+        (self.session, self.heard, self.trouble) = (None, None, None);
+        self.faces_refused = false;
+    }
+
     fn poll(&mut self, until: Uptime) -> Result<(), Refused> {
         Ok(self.ask(until)?)
     }

@@ -12,18 +12,28 @@ use caudalis_proto::{Bytes, DeviceId, Message};
 
 /// Simulated sign controllers. They keep their frame when the agent stops, as real ones do.
 ///
-/// Clones share the same signs, so the agent can drive them while the world watches.
+/// Clones share the same signs, so the agent can drive them while the world watches. This is the way of
+/// one field processor to them. Others may have ways to the same signs (ADR 0022).
 #[derive(Clone, Debug, Default)]
-pub struct SimSigns(Rc<RefCell<SignState>>);
+pub struct SimSigns(Rc<RefCell<SignState>>, Road);
+
+/// The signs themselves, whoever drives them.
+pub(crate) type Road = Rc<RefCell<Hardware>>;
 
 #[derive(Debug, Default)]
-struct SignState {
+pub(crate) struct Hardware {
     showing: BTreeMap<DeviceId, OutputValue>,
-    changes: Vec<SignChange>,
     /// Signs whose controller refuses every new frame.
     blocked: BTreeSet<DeviceId>,
     /// Signs that have failed.
     dark: BTreeSet<DeviceId>,
+}
+
+#[derive(Debug, Default)]
+struct SignState {
+    changes: Vec<SignChange>,
+    /// The signs that this field processor has asked for something, whether that changed them or not.
+    touched: BTreeSet<DeviceId>,
     crash: Crash,
     /// What else has to show it, such as a real driver with a simulated controller behind it.
     through: Through,
@@ -61,15 +71,25 @@ enum Crash {
 }
 
 impl SimSigns {
+    /// The way of a field processor to these signs.
+    pub(crate) fn on(road: &Road) -> Self {
+        Self(Rc::default(), road.clone())
+    }
+
+    /// Takes the signs that this field processor has asked for something since the last call.
+    pub(crate) fn take_touched(&self) -> BTreeSet<DeviceId> {
+        std::mem::take(&mut self.0.borrow_mut().touched)
+    }
+
     /// What a sign shows. `None` if it has never been told to show anything.
     pub fn showing(&self, device: &str) -> Option<OutputValue> {
-        self.0.borrow().showing.get(device).cloned()
+        self.1.borrow().showing.get(device).cloned()
     }
 
     /// Has a driver show everything from now on, beginning with what the signs show now. What it refuses is refused.
     pub fn drive_through(&self, mut driver: Box<dyn SignDriver>) {
         let state = &mut *self.0.borrow_mut();
-        for (device, value) in &state.showing {
+        for (device, value) in &self.1.borrow().showing {
             driver.expect(device, value);
         }
         state.through.0 = Some(driver);
@@ -99,7 +119,7 @@ impl SimSigns {
     /// Makes a controller refuse every new frame, as when a permissive frame blocks it, or
     /// stop refusing.
     pub fn block(&self, device: &DeviceId, blocked: bool) {
-        let signs = &mut self.0.borrow_mut().blocked;
+        let signs = &mut self.1.borrow_mut().blocked;
         if blocked {
             signs.insert(device.clone());
         } else {
@@ -109,7 +129,7 @@ impl SimSigns {
 
     /// Makes a sign fail, or repairs it. A failed sign still takes orders.
     pub fn set_dark(&self, device: &DeviceId, dark: bool) {
-        let signs = &mut self.0.borrow_mut().dark;
+        let signs = &mut self.1.borrow_mut().dark;
         if dark {
             signs.insert(device.clone());
         } else {
@@ -147,6 +167,7 @@ impl Detectors for SimDetectors {
 impl SignDriver for SimSigns {
     fn show(&mut self, device: &DeviceId, value: &OutputValue) -> Result<(), ControllerRejection> {
         let mut signs = self.0.borrow_mut();
+        let mut road = self.1.borrow_mut();
         let crashed = match &signs.crash {
             Crash::Armed(disk) => {
                 disk.set_full(true);
@@ -164,9 +185,10 @@ impl SignDriver for SimSigns {
                 "the agent has crashed".into(),
             ));
         }
+        signs.touched.insert(device.clone());
         let refusal = match &value.value {
-            _ if signs.showing.get(device) == Some(value) => None,
-            _ if signs.blocked.contains(device) => Some("blocked by a permissive frame".into()),
+            _ if road.showing.get(device) == Some(value) => None,
+            _ if road.blocked.contains(device) => Some("blocked by a permissive frame".into()),
             // The panel has faces for multiples of ten only.
             Some(Value::SpeedKmh(kmh)) if !(10..=130).contains(kmh) || kmh % 10 != 0 => {
                 Some(format!("no face for {kmh} km/h"))
@@ -188,8 +210,8 @@ impl SignDriver for SimSigns {
             signs.changes.push(refused);
             return Err(rejection);
         }
-        if signs.showing.get(device) != Some(value) {
-            signs.showing.insert(device.clone(), value.clone());
+        if road.showing.get(device) != Some(value) {
+            road.showing.insert(device.clone(), value.clone());
             let showed = SignChange::Showed(device.clone(), value.clone());
             signs.changes.push(showed);
         }
@@ -202,10 +224,16 @@ impl SignDriver for SimSigns {
         }
     }
 
+    fn attend(&mut self, device: &DeviceId, held: bool) {
+        if let Some(driver) = &mut self.0.borrow_mut().through.0 {
+            driver.attend(device, held);
+        }
+    }
+
     fn healthy(&self, device: &DeviceId) -> bool {
         let signs = self.0.borrow();
         let driver = signs.through.0.as_ref();
-        !signs.dark.contains(device) && driver.is_none_or(|driver| driver.healthy(device))
+        !self.1.borrow().dark.contains(device) && driver.is_none_or(|driver| driver.healthy(device))
     }
 }
 

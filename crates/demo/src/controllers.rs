@@ -191,6 +191,13 @@ pub(crate) struct Controllers {
     clock: Arc<dyn Clock>,
 }
 
+/// A controller at the road, and how a driver talks to it.
+#[derive(Clone)]
+enum Rig {
+    Rta(Rc<RefCell<Cabinet>>, StationConfig),
+    Ntcip(Rc<RefCell<Cabinet>>, ntcip_dms::SignConfig),
+}
+
 /// The signs over the lanes at one place share a controller. Every other sign has its own.
 fn controller_of(device: &DeviceId, kind: DeviceKind) -> &str {
     let name = device.as_str();
@@ -204,17 +211,26 @@ impl Controllers {
     /// Puts a controller behind every sign.
     pub fn connect(world: &mut World, clock: &Arc<dyn Clock>, protocol: Protocol) -> Self {
         let mut places = BTreeMap::new();
+        // Several field processors may have a way to the same controller (ADR 0022).
+        let mut rigs: BTreeMap<String, Rig> = BTreeMap::new();
         world.drive_through(|_, devices| {
             let mut groups: BTreeMap<&str, Vec<(&DeviceId, DeviceKind)>> = BTreeMap::new();
             let mut driver = Driver {
                 stations: Vec::new(),
                 signs: BTreeMap::new(),
                 due: BTreeMap::new(),
+                left: BTreeSet::new(),
                 clock: clock.clone(),
             };
             for (device, config) in devices {
                 if protocol.is_ntcip(config.kind) {
-                    places.insert(device.clone(), driver.add_ntcip(device, config.kind));
+                    let rig = rigs.entry(device.to_string()).or_insert_with(|| {
+                        let (place, config) = ntcip_sign(device, config.kind);
+                        let cabinet = place.cabinet.clone();
+                        places.insert(device.clone(), place);
+                        Rig::Ntcip(cabinet, config)
+                    });
+                    driver.connect(rig);
                     continue;
                 }
                 let group = groups
@@ -223,6 +239,10 @@ impl Controllers {
                 group.push((device, config.kind));
             }
             for (address, (name, signs)) in (1..).zip(groups) {
+                if let Some(rig) = rigs.get(name) {
+                    driver.connect(rig);
+                    continue;
+                }
                 let (mut models, mut configs) = (Vec::new(), BTreeMap::new());
                 for (number, (device, kind)) in (1..).zip(&signs) {
                     let (rows, columns) = (PIXELS, PIXELS);
@@ -265,9 +285,6 @@ impl Controllers {
                         kind: name_of(*kind),
                     };
                     places.insert((*device).clone(), place);
-                    driver
-                        .signs
-                        .insert((*device).clone(), driver.stations.len());
                 }
                 let config = StationConfig {
                     address,
@@ -277,15 +294,9 @@ impl Controllers {
                     answer_within: Duration::from_millis(1),
                     signs: configs,
                 };
-                let line = Wire {
-                    cabinet,
-                    clock: clock.clone(),
-                    inbox: Vec::new(),
-                };
-                driver.stations.push(Driven {
-                    station: RefCell::new(Box::new(Station::new(config, line, clock.clone()))),
-                    asked: Cell::new(None),
-                });
+                let rig = Rig::Rta(cabinet, config);
+                driver.connect(&rig);
+                rigs.insert(name.to_owned(), rig);
             }
             Box::new(driver)
         });
@@ -403,70 +414,94 @@ struct Driver {
     signs: BTreeMap<DeviceId, usize>,
     /// What each sign should show, whatever became of it when it was asked.
     due: BTreeMap<DeviceId, OutputValue>,
+    /// Signs that another field processor may drive now.
+    left: BTreeSet<DeviceId>,
     clock: Arc<dyn Clock>,
 }
 
 impl Driver {
-    /// Adds a sign that speaks NTCIP, with a controller of its own.
-    fn add_ntcip(&mut self, device: &DeviceId, kind: DeviceKind) -> Place {
-        let (rows, columns) = (PIXELS.into(), PIXELS.into());
-        let (model, driven) = match kind {
-            DeviceKind::Speed => (
-                ntcip::Model::Vss { rows, columns },
-                ntcip_dms::Kind::Speed { rows, columns },
-            ),
-            DeviceKind::Lane => (
-                ntcip::Model::Lums { rows, columns },
-                ntcip_dms::Kind::Lane { rows, columns },
-            ),
-            DeviceKind::Message => {
-                let (lines, columns) = (LINES.into(), CHARACTERS.into());
-                (
-                    ntcip::Model::Vms { lines, columns },
-                    ntcip_dms::Kind::Message { lines, columns },
-                )
+    /// Adds a controller, with a line of its own to it.
+    fn connect(&mut self, rig: &Rig) {
+        let clock = self.clock.clone();
+        let station: Box<dyn plugin_sdk::Controller> = match rig.clone() {
+            Rig::Rta(cabinet, config) => {
+                let inbox = Vec::new();
+                let line = Wire {
+                    cabinet,
+                    clock: clock.clone(),
+                    inbox,
+                };
+                Box::new(Station::new(config, line, clock))
+            }
+            Rig::Ntcip(cabinet, config) => {
+                let inbox = VecDeque::new();
+                let line = Datagrams {
+                    cabinet,
+                    clock: clock.clone(),
+                    inbox,
+                };
+                Box::new(ntcip_dms::Station::new(config, line, clock, random()))
             }
         };
-        let community = format!("{:016x}", random());
-        let controller = ntcip::ControllerConfig {
-            model,
-            community: community.clone(),
-            volatile_messages: 20,
-            changeable_messages: 0,
-            graphics: 20,
-            graphic_block: 1_000,
-            busy: Duration::ZERO,
-            colours: ntcip::Colours::Classic,
-        };
-        let controller = ntcip::Controller::new(controller, random());
-        let cabinet = Cabinet::new(Simulated::Ntcip(controller));
-        let line = Datagrams {
-            cabinet: cabinet.clone(),
-            clock: self.clock.clone(),
-            inbox: VecDeque::new(),
-        };
-        let config = ntcip_dms::SignConfig {
-            device: device.clone(),
-            kind: driven,
-            community,
-            memory: ntcip_dms::Memory::Volatile,
-            messages: 1..=20,
-            graphics: 1..=20,
-            answer_within: Duration::from_millis(1),
-        };
-        let station = ntcip_dms::Station::new(config, line, self.clock.clone(), random());
-        self.signs.insert(device.clone(), self.stations.len());
+        let signs = station.signs().into_iter();
+        let at = self.stations.len();
+        self.signs.extend(signs.map(|sign| (sign.device, at)));
         self.stations.push(Driven {
-            station: RefCell::new(Box::new(station)),
+            station: RefCell::new(station),
             asked: Cell::new(None),
         });
-        Place {
-            name: device.to_string(),
-            cabinet,
-            number: 0,
-            kind: name_of(kind),
-        }
     }
+}
+
+/// A sign that speaks NTCIP, with a controller of its own.
+fn ntcip_sign(device: &DeviceId, kind: DeviceKind) -> (Place, ntcip_dms::SignConfig) {
+    let (rows, columns) = (PIXELS.into(), PIXELS.into());
+    let (model, driven) = match kind {
+        DeviceKind::Speed => (
+            ntcip::Model::Vss { rows, columns },
+            ntcip_dms::Kind::Speed { rows, columns },
+        ),
+        DeviceKind::Lane => (
+            ntcip::Model::Lums { rows, columns },
+            ntcip_dms::Kind::Lane { rows, columns },
+        ),
+        DeviceKind::Message => {
+            let (lines, columns) = (LINES.into(), CHARACTERS.into());
+            (
+                ntcip::Model::Vms { lines, columns },
+                ntcip_dms::Kind::Message { lines, columns },
+            )
+        }
+    };
+    let community = format!("{:016x}", random());
+    let controller = ntcip::ControllerConfig {
+        model,
+        community: community.clone(),
+        volatile_messages: 20,
+        changeable_messages: 0,
+        graphics: 20,
+        graphic_block: 1_000,
+        busy: Duration::ZERO,
+        colours: ntcip::Colours::Classic,
+    };
+    let controller = ntcip::Controller::new(controller, random());
+    let cabinet = Cabinet::new(Simulated::Ntcip(controller));
+    let config = ntcip_dms::SignConfig {
+        device: device.clone(),
+        kind: driven,
+        community,
+        memory: ntcip_dms::Memory::Volatile,
+        messages: 1..=20,
+        graphics: 1..=20,
+        answer_within: Duration::from_millis(1),
+    };
+    let place = Place {
+        name: device.to_string(),
+        cabinet,
+        number: 0,
+        kind: name_of(kind),
+    };
+    (place, config)
 }
 
 impl SignDriver for Driver {
@@ -483,6 +518,26 @@ impl SignDriver for Driver {
 
     fn expect(&mut self, device: &DeviceId, value: &OutputValue) {
         self.due.insert(device.clone(), value.clone());
+    }
+
+    fn attend(&mut self, device: &DeviceId, held: bool) {
+        if held {
+            self.left.remove(device);
+            return;
+        }
+        self.left.insert(device.clone());
+        self.due.remove(device);
+        let Some(driven) = self.signs.get(device).and_then(|at| self.stations.get(*at)) else {
+            return;
+        };
+        let mut station = driven.station.borrow_mut();
+        if station
+            .signs()
+            .iter()
+            .all(|sign| self.left.contains(&sign.device))
+        {
+            station.leave();
+        }
     }
 
     fn healthy(&self, device: &DeviceId) -> bool {

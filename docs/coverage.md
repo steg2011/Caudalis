@@ -103,16 +103,23 @@ A command with an epoch lower than the highest epoch seen is rejected.
 In one crate:
 
 - `core` inv_05_19_a_cabinet_that_has_seen_a_higher_epoch_is_told_of_once
+- `core` inv_05_a_new_controller_waits_as_long_again
+- `core` inv_05_nothing_is_given_away_before_every_earlier_right_has_run_out
+- `core` inv_05_what_a_field_processor_said_before_it_stopped_frees_nothing
 - `fp-agent` inv_05_06_07_09_match_the_reference
 - `fp-agent` inv_05_an_epoch_that_could_not_be_saved_is_not_answered_as_seen
 - `fp-agent` inv_05_an_expired_command_still_raises_the_epoch
 - `fp-agent` inv_05_lower_epoch_is_refused_for_every_device
+- `fp-agent` inv_05_no_late_answer_brings_a_right_back
+- `fp-agent` inv_05_only_the_newest_controller_counts
 
 In simulation:
 
 - `sim` inv_04_05_an_epoch_without_events_is_not_given_out_again
 - `sim` inv_04_05_the_epoch_goes_on_after_the_loss_of_the_store
+- `sim` inv_05_06_nobody_shares_a_sign_whatever_breaks
 - `sim` inv_05_09_old_epoch_loses_to_the_new_one
+- `sim` inv_05_a_takeover_in_the_middle_of_a_failover_gives_no_device_to_two
 
 Against real servers:
 
@@ -127,8 +134,17 @@ Within an epoch, a command whose sequence number is at or below the last applied
 In one crate:
 
 - `fp-agent` inv_05_06_07_09_match_the_reference
+- `fp-agent` inv_06_a_device_goes_on_where_it_was_and_older_commands_come_too_late
 - `fp-agent` inv_06_duplicate_and_stale_sequences
 - `fp-agent` inv_06_sequence_restarts_in_a_new_epoch
+
+In simulation:
+
+- `sim` inv_05_06_nobody_shares_a_sign_whatever_breaks
+
+Against real servers:
+
+- `integration` inv_06_08_a_sign_on_the_network_goes_to_another_field_processor_and_back
 
 ## INV-07
 
@@ -146,11 +162,25 @@ In one crate:
 
 A valid command is accepted from either site's session.
 
+In one crate:
+
+- `core` inv_08_a_device_is_not_taken_from_a_home_that_does_not_share_it
+- `core` inv_08_the_least_full_takes_a_device_and_nobody_gets_too_many
+- `fp-agent` inv_08_it_touches_nothing_that_it_has_no_right_to
+- `gateway` inv_08_commands_go_to_whoever_has_the_device_now
+- `plugin-sdk` inv_08_a_controller_is_left_alone_until_somebody_looks_after_a_sign_of_it
+- `plugin-sdk` inv_08_a_driver_is_told_what_its_field_processor_looks_after
+
 In simulation:
 
 - `sim` inv_02_08_a_probe_goes_through_both_sites_and_changes_nothing
 - `sim` inv_08_a_gateway_that_does_not_know_a_sign_refuses_nothing
 - `sim` inv_08_commands_travel_through_both_sites
+- `sim` inv_08_devices_are_shared_out_by_how_full_the_others_are
+
+Against real servers:
+
+- `integration` inv_06_08_a_sign_on_the_network_goes_to_another_field_processor_and_back
 
 ## INV-09
 
@@ -217,6 +247,7 @@ Removing a claim leaves exactly the value implied by the remaining claims and sl
 
 In one crate:
 
+- `core` inv_12_a_device_in_hand_at_a_cabinet_stays_there
 - `fp-agent` inv_10_11_12_15_31_match_the_reference
 - `fp-agent` inv_10_12_15_signs_slots_and_answers_agree
 - `fp-agent` inv_10_12_what_the_sign_refuses_at_the_cabinet_changes_nothing
@@ -236,6 +267,7 @@ In simulation:
 - `sim` inv_11_12_13_no_sign_goes_back_while_a_plan_is_changed
 - `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
 - `sim` inv_12_19_a_plan_on_the_superway_comes_and_goes
+- `sim` inv_12_a_sign_in_local_maintenance_does_not_move
 
 ## INV-13
 
@@ -321,9 +353,11 @@ In one crate:
 - `fp-agent` inv_15_29_an_upgrade_from_a_release_without_slots_changes_no_sign
 - `fp-agent` inv_15_a_driver_that_comes_late_is_told_what_was_saved
 - `fp-agent` inv_15_a_restart_leaves_time_to_find_a_site
+- `fp-agent` inv_15_a_restart_touches_nothing_until_the_right_is_there_again
 - `fp-agent` inv_15_a_restarted_driver_is_told_only_what_is_not_so
 - `fp-agent` inv_15_a_saved_value_refused_at_the_restart_is_asked_for_again
 - `fp-agent` inv_15_restart_changes_no_display_and_keeps_the_fence
+- `fp-agent` inv_15_what_cannot_be_saved_is_not_taken
 - `ntcip-dms` inv_15_a_start_changes_no_display
 - `rta-sign` inv_15_a_start_changes_no_display
 - `sample-sign` inv_10_15_a_driver_that_starts_late
@@ -334,6 +368,7 @@ In simulation:
 - `sim` inv_15_16_restarts_do_not_stop_the_clock
 - `sim` inv_15_a_restart_from_the_interface_changes_no_sign
 - `sim` inv_15_a_restart_in_the_middle_of_a_plan
+- `sim` inv_15_neither_a_restart_nor_a_takeover_moves_or_changes_anything
 - `sim` inv_15_restart_changes_no_display
 
 Against real servers:
@@ -357,13 +392,17 @@ In one crate:
 - `fp-agent` inv_16_giving_up_is_reported_as_soon_as_a_site_is_back
 - `fp-agent` inv_16_loss_of_both_sites
 - `fp-agent` inv_16_one_outage_does_not_count_for_the_next
+- `fp-agent` inv_16_the_right_runs_out_even_if_nobody_looked_at_the_clock
+- `plugin-sdk` inv_16_a_driver_leaves_everything_when_its_field_processor_is_silent
 
 In simulation:
 
 - `sim` inv_15_16_restarts_do_not_stop_the_clock
 - `sim` inv_16_33_a_cabinet_that_was_alone_for_too_long_is_blank_until_the_plan_ends
 - `sim` inv_16_33_everything_is_held_for_a_minute
+- `sim` inv_16_a_field_processor_that_is_cut_off_leaves_its_signs_to_another
 - `sim` inv_16_both_sites_unreachable
+- `sim` inv_16_signs_go_blank_with_both_sites_lost_and_come_back_with_them
 
 Against real servers:
 
@@ -406,6 +445,7 @@ In one crate:
 - `api` inv_18_a_plan_is_changed_before_and_after_it_is_set
 - `api` inv_18_warnings_need_an_override_with_a_reason
 - `core` inv_18_19_the_plan_before_goes_once_every_sign_has_the_new_one
+- `core` inv_18_a_device_goes_home_when_nobody_wants_it_and_home_has_been_well
 - `core` inv_18_what_was_confirmed_is_what_is_sent
 - `core` inv_18_what_was_set_by_hand_is_sent
 - `demo` inv_18_32_somebody_tries_the_demonstration
@@ -417,6 +457,7 @@ In simulation:
 
 - `sim` inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed
 - `sim` inv_18_a_plan_outlives_the_road_it_was_made_for
+- `sim` inv_18_devices_go_home_once_no_plan_is_on_them
 
 Against real servers:
 
@@ -436,6 +477,7 @@ In one crate:
 - `core` inv_18_19_the_plan_before_goes_once_every_sign_has_the_new_one
 - `core` inv_19_21_a_plan_cleared_only_in_part_stays_in_force_and_raises_an_alarm
 - `core` inv_19_a_clear_that_nobody_acknowledges
+- `core` inv_19_a_late_question_does_not_shut_out_the_present_start
 - `core` inv_19_a_plan_is_not_dropped_without_a_word
 - `core` inv_19_losing_control_leaves_both
 - `core` inv_19_nothing_is_concluded_from_what_a_restart_would_undo
@@ -450,6 +492,7 @@ In simulation:
 - `sim` inv_12_19_a_plan_on_the_superway_comes_and_goes
 - `sim` inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan
 - `sim` inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed
+- `sim` inv_19_a_plan_stays_on_the_signs_of_a_field_processor_that_is_off
 - `sim` inv_19_the_alarm_names_every_sign_that_has_not_confirmed
 
 Against real servers:
@@ -479,6 +522,7 @@ Live device state at a site is derived only from field processor reports.
 In one crate:
 
 - `core` inv_19_21_a_plan_cleared_only_in_part_stays_in_force_and_raises_an_alarm
+- `core` inv_21_a_field_processor_without_devices_is_still_known
 - `core` inv_21_a_late_report_does_not_undo_a_newer_one
 - `core` inv_21_a_very_late_report_is_still_late
 - `core` inv_21_active_plans_come_from_the_claims_reported
@@ -491,6 +535,7 @@ In one crate:
 In simulation:
 
 - `sim` inv_21_a_node_hears_of_signs_that_its_neighbour_does_not_know
+- `sim` inv_21_operators_are_told_of_devices_that_nobody_can_take
 - `sim` inv_21_the_next_holder_knows_the_plan_from_the_road
 
 Against real servers:

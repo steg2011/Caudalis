@@ -4,13 +4,13 @@ use caudalis_control::{
     Changes, Corridor, Gantry, Incident, Plate, Proposal, Reason, RoadModel, Side, Warning,
 };
 use caudalis_core::{LogStore, OrderState, STALE_AFTER, SiteCore, incident_event, order_text};
-use caudalis_proto::DeviceId;
 use caudalis_proto::api::{
-    AdjustIncident, AdjustedSign, Cabinets, CorridorLayout, LaneChange, Layout, Machines, Node,
-    Nodes, ReportIncident, Road, RoadCorridor, RoadGantry, RoadJoin, RoadLaneSign, RoadLimit,
-    RoadPlate, SpeedGroup, SpeedSign, WorkedSign, Working, road_plate,
+    AdjustIncident, AdjustedSign, Cabinets, CorridorLayout, FieldLoad, LaneChange, Layout,
+    Machines, Node, Nodes, ReportIncident, Road, RoadCorridor, RoadGantry, RoadJoin, RoadLaneSign,
+    RoadLimit, RoadPlate, SharedDevice, Sharing, SpeedGroup, SpeedSign, WorkedSign, Working,
+    road_plate,
 };
-use caudalis_proto::{CorridorId, Now, api};
+use caudalis_proto::{CorridorId, DeviceId, FieldProcessorId, Now, api};
 
 pub(crate) fn road(road: &RoadModel) -> Road {
     let corridors = road.corridors.iter();
@@ -239,6 +239,32 @@ pub(crate) fn machines<S: LogStore>(core: &SiteCore<S>, now: Now) -> Machines {
     });
     Machines {
         machines: machines.collect(),
+    }
+}
+
+/// Who drives what several could drive (spec 042, AC9).
+pub(crate) fn sharing<S: LogStore>(core: &SiteCore<S>, now: Now) -> Sharing {
+    let holders = core.holders();
+    let fields = holders.askers().filter_map(|field| {
+        let load = holders.load(field)?;
+        let (room, shared) = holders.spare_for(now.uptime, field);
+        Some(FieldLoad {
+            field_processor_id: field.as_str().to_owned(),
+            devices: load.devices,
+            most: load.most,
+            shared: u32::try_from(shared).unwrap_or(u32::MAX),
+            room_elsewhere: u32::try_from(room).unwrap_or(u32::MAX),
+        })
+    });
+    let name = |field: Option<&FieldProcessorId>| field.map_or("", |id| id.as_str()).to_owned();
+    let devices = holders.shared().map(|(device, home)| SharedDevice {
+        device_id: device.as_str().to_owned(),
+        home: name(home),
+        holder: name(holders.holder(now.uptime, device)),
+    });
+    Sharing {
+        fields: fields.collect(),
+        devices: devices.collect(),
     }
 }
 

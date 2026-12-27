@@ -10,7 +10,7 @@ use caudalis_host::{
     subject, token,
 };
 use caudalis_proto::field::OutputValue;
-use caudalis_proto::plugin::{DriverStatus, Show, Shown};
+use caudalis_proto::plugin::{Attend, DriverStatus, Show, Shown};
 use caudalis_proto::{DeviceId, Message, Uptime};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, warn};
@@ -30,6 +30,9 @@ pub struct DriversConfig {
     pub tls: Option<Tls>,
     /// The devices of each driver.
     pub drivers: BTreeMap<String, BTreeSet<DeviceId>>,
+    /// Those that other field processors could drive too. Their drivers leave them alone until this one
+    /// has the right to them (ADR 0022).
+    pub shared: BTreeSet<DeviceId>,
 }
 
 /// Who may use the bus server of a cabinet, and for what (spec 010, A4). The agent is the user
@@ -45,12 +48,13 @@ pub fn cabinet_users(config: &DriversConfig) -> Vec<BusUser> {
         let shows = devices.iter().map(|device| subject::show(driver, device));
         let shown = devices.iter().map(|device| subject::shown(driver, device));
         agent.publish.extend(shows.clone());
+        agent.publish.push(subject::attend(driver));
         agent.subscribe.push(subject::shown(driver, "*"));
         agent.subscribe.push(subject::driver_status(driver));
         users.push(BusUser {
             name: format!("driver-{driver}"),
             publish: shown.chain([subject::driver_status(driver)]).collect(),
-            subscribe: vec![subject::show(driver, "*")],
+            subscribe: vec![subject::show(driver, "*"), subject::attend(driver)],
         });
     }
     users.insert(0, agent);
@@ -74,9 +78,26 @@ pub enum DriversError {
     Start(#[from] io::Error),
 }
 
-type Links = Arc<Mutex<BTreeMap<String, DriverLink>>>;
+/// One driver, and which of its devices the agent looks after.
+struct Driven {
+    link: DriverLink,
+    /// `None` if all of them, for good.
+    attended: Option<BTreeSet<DeviceId>>,
+}
 
-fn lock(links: &Links) -> MutexGuard<'_, BTreeMap<String, DriverLink>> {
+impl Driven {
+    fn attend(&self) -> Option<Attend> {
+        let devices = self.attended.as_ref()?.iter();
+        Some(Attend {
+            agent: self.link.agent(),
+            device_ids: devices.map(|id| id.as_str().to_owned()).collect(),
+        })
+    }
+}
+
+type Links = Arc<Mutex<BTreeMap<String, Driven>>>;
+
+fn lock(links: &Links) -> MutexGuard<'_, BTreeMap<String, Driven>> {
     links.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -103,7 +124,7 @@ impl Drivers {
         let links = lock(&self.0);
         links
             .iter()
-            .map(|(name, link)| (name.clone(), link.up(now)))
+            .map(|(name, driven)| (name.clone(), driven.link.up(now)))
             .collect()
     }
 }
@@ -130,7 +151,13 @@ impl RemoteSigns {
             }
             subjects.push(subject::shown(&driver, "*"));
             subjects.push(subject::driver_status(&driver));
-            links.insert(driver, DriverLink::new(random(), devices));
+            let shares = devices.iter().any(|device| config.shared.contains(device));
+            let own = devices.difference(&config.shared).cloned().collect();
+            let driven = Driven {
+                link: DriverLink::new(random(), devices),
+                attended: shares.then_some(own),
+            };
+            links.insert(driver, driven);
         }
         let links = Arc::new(Mutex::new(links));
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -186,7 +213,7 @@ impl SignDriver for RemoteSigns {
             let mut links = lock(&self.links);
             // One that came too late for the last request.
             while self.answers.try_recv().is_ok() {}
-            let link = links.get_mut(driver).ok_or_else(nobody)?;
+            let link = &mut links.get_mut(driver).ok_or_else(nobody)?.link;
             match link.show(now, device, value) {
                 DriverStep::Shown => return Ok(()),
                 DriverStep::Unreachable(reason) => return Err(unreachable(reason)),
@@ -203,15 +230,15 @@ impl SignDriver for RemoteSigns {
         // is passed on.
         let answer = self.answers.recv_timeout(within).ok();
         let mut links = lock(&self.links);
-        let link = links.get_mut(driver).ok_or_else(nobody)?;
+        let link = &mut links.get_mut(driver).ok_or_else(nobody)?.link;
         link.finish(value, answer.as_ref())
     }
 
     fn expect(&mut self, device: &DeviceId, value: &OutputValue) {
         let mut links = lock(&self.links);
         let driver = self.driver_of.get(device);
-        if let Some(link) = driver.and_then(|driver| links.get_mut(driver)) {
-            link.expect(device, value);
+        if let Some(driven) = driver.and_then(|driver| links.get_mut(driver)) {
+            driven.link.expect(device, value);
         }
     }
 
@@ -219,7 +246,40 @@ impl SignDriver for RemoteSigns {
         let now = self.clock.now().uptime;
         let links = lock(&self.links);
         let link = self.driver_of.get(device).and_then(|name| links.get(name));
-        link.is_some_and(|link| link.healthy(now, device))
+        link.is_some_and(|driven| driven.link.healthy(now, device))
+    }
+
+    fn attend(&mut self, device: &DeviceId, held: bool) {
+        let mut links = lock(&self.links);
+        let Some((name, driven)) = self
+            .driver_of
+            .get(device)
+            .and_then(|driver| Some((driver, links.get_mut(driver)?)))
+        else {
+            return;
+        };
+        if !held {
+            driven.link.leave(device);
+        }
+        if let Some(attended) = &mut driven.attended {
+            if held {
+                attended.insert(device.clone());
+            } else {
+                attended.remove(device);
+            }
+        }
+        // While locked, so that the driver hears of a device before it is asked to show something.
+        if let Some(attend) = driven.attend() {
+            self.link
+                .send(subject::attend(name), attend.encode_to_vec());
+        }
+    }
+
+    fn ready(&self, device: &DeviceId) -> bool {
+        let now = self.clock.now().uptime;
+        let links = lock(&self.links);
+        let driven = self.driver_of.get(device).and_then(|name| links.get(name));
+        driven.is_some_and(|driven| driven.link.up(now))
     }
 }
 
@@ -260,7 +320,7 @@ impl Listener {
 
     fn tell_if_all_up(&mut self) {
         let now = self.clock.now().uptime;
-        if self.all_up.is_some() && lock(&self.links).values().all(|link| link.up(now)) {
+        if self.all_up.is_some() && lock(&self.links).values().all(|driven| driven.link.up(now)) {
             let _ = self.all_up.take().map(|all_up| all_up.send(()));
         }
     }
@@ -281,7 +341,7 @@ impl Listener {
     fn on_answer(&self, driver: &str, answer: Shown) {
         let now = self.clock.now().uptime;
         let mut links = lock(&self.links);
-        let Some(link) = links.get_mut(driver) else {
+        let Some(Driven { link, .. }) = links.get_mut(driver) else {
             return;
         };
         match link.on_answer(now, &answer) {
@@ -295,10 +355,15 @@ impl Listener {
     fn on_status(&self, driver: &str, status: &DriverStatus) {
         let now = self.clock.now().uptime;
         let mut links = lock(&self.links);
-        let Some(link) = links.get_mut(driver) else {
+        let Some(driven) = links.get_mut(driver) else {
             return;
         };
-        self.correct(driver, link.on_status(now, status));
+        // Again and again, because the driver may have started anew.
+        if let Some(attend) = driven.attend() {
+            self.link
+                .send(subject::attend(driver), attend.encode_to_vec());
+        }
+        self.correct(driver, driven.link.on_status(now, status));
     }
 
     /// Call it while the links are locked, so that no request with a higher number overtakes.

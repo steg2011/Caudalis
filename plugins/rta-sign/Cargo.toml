@@ -30,3 +30,8 @@ proptest.workspace = true
 [[test]]
 name = "process"
 required-features = ["docker"]
+
+# Measures, and asserts nothing: `just capacity`.
+[[test]]
+name = "capacity"
+required-features = ["docker"]

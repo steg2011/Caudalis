@@ -1,5 +1,6 @@
 mod blank;
 mod change;
+mod hold;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -21,6 +22,7 @@ use caudalis_proto::log::{
 };
 use caudalis_proto::manage::field_order::What;
 use caudalis_proto::manage::{FieldOrder, FieldOrderAnswer, MachineReport};
+use caudalis_proto::share::HoldAnswer;
 use caudalis_proto::{
     CorridorId, DeviceId, EventId, FieldProcessorId, IncidentId, NodeId, Now, PlanId, SiteId,
     Timestamp, Uptime,
@@ -31,9 +33,9 @@ use crate::journal::{corridor_of, incident_event, plan_event, sign};
 use crate::projection::{incident_entity, override_entity, plan_entity};
 use crate::shadow::Shadow;
 use crate::{
-    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, FORGET_AFTER, Gate, LiveState,
-    LogStore, Machines, NotInControl, Order, OrderError, Probe, Projection, Question, Replica,
-    STALE_AFTER, ShadowCounts, gate, order_text,
+    CommandDesk, CommandId, CommandStatus, Commander, Dispatch, FORGET_AFTER, Gate, HoldTimes,
+    Holders, LiveState, LogStore, Machines, NotInControl, Order, OrderError, Probe, Projection,
+    Question, Replica, STALE_AFTER, ShadowCounts, gate, order_text,
 };
 
 /// The default of `plan_timeout` (ADR 0016).
@@ -59,6 +61,8 @@ pub struct SiteConfig {
     pub release: String,
     /// How many steps have to agree before control goes to something newer (ADR 0011).
     pub shadow_steps: u64,
+    /// How long the right to a shared device lasts, and when it goes home (ADR 0022).
+    pub hold: HoldTimes,
     /// This installation is for development (ADR 0010).
     pub lab: bool,
 }
@@ -72,6 +76,7 @@ impl Default for SiteConfig {
             speed_rules: PROVISIONAL_SPEED_RULES,
             release: env!("CARGO_PKG_VERSION").to_owned(),
             shadow_steps: PROVISIONAL_SHADOW_STEPS,
+            hold: HoldTimes::default(),
             lab: false,
         }
     }
@@ -357,11 +362,25 @@ pub enum Alarm {
         /// What they want of it, such as "restart agent".
         what: String,
     },
+    /// These devices are on this field processor now, and were on another (ADR 0022). No fault of the
+    /// signs, but something may be wrong with the field processor that had them.
+    DevicesMoved {
+        /// The field processor that has them now.
+        to: FieldProcessorId,
+        /// The devices.
+        devices: BTreeSet<DeviceId>,
+    },
+    /// No field processor drives these devices, and none can take them: the others are full, off or not
+    /// configured for them (ADR 0022).
+    NoHolder {
+        /// The devices.
+        devices: BTreeSet<DeviceId>,
+    },
 }
 
 impl Alarm {
     /// Every kind there is.
-    pub const KINDS: [&'static str; 19] = [
+    pub const KINDS: [&'static str; 21] = [
         "not_acknowledged",
         "rejected",
         "sign_lost",
@@ -381,6 +400,8 @@ impl Alarm {
         "plan_replaced",
         "change_incomplete",
         "field_ordered",
+        "devices_moved",
+        "no_holder",
     ];
 
     /// What kind it is, for programs. Operators and the metrics call it that.
@@ -405,6 +426,8 @@ impl Alarm {
             Self::PlanReplaced { .. } => "plan_replaced",
             Self::ChangeIncomplete { .. } => "change_incomplete",
             Self::FieldOrdered { .. } => "field_ordered",
+            Self::DevicesMoved { .. } => "devices_moved",
+            Self::NoHolder { .. } => "no_holder",
         }
     }
 }
@@ -485,6 +508,11 @@ pub struct SiteCore<S> {
     dispatches: Vec<Dispatch>,
     road_source: RoadSource,
     machines: Machines,
+    holders: Holders,
+    /// What field processors may drive, not sent yet.
+    answers: Vec<HoldAnswer>,
+    /// When to look for devices without a holder next.
+    unplaced_at: Uptime,
 }
 
 impl<S: LogStore> SiteCore<S> {
@@ -496,6 +524,9 @@ impl<S: LogStore> SiteCore<S> {
         planner: PlanState,
     ) -> Self {
         let mut core = Self {
+            holders: Holders::new(config.hold),
+            answers: Vec::new(),
+            unplaced_at: Uptime::default(),
             shadow: Shadow::new(config.speed_rules.clone(), config.release.clone()),
             config,
             commander,
@@ -1022,7 +1053,7 @@ impl<S: LogStore> SiteCore<S> {
         if self.is_closed(&proposal.incident.id) {
             return Err(ConfirmError::Closed);
         }
-        let usable = |device| self.live.available(now.uptime, device);
+        let usable = |device| self.available(now.uptime, device);
         if proposal.active != self.active_plans(now.uptime)
             || proposal.blank != self.blank(now.uptime)
             || id.0 <= self.outdated
@@ -1205,7 +1236,7 @@ impl<S: LogStore> SiteCore<S> {
     fn unavailable(&self, now: Uptime) -> BTreeSet<DeviceId> {
         let signs = self.planner.road.signs();
         signs
-            .filter(|device| !self.live.available(now, device))
+            .filter(|device| !self.available(now, device))
             .cloned()
             .collect()
     }
@@ -1240,6 +1271,12 @@ impl<S: LogStore> SiteCore<S> {
                 device: DeviceId::new(&ack.device_id),
                 epoch: ack.epoch,
             });
+        }
+        let (result, device) = (ack.result(), DeviceId::new(&ack.device_id));
+        if result == AckResult::UnknownDevice && self.holders.is_shared(&device) {
+            // This one has no right to it now. It may have a moment later, when the command comes again,
+            // or another one has carried it out already. So this says nothing of the command.
+            return;
         }
         if !matches!(self.commander.on_ack(ack), Some(CommandStatus::Refused(_))) {
             return;
@@ -1410,6 +1447,7 @@ impl<S: LogStore> SiteCore<S> {
         self.continue_handover(now.uptime);
         self.commander.has_seen(self.replica.extent().newest());
         let request = self.commander.on_tick(now, self.replica.ready());
+        self.look_for_unplaced(now.uptime);
         let due = |plan: &SentPlan| {
             !plan.timed_out && now.uptime.since(plan.sent_at) >= self.config.plan_timeout
         };

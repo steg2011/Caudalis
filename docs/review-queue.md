@@ -634,7 +634,7 @@ value it takes one from the configuration.
 - **Not encrypted:** SNMP version 1 sends the community name as it is. The line from driver to sign must stay inside the cabinet.
 - **Read first:** `plugins/ntcip-dms/src/station.rs`, then `plugins/ntcip-dms/tests/signs.rs`.
 
-## Managing field processors, spec 041 and ADR 0021
+## Managing field processors, spec 041 and ADR 0021: pull request 54
 
 - **Added:** `crates/fp-manager`, a program on each field processor that tells how the machine is, restarts services or the machine, and
   switches features on and off. The page "Field processors" of the interface shows and does all of that.
@@ -645,3 +645,17 @@ value it takes one from the configuration.
   the page says that nothing is known of the machine.
 - **Never run on a real field processor.**
 - **Read first:** `crates/fp-manager/src/manager.rs`, then `deploy/polkit/50-caudalis-manager.rules`.
+
+## Failover of signs on the network, spec 042 and ADR 0022
+
+- **Added:** a sign on the network can go to another field processor when its own is off, and goes home later. The node in control decides, and
+  gives each to the one that is least full. Off unless `fp-agent.conf` shares a sign.
+- **Accept or change:** ADR 0022 is Proposed. It ends the rule that a device has one field processor for good.
+- **Approved** by the owner for the branch: a field processor refuses commands for a shared sign that it has no right to, and two new fields in
+  `DeviceState`.
+- **Confirm, provisional:** 042 A3. A failover takes about 90 s. It can only be shorter if signs also go blank sooner without a site (ADR 0016).
+- **Confirm, provisional:** 042 A7. At most 64 signs on each, measured on a PC with simulated controllers. Measure it on a field processor.
+- **Confirm, provisional:** 042 A5. Signs go home after 5 minutes, when no plan and no operator has anything on them.
+- **Known limits:** the consequences in ADR 0022, such as a cabinet that cannot set a sign that it has no right to.
+- **Made up:** which signs of the demonstration are on the network.
+- **Read first:** `crates/core/src/holders.rs`, `crates/fp-agent/src/holding.rs`, then `crates/sim/tests/sharing.rs`.

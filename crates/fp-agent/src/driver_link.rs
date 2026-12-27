@@ -147,6 +147,18 @@ impl DriverLink {
         }
     }
 
+    /// The agent does not look after a sign any more. It is not corrected from here on.
+    pub fn leave(&mut self, device: &DeviceId) {
+        if let Some(sign) = self.signs.get_mut(device) {
+            *sign = Sign::default();
+        }
+    }
+
+    /// Marks this run of the agent.
+    pub fn agent(&self) -> u64 {
+        self.agent
+    }
+
     /// The agent wants a sign to show a value.
     pub fn show(&mut self, now: Uptime, device: &DeviceId, value: &OutputValue) -> DriverStep {
         let up = self.up(now);

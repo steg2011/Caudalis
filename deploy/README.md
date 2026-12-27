@@ -78,6 +78,21 @@ Every unit sets `SSL_CERT_FILE` to the authorities of its own program. The NATS 
 certificates of the operating system before each connection, although it does not use them, and
 does not connect if one of them is broken.
 
+## Signs that several field processors can drive
+
+A sign controller on the network can go to another field processor when its own is off (ADR 0022). It takes about 90 s. The sign shows
+meanwhile what it did. Signs that are wired to a cabinet cannot, and nothing is shared unless you say so. To begin:
+
+1. Put this release on every site node, and write `users.conf` of their buses again as above.
+2. Put it on the field processors. Write `users.conf` of their buses again too.
+3. On each field processor that may take over a sign, add its `device` line, give it to a driver, configure that driver for its controller
+   with the same passwords, and add the sign to `shared` in `fp-agent.conf`. Leave the firewall open from there to the controller.
+4. Last, add it to `shared` at its own field processor. From then on it needs a right to drive the sign.
+
+To end it, go the other way round: first take the sign out of the others, and at its own field processor last.
+
+The page "Field processors" shows how full each is, and whether the others have room for its signs.
+
 ## Managing field processors
 
 `caudalis-fp-manager` tells the sites how each machine is, and restarts a service or the machine when an administrator asks for it

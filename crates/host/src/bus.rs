@@ -76,9 +76,34 @@ pub mod subject {
         format!("node.{node}.telemetry")
     }
 
+    /// Field processor to gateway: may I go on driving these (ADR 0022)? `*` for any of them.
+    pub fn hold(field: impl Display) -> String {
+        format!("field.{field}.hold")
+    }
+
+    /// Gateway to field processor: the answer.
+    pub fn held(field: impl Display) -> String {
+        format!("field.{field}.held")
+    }
+
+    /// Gateway to a node's core: a field processor asks what it may drive.
+    pub fn node_hold(node: impl Display) -> String {
+        format!("node.{node}.hold")
+    }
+
+    /// Core to gateway: what a field processor may drive.
+    pub fn node_held(node: impl Display, from: impl Display) -> String {
+        format!("node.{node}.held.{from}")
+    }
+
     /// Field processor to driver: show a value (spec 007, A2). `*` for any device.
     pub fn show(driver: impl Display, device: impl Display) -> String {
         format!("driver.{driver}.{device}.show")
+    }
+
+    /// Field processor to driver: the devices that it looks after (ADR 0022).
+    pub fn attend(driver: impl Display) -> String {
+        format!("driver.{driver}.attend")
     }
 
     /// Driver to field processor: it is shown, or not. `*` for any device.
