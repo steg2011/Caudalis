@@ -87,31 +87,13 @@ is listed in the Handoff and in `docs/review-queue.md`, and was left as it was.
 - **Also repaired, without a criterion:** `caudalis-bus-users.service` ran once more if the users changed while it
   ran; `just lab-play` passes its arguments on as they were given; the cache of the interface's job in CI could be
   saved empty; the directories of the agent's keys are closed to the manager.
-- **Needs a sign-off, not changed:**
-  - `crates/fp-agent/src/agent.rs`, where a command is applied: when the controller refuses the value of *another*
-    claim that has become the strongest, the command in hand is answered `CONTROLLER_REJECTED` and its own claim is
-    dropped, though nothing was wrong with it (INV-12, INV-14). It takes a refused value that was hidden behind a
-    stronger one.
-  - `crates/lease/src/manager.rs`, where a node finds its own name on a lease it did not know it had: if the answer
-    to its acquire was lost and it is not ready by then, it reads the lease again at every tick and neither takes it up
-    nor waits. It ends with the lease's time to live.
-  - `crates/proto/tests/compatible.rs` does not look at `reserved` numbers, and the frozen `field.proto` reserves 6
-    in `DeviceState` where the current one has `pending_output = 6`.
-- **Needs a decision, not changed:**
-  - The shadow gate (`crates/core/src/shadow.rs`) adds up the rounds that agreed over all corridors but takes the
-    least of those compared, and its evidence stops growing when rounds no longer line up after a step of the clock
-    (006 A11).
-  - A sign with a fault that affects its display is still answered as showing the value, in both drivers and in
-    `crates/fp-agent/src/driver_link.rs` (039 A8, 040 A10).
-  - The NTCIP driver: preparing faces can take the time that a request to show needed, and one answer cut off by the
-    deadline is taken for a silent sign and forgets what is stored on it. The RTA driver: what it believes is stored
-    survives a lost session, a sign that refused its faces is never tried again, and it logs in again at once and
-    without a pause.
-  - The road reader takes two gantries at one position, and the planner makes two steps of them (036 A5, A6).
-  - A plan that ends in a zone more than one step below the one before it holds the signs of a later plan upstream
-    low as far as the corridor begins. Seen once while writing a test, not followed up.
-  - The polkit rule allows start, stop and restart of all five units, as ADR 0021 says; the manager uses less.
-  - A plugin that asks for a lease it may not have causes one warning in the log for each request, with no limit.
+- **Needed a sign-off or a decision, and has it:** the owner answered on 2026-12-27, and
+  `specs/043-decisions-after-the-audit.md` carries the answers out. That is the command blamed for the value of
+  another claim (`crates/fp-agent`), the lease held without knowing (`crates/lease`), the reserved numbers
+  (`crates/proto`), the shadow gate's count over corridors, a sign with a fault that was answered as showing, the
+  timing of both sign drivers, two gantries at one position, and the warnings of a plugin. The polkit rule stays as it
+  is. The plan that held signs low as far as the corridor begins was no defect: it needs a road that is refused when it
+  is read.
 - **Failing:** nothing that a change caused. `inv_07_the_program_manages_a_real_machine` cannot run where `docker build`
   has no network, as in the session that did this.
 - **Blocked:** nothing.

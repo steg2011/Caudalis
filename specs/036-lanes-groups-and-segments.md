@@ -55,7 +55,8 @@ The owner tried the interface again on 26 December 2026 and asked for:
   Without the line nothing is put together, so no road that exists means something else now.
 - **A6** `group SIGN...` puts exactly these together, by hand, and `group SIGN` keeps one apart. A road is refused if such a group is on two
   carriageways, has another sign with a speed between its own, or is longer than 100 m where the usual limit changes. Signs at
-  exactly the same place cannot be kept apart, because the same drivers read both at once.
+  exactly the same place cannot be kept apart, because the same drivers read both at once. They are one gantry whichever line names them, with or
+  without a rule for groups (spec 043, A6).
 - **A7** A group acts as one place, as in spec 035 (A2): the same limit in a plan and in congestion protection, and one step. Its place
   is that of the first of its signs that traffic meets, or of the first one with the lowest usual limit, so that no sign shows
   more than is allowed where it stands. This replaces 035 A2, where the left one gave the place. An operator may still set one of them alone. Where a pair is put apart, the value its cabinet shows with no contact stays the

@@ -222,6 +222,7 @@ In one crate:
 - `fp-agent` inv_10_12_15_signs_slots_and_answers_agree
 - `fp-agent` inv_10_12_what_the_sign_refuses_at_the_cabinet_changes_nothing
 - `fp-agent` inv_11_12_a_speed_never_opens_a_closed_lane
+- `fp-agent` inv_12_14_a_command_is_not_blamed_for_the_value_of_another_claim
 - `fp-agent` inv_12_14_a_command_is_not_blamed_for_what_the_cabinet_wants
 - `fp-agent` inv_12_15_a_command_waits_for_a_driver_that_starts_late
 - `fp-agent` inv_12_15_a_controller_that_starts_last_loses_no_command
@@ -231,10 +232,12 @@ In one crate:
 - `fp-agent` inv_12_a_refused_command_leaves_an_unsettled_one_as_it_was
 - `fp-agent` inv_12_a_refused_maintenance_value_settles_nothing
 - `fp-agent` inv_12_a_release_leaves_an_unsettled_command_as_it_was
+- `fp-agent` inv_12_a_sign_that_is_not_healthy_is_asked_for_what_it_shows
 
 In simulation:
 
 - `sim` inv_11_12_13_no_sign_goes_back_while_a_plan_is_changed
+- `sim` inv_12_14_a_command_is_not_blamed_for_the_value_of_another_claim
 - `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
 - `sim` inv_12_19_a_plan_on_the_superway_comes_and_goes
 
@@ -272,6 +275,7 @@ In one crate:
 - `core` inv_13_33_a_plan_lights_a_blank_sign_where_its_taper_ends
 - `core` inv_13_a_proposal_goes_out_of_date_when_a_skipped_sign_returns
 - `noded` inv_13_a_plan_everywhere_keeps_to_the_limits
+- `noded` inv_13_gantry_lines_at_one_place_are_one_gantry
 - `noded` inv_13_no_plan_shows_more_than_the_published_limit
 
 In simulation:
@@ -295,17 +299,21 @@ In one crate:
 - `core` inv_14_a_rejection_is_reported_against_the_plan
 - `core` inv_14_a_rejection_without_a_plan_id_still_counts
 - `core` inv_14_a_sign_that_stops_following_a_plan_of_an_earlier_tenure
+- `fp-agent` inv_12_14_a_command_is_not_blamed_for_the_value_of_another_claim
 - `fp-agent` inv_12_14_a_command_is_not_blamed_for_what_the_cabinet_wants
 - `fp-agent` inv_14_a_claim_that_was_hidden_is_reported_when_it_is_refused
 - `fp-agent` inv_14_a_refused_frame_is_reported_against_its_plan_and_leaves_no_claim
+- `ntcip-dms` inv_14_a_faulty_sign_takes_no_new_value_but_blank
 - `ntcip-dms` inv_14_a_refusal_has_a_reason
 - `ntcip-dms` inv_14_the_sign_refuses_a_text
+- `rta-sign` inv_14_a_faulty_sign_takes_nothing_new_but_blank
 - `rta-sign` inv_14_a_refusal_has_a_reason
 - `sample-sign` inv_14_15_33_a_driver_in_a_process_of_its_own
 - `sample-sign` inv_14_an_answer_of_another_driver_does_not_count
 
 In simulation:
 
+- `sim` inv_12_14_a_command_is_not_blamed_for_the_value_of_another_claim
 - `sim` inv_14_a_blocked_frame_is_reported_against_the_plan
 - `sim` inv_14_a_plan_hidden_by_an_operator_and_then_refused
 - `sim` inv_14_a_refused_override_is_an_alarm
@@ -549,10 +557,12 @@ In one crate:
 - `core` inv_24_a_node_waits_for_events_it_was_told_of
 - `core` inv_24_a_returning_node_is_ready_only_when_it_has_everything
 - `core` inv_24_a_site_heard_again_after_a_long_silence_is_asked_first
+- `lease` inv_24_26_a_lease_that_its_holder_may_not_have_goes_back_at_once
 - `lease` inv_24_a_node_that_may_not_acquire_only_reads_but_keeps_what_it_has
 
 In simulation:
 
+- `sim` inv_24_26_a_lease_that_its_holder_may_not_have_goes_back_at_once
 - `sim` inv_24_26_a_site_goes_on_without_what_only_the_lost_site_had
 - `sim` inv_24_a_node_alone_starts_after_ten_seconds
 - `sim` inv_24_a_node_that_cannot_save_does_not_take_over
@@ -589,9 +599,11 @@ Missing: real machines. The interruptions are measured in simulation and in Dock
 In one crate:
 
 - `core` inv_24_26_a_node_does_not_wait_for_what_only_a_lost_node_had
+- `lease` inv_24_26_a_lease_that_its_holder_may_not_have_goes_back_at_once
 
 In simulation:
 
+- `sim` inv_24_26_a_lease_that_its_holder_may_not_have_goes_back_at_once
 - `sim` inv_24_26_a_site_goes_on_without_what_only_the_lost_site_had
 - `sim` inv_26_27_every_scenario_ends_as_it_should
 - `sim` inv_26_probes_miss_no_more_than_five_seconds
@@ -684,6 +696,7 @@ In one crate:
 - `control` inv_30_same_rounds_same_bytes
 - `control` inv_30_the_behaviour_is_that_of_the_last_release
 - `control` inv_30_the_same_events_give_the_same_bytes
+- `core` inv_30_a_corridor_that_agrees_does_not_stand_in_for_another
 - `core` inv_30_a_corridor_that_has_changed_asks_for_new_evidence
 - `core` inv_30_a_corridor_that_is_the_same_is_compared_across_versions
 - `core` inv_30_a_new_corridor_opens_the_gate_as_well

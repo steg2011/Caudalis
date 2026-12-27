@@ -38,11 +38,14 @@ that a failing test proved.
   `Status.standing` (what a node runs and has found) and `HandoverAsked.overridden`. In `api.proto`:
   `HandOver.override_reason`, `NodeStatus.shadow_steps`, and `ShadowCount.differed` and `blind`.
 
-- **Found by the audit of spec 042, and not changed.** Three defects in this code wait for your word, each with the
-  place: a command that is blamed for the refused value of another claim (`crates/fp-agent/src/agent.rs`), a node
-  that holds a lease it does not know of and is not ready (`crates/lease/src/manager.rs`), and reserved field numbers
-  that the test of compatibility does not see (`crates/proto/tests/compatible.rs`). They are under "Needs a sign-off"
-  in the Handoff of `specs/042-independent-audit.md`.
+- **Found by the audit of spec 042, and changed with the owner's word of 2026-12-27** (spec 043, A1 to A3). Read each:
+  - `crates/fp-agent/src/agent.rs`: a command is answered as outranked, not as rejected by the controller, when the
+    controller refused the value of another claim. Its claim stays.
+  - `crates/lease/src/manager.rs`: a node that finds its name on a lease it did not know it had gives it back at once
+    if it is not ready, and takes it up at once if it is. `crates/sim/src/world.rs` can lose the answers of the store
+    to one node, for the test.
+  - `crates/proto/tests/compatible.rs` reads reserved numbers. `crates/proto/frozen/caudalis/field/v1/field.proto`
+    was corrected once: `pending_output = 6` where it had `reserved 6`. No message changed.
 
 ## Open questions, with provisional defaults
 
@@ -665,6 +668,21 @@ value it takes one from the configuration.
   whose name begins with `plugin-`. An installation that has either must change its configuration first.
 - **Confirm:** 042 A8. `deploy/systemd/caudalis.tmpfiles` gives the directories of the agent's keys mode 0700, and the
   unit of the manager cannot see them.
-- **Decide:** the list under "Needs a decision" in the Handoff of the spec: the shadow gate's count over corridors, a
-  sign with a fault that is answered as showing, the timing of both sign drivers, two gantries at one position.
+- **Confirmed** by the owner on 2026-12-27: A1, A2, A5 and A8 above.
 - **Read first:** the Handoff of `specs/042-independent-audit.md`, then `crates/core/src/replica.rs` at `watch_health`.
+
+## What the owner decided after the audit, spec 043
+
+- **Added:** nothing new. The answers of 2026-12-27 to the questions of the audit, carried out: three repairs in code
+  that needs a sign-off (above, under the changes to the lease, the agent and the contracts), a shadow gate that counts
+  each corridor by itself, sign drivers that refuse a new value for a sign with a fault, the timing of both drivers,
+  gantry lines at one place read as one gantry, and a limit on what a plugin can write to the log.
+- **Confirm:** 043 A4. A sign with a fault of its display is left as it is and refuses every value but blank. The
+  driver does not blank it by itself.
+- **Confirm:** 043 A6. Your answer on two gantries at one place was read as: do not refuse the road, treat the place as
+  one, and list such places for the administrator when a version is added (`caudalis config add`).
+- **Confirm:** the smaller points in the Handoff of the spec: which RTA fault codes count, how the NTCIP driver counts
+  questions without an answer.
+- **Accepted** by the owner: ADRs 0019 and 0021.
+- **Never run against a real sign.** The fault lists of both drivers come from the documents alone.
+- **Read first:** `specs/043-decisions-after-the-audit.md`, then `crates/lease/src/manager.rs` at `unheard`.

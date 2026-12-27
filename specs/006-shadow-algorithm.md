@@ -53,7 +53,8 @@ and every other node takes the same step and compares the results.
   found again at its first step, because of the number in A8.
 - A11. The gate asks for these since the node started, for the release that it would take over
   from: no mismatch; a number of steps compared in every corridor; as many steps for which
-  the node measured the same and set the same limits by itself; and no corridor where its own
+  the node measured the same and set the same limits by itself, in every corridor by itself
+  (spec 043, A5); and no corridor where its own
   limits differ now, or where it alone has no measurements. Without the last two, a node with
   a wrong clock or without telemetry would pass, and its takeover would lift a limit. A new
   road version asks for all of it again. The gate is for going to a newer release. Going back
