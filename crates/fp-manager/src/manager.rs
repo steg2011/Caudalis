@@ -6,6 +6,7 @@ use caudalis_proto::manage::{
     FieldOrder, FieldOrderAnswer, MachineReport, NetworkAddress, Service, ServiceState,
 };
 use caudalis_proto::{FieldProcessorId, Now, Uptime};
+use tracing::warn;
 
 /// How often a site is told of the machine.
 pub const REPORT_EVERY: Duration = Duration::from_secs(5);
@@ -120,10 +121,23 @@ fn permille(part: Duration, whole: Duration) -> Option<u32> {
 impl<M: Machine> Manager<M> {
     /// Begins. A feature that nobody has decided on is switched off if no device needs it (spec 041,
     /// A5). If that fails it stays on, which costs only load.
+    ///
+    /// One that is off and serves a device is switched on: nobody can have decided that, because an
+    /// order to switch off what serves a device is refused (ADR 0021). The devices came later, and
+    /// their signs would be faulty until somebody noticed.
     pub fn new(field: FieldProcessorId, listed: Vec<Listed>, mut machine: M) -> Self {
-        for service in &listed {
-            if service.feature && machine.switched(&service.name).is_none() {
-                let _ = machine.switch(&service.name, !service.devices.is_empty());
+        for service in listed.iter().filter(|service| service.feature) {
+            let serves = !service.devices.is_empty();
+            match machine.switched(&service.name) {
+                None => {
+                    let _ = machine.switch(&service.name, serves);
+                }
+                Some(false) if serves => {
+                    if let Err(error) = machine.switch(&service.name, true) {
+                        warn!(feature = %service.name, error, "a feature that serves a device stays off");
+                    }
+                }
+                Some(_) => {}
             }
         }
         Self {
@@ -379,6 +393,20 @@ mod tests {
         );
         assert!(again.machine.done.is_empty());
         assert_eq!(again.machine.switched("ntcip"), Some(true));
+    }
+
+    #[test]
+    fn a_feature_that_was_off_is_on_once_it_serves_a_device() {
+        // Switched off at the first start, when no sign was its own.
+        let off = BTreeMap::from([("rta".to_owned(), false), ("ntcip".to_owned(), false)]);
+        let manager = manager(Fake {
+            switched: off,
+            ..Fake::default()
+        });
+        // `rta` has a sign now. `ntcip` still has none, and stays as it was.
+        assert_eq!(manager.machine.done, ["rta true"]);
+        assert_eq!(manager.machine.switched("rta"), Some(true));
+        assert_eq!(manager.machine.switched("ntcip"), Some(false));
     }
 
     #[test]

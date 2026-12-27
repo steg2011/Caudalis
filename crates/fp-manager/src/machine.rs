@@ -18,7 +18,7 @@ const PATIENCE: &str = "10";
 /// How often to look for what seldom changes.
 const SELDOM: Duration = Duration::from_secs(30);
 /// The kernel counts the time of processors in hundredths of a second (proc(5), USER_HZ).
-const TICK: Duration = Duration::from_millis(10);
+const TICK_MS: u64 = 10;
 /// When the machine restarts after somebody has asked for it.
 const RESTART_IN: Duration = Duration::from_secs(2);
 
@@ -140,11 +140,15 @@ fn processors(text: &str) -> (u32, Option<(Duration, Duration)>) {
     let all = text.lines().find(|line| name(line) == "cpu");
     // user nice system idle iowait irq softirq steal. What follows is in the first two already.
     let times = all.map(|line| line.split_whitespace().skip(1).take(8));
-    let times: Option<Vec<u32>> = times.and_then(|times| times.map(|t| t.parse().ok()).collect());
+    // The kernel counts in 64 bits. On four processors the idle time alone passes 32 bits after 124 days.
+    let times: Option<Vec<u64>> = times.and_then(|times| times.map(|t| t.parse().ok()).collect());
+    let ticks = |times: &[u64]| {
+        let sum = times.iter().fold(0_u64, |sum, &n| sum.saturating_add(n));
+        Duration::from_millis(sum.saturating_mul(TICK_MS))
+    };
     let busy = times.filter(|times| times.len() == 8).map(|times| {
-        let all: Duration = times.iter().map(|&n| TICK * n).sum();
-        let idle: Duration = times[3..5].iter().map(|&n| TICK * n).sum();
-        (all.saturating_sub(idle), all)
+        let all = ticks(&times);
+        (all.saturating_sub(ticks(&times[3..5])), all)
     });
     (count, busy)
 }
@@ -273,12 +277,17 @@ impl Machine for Linux {
     fn switch(&mut self, feature: &str, on: bool) -> Result<(), String> {
         let unit = self.unit(feature)?.to_owned();
         let wrong = |error: io::Error| format!("cannot save that: {error}");
-        // The new mark first: with both, it is on.
+        // The new mark first, so that there is never none. With both, it is off: that is what `switched`
+        // says and what the unit asks (`ConditionPathExists=!NAME.off`).
         write_atomically(&self.mark(feature, on), b"").map_err(wrong)?;
         match fs::remove_file(self.mark(feature, !on)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(wrong(error)),
             _ => {}
         }
+        // The old mark is gone only when the directory is on disk. Or a feature that was switched on,
+        // and answered so, would be off again after the power fails.
+        let saved = fs::File::open(&self.state).and_then(|directory| directory.sync_all());
+        saved.map_err(wrong)?;
         let what = if on { "start" } else { "stop" };
         run(
             "systemctl",
@@ -320,6 +329,10 @@ mod tests {
         let seconds = Duration::from_secs_f64;
         assert_eq!(processors(stat), (2, Some((seconds(1.5), seconds(10.0)))));
         assert_eq!(processors(""), (0, None));
+        // After months without a restart the numbers no longer fit in 32 bits.
+        let long = "cpu  3000000000 0 1000000000 5000000000 1000000000 0 0 0 0 0\ncpu0 1 2 3\n";
+        let (count, busy) = processors(long);
+        assert_eq!((count, busy), (1, Some((seconds(4e7), seconds(1e8)))));
         let info = "MemTotal:        2048 kB\nMemFree: 1 kB\nMemAvailable:     512 kB\n";
         assert_eq!(memory(info), Some((2_097_152, 524_288)));
         assert_eq!(memory("MemTotal: 1 kB"), None);
