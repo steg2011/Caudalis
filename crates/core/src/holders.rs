@@ -138,6 +138,11 @@ impl Holders {
         }
     }
 
+    /// The field processor that each device belongs to.
+    pub(crate) fn homes(&self) -> &BTreeMap<DeviceId, FieldProcessorId> {
+        &self.homes
+    }
+
     /// Says which field processor each device belongs to.
     pub(crate) fn set_homes(&mut self, homes: BTreeMap<DeviceId, FieldProcessorId>) {
         self.homes = homes;
@@ -486,6 +491,11 @@ impl Holders {
         let within = self.times.lasts + self.times.margin;
         let holder = held.holder.as_ref();
         holder.filter(|_| now.since(held.seen_at) < within)
+    }
+
+    /// How long a device may go unheard while it finds another field processor, or its first.
+    pub(crate) fn move_time(&self) -> Duration {
+        self.times.lasts + self.times.margin + UNPLACED_AFTER
     }
 
     /// Every field processor that has ever asked what it may drive.

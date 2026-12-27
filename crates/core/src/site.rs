@@ -1,6 +1,8 @@
 mod blank;
 mod change;
 mod hold;
+mod standing;
+mod told;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -28,6 +30,8 @@ use caudalis_proto::{
     Timestamp, Uptime,
 };
 use tracing::{error, info, warn};
+
+pub use told::Told;
 
 use crate::journal::{corridor_of, incident_event, plan_event, sign};
 use crate::projection::{incident_entity, override_entity, plan_entity};
@@ -362,6 +366,31 @@ pub enum Alarm {
         /// What they want of it, such as "restart agent".
         what: String,
     },
+    /// Something is wrong (spec 044). Only the node in control says so, or any if there is none.
+    Began {
+        /// What.
+        detail: String,
+        /// The plan, or nothing.
+        plan: String,
+        /// The devices.
+        devices: Vec<String>,
+    },
+    /// That is over.
+    Ended {
+        /// What it was.
+        detail: String,
+        /// The plan, or nothing.
+        plan: String,
+        /// The devices.
+        devices: Vec<String>,
+    },
+    /// An operator has seen alarms (spec 044). No fault: it goes into the history.
+    Acknowledged {
+        /// Who has.
+        operator: String,
+        /// Which alarms, by their keys.
+        what: String,
+    },
     /// These devices are on this field processor now, and were on another (ADR 0022). No fault of the
     /// signs, but something may be wrong with the field processor that had them.
     DevicesMoved {
@@ -380,7 +409,7 @@ pub enum Alarm {
 
 impl Alarm {
     /// Every kind there is.
-    pub const KINDS: [&'static str; 21] = [
+    pub const KINDS: [&'static str; 24] = [
         "not_acknowledged",
         "rejected",
         "sign_lost",
@@ -400,6 +429,9 @@ impl Alarm {
         "plan_replaced",
         "change_incomplete",
         "field_ordered",
+        "began",
+        "ended",
+        "acknowledged",
         "devices_moved",
         "no_holder",
     ];
@@ -426,6 +458,9 @@ impl Alarm {
             Self::PlanReplaced { .. } => "plan_replaced",
             Self::ChangeIncomplete { .. } => "change_incomplete",
             Self::FieldOrdered { .. } => "field_ordered",
+            Self::Began { .. } => "began",
+            Self::Ended { .. } => "ended",
+            Self::Acknowledged { .. } => "acknowledged",
             Self::DevicesMoved { .. } => "devices_moved",
             Self::NoHolder { .. } => "no_holder",
         }
@@ -513,6 +548,7 @@ pub struct SiteCore<S> {
     answers: Vec<HoldAnswer>,
     /// When to look for devices without a holder next.
     unplaced_at: Uptime,
+    noticed: standing::Noticed,
 }
 
 impl<S: LogStore> SiteCore<S> {
@@ -527,6 +563,7 @@ impl<S: LogStore> SiteCore<S> {
             holders: Holders::new(config.hold),
             answers: Vec::new(),
             unplaced_at: Uptime::default(),
+            noticed: standing::Noticed::default(),
             shadow: Shadow::new(config.speed_rules.clone(), config.release.clone()),
             config,
             commander,
@@ -607,6 +644,10 @@ impl<S: LogStore> SiteCore<S> {
     pub fn on_peer(&mut self, now: Uptime, message: &PeerMessage) {
         let active = self.commander.authority(now).is_some();
         self.replica.on_message(now, message, active);
+        if matches!(message.body, Some(Body::Hashes(_))) {
+            // Only the node in control sends these.
+            self.noticed.control_at = now;
+        }
         if let Some(Body::SpeedStep(step)) = &message.body
             && self.replica.knows(&message.node_id)
             && self.shadow.compare(&self.planner.road, step)
@@ -1448,6 +1489,7 @@ impl<S: LogStore> SiteCore<S> {
         self.commander.has_seen(self.replica.extent().newest());
         let request = self.commander.on_tick(now, self.replica.ready());
         self.look_for_unplaced(now.uptime);
+        self.look_for_wrong(now);
         let due = |plan: &SentPlan| {
             !plan.timed_out && now.uptime.since(plan.sent_at) >= self.config.plan_timeout
         };
@@ -1857,6 +1899,10 @@ impl<S: LogStore> SiteCore<S> {
     /// Takes the alarms raised since the last call.
     pub fn take_alarms(&mut self) -> Vec<Alarm> {
         self.alarms.extend(self.replica.take_alarms());
-        std::mem::take(&mut self.alarms)
+        let alarms = std::mem::take(&mut self.alarms);
+        for alarm in &alarms {
+            self.note_alarm(alarm);
+        }
+        alarms
     }
 }

@@ -1,9 +1,15 @@
 # Alarms
 
-Operators see alarms in their console. Each node shows only its own, and forgets them when it stops, so
-those of a node in the background are seen only by whoever asks that node. A node that is not ready lets
-no console in: look in its journal. `caudalis history events FROM UNTIL` lists old ones. The metric
-`caudalis_alarms_total` counts them by kind. The headings below are the kinds.
+Operators see on the page "Alarms" what is wrong now, and what was wrong and nobody has acknowledged (spec 044).
+Every node has that list. An alarm goes when it is over **and** acknowledged. To acknowledge changes nothing
+on the road. If all nodes stop at once, they forget who has acknowledged what.
+
+The tab "History" there has the messages of one node since it started. `caudalis history events FROM UNTIL` lists
+older ones, and who acknowledged what. The metric `caudalis_alarms_total` counts them by kind. A node that is not
+ready lets no console in: look in its journal.
+
+The headings below are the kinds. Those from [no_control](#no_control) on stand for as long as it is so. The
+others are told once.
 
 ## not_acknowledged
 
@@ -203,6 +209,31 @@ shown as not heard after 12 s. It comes back by itself: the agent within seconds
 **Do.** Nothing, if you know why. The page "Field processors" says under "Last orders" what came of it. If a machine is not back after five
 minutes, somebody has to go there: [signs.md](signs.md).
 
+## began
+
+**What it means.** For the history: something is wrong from now on. The detail says what. On the page "Alarms" it stands under its own
+kind, one of those from [no_control](#no_control) on.
+
+**By itself.** It ends when it is not so any more.
+
+**Do.** What its own kind says.
+
+## ended
+
+**What it means.** For the history: something that was wrong is not so any more.
+
+**By itself.** The alarm stays on the page "Alarms" until somebody has acknowledged it.
+
+**Do.** Nothing.
+
+## acknowledged
+
+**What it means.** An operator has seen alarms, and says so. The detail names who and which. This is no fault.
+
+**By itself.** Those that are over leave the list. The others stay in it, as seen.
+
+**Do.** Nothing.
+
 ## devices_moved
 
 **What it means.** Signs that are on the network, and not wired to a cabinet, are driven by another field processor now (ADR 0022). The
@@ -224,3 +255,101 @@ or their own is back, they are driven again.
 
 **Do.** Bring a field processor back: [signs.md](signs.md). If this happens although only one is off, the others have too little
 room: the page "Field processors" says how full each is. Warn drivers in another way as long as the signs are wrong.
+
+## no_control
+
+**What it means.** For 15 s this node has not heard of any node in control. No sign can be changed, from this node at least.
+
+**By itself.** The signs keep what they show. Any node that can takes control as soon as the lease store lets it. If every
+site stays out of reach, the field processors give plans up after the time that is set for it (INV-16).
+
+**Do.** Now: [Nobody in control](nobody-in-control.md).
+
+## node_silent
+
+**What it means.** Another node has not been heard for 5 s: it is off, or the link to it is cut.
+
+**By itself.** If it was in control, another node takes over. Otherwise nothing changes, but there is one node less to
+take over.
+
+**Do.** The page "Servers" says when it was last heard. See [Nodes](nodes.md).
+
+## field_silent
+
+**What it means.** A field processor has not been heard for 12 s. The alarm names its signs: nobody can change them, or see what
+they show.
+
+**By itself.** The signs keep what they show. Those on the network go to another field processor, and then leave this alarm
+([signs_moved](#signs_moved)).
+
+**Do.** Look at its signs by camera if you can. If a plan needs them, ask for a new proposal, which is worked out around
+them. Then somebody has to look at the cabinet: [signs.md](signs.md).
+
+## plan_incomplete
+
+**What it means.** A plan is in force, and some of its signs do not follow it: they are dark, silent, refuse it, are in the hands of
+somebody at the cabinet, or never got it. The alarm names them.
+
+**By itself.** The other signs show the plan. It ends when all follow it, or when the plan is ended.
+
+**Do.** Look at the plan on the map. If it makes no sense without those signs, change it: the new proposal is worked out
+around them.
+
+## plan_left
+
+**What it means.** An operator ended a plan, and some signs still show their part of it.
+
+**By itself.** The node in control tells them again when it hears of them.
+
+**Do.** If it stays, look at the signs that it names: [A sign does not obey](signs.md#a-sign-does-not-obey).
+
+## sign_dark
+
+**What it means.** The controller of a sign says that the sign is dark, or does not answer its field processor.
+
+**By itself.** Plans are worked out around it. When it works again it shows what it should.
+
+**Do.** Somebody has to repair it: [signs.md](signs.md).
+
+## sign_silent
+
+**What it means.** The field processor answers, but says nothing of this sign. Mostly the sign is missing in its
+configuration.
+
+**By itself.** Nothing. Plans are worked out around it.
+
+**Do.** Compare the configuration of the field processor with the road: [Road](road.md).
+
+## sign_refuses
+
+**What it means.** The controller of a sign will not show what it should, and says why.
+
+**By itself.** The field processor asks it again every second.
+
+**Do.** See [rejected](#rejected).
+
+## sign_unknown
+
+**What it means.** A sign is blank because its field processor does not know what it should show: it has lost its memory, or gave its plans
+up while no site could be reached (ADR 0013).
+
+**By itself.** The node in control says what it should show, as soon as it can be sure.
+
+**Do.** If it stays for more than a minute, look whether the field processor can be reached: [signs.md](signs.md).
+
+## sign_in_hand
+
+**What it means.** Somebody at the cabinet has taken the sign. No command from here shows on it. This is no fault, if you know
+who it is.
+
+**By itself.** When they let go it shows what it should.
+
+**Do.** If you do not know of any work there, ask who it is.
+
+## signs_moved
+
+**What it means.** Signs of a field processor are driven by others now (ADR 0022).
+
+**By itself.** They go home when their own has been back for five minutes and nothing is on them.
+
+**Do.** See [devices_moved](#devices_moved).

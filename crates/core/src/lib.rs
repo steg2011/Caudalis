@@ -7,6 +7,7 @@
 //! What does not: algorithms. Working out what a plan should contain is a pure function in
 //! `control`. This crate calls it, records the operator's decision and sends the result.
 
+mod alarms;
 mod commander;
 mod commands;
 mod course;
@@ -21,6 +22,7 @@ mod replica;
 mod shadow;
 mod site;
 
+pub use alarms::{AlarmList, STANDING_KINDS};
 pub use commander::{Commander, Dispatch, NotInControl};
 pub use commands::{CommandDesk, CommandId, CommandStatus, DEFAULT_VALIDITY, Order, Probe, Tally};
 pub use course::{Course, Setting, Source};
@@ -39,5 +41,5 @@ pub use shadow::ShadowCounts;
 pub use site::{
     Alarm, ClearError, CommandError, ConfirmError, HandoverError, PLAN_TIMEOUT,
     PROVISIONAL_SHADOW_STEPS, PlanStatus, ProbeError, ProposalId, ProposeError, RoadSource,
-    SiteConfig, SiteCore, Staged,
+    SiteConfig, SiteCore, Staged, Told,
 };

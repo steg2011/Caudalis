@@ -493,6 +493,7 @@ In simulation:
 - `sim` inv_13_19_an_alarm_when_a_cabinet_has_dropped_its_part_of_a_plan
 - `sim` inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed
 - `sim` inv_19_a_plan_stays_on_the_signs_of_a_field_processor_that_is_off
+- `sim` inv_19_a_plan_that_lacks_a_sign_is_an_alarm_with_its_place
 - `sim` inv_19_the_alarm_names_every_sign_that_has_not_confirmed
 
 Against real servers:
@@ -535,6 +536,7 @@ In one crate:
 In simulation:
 
 - `sim` inv_21_a_node_hears_of_signs_that_its_neighbour_does_not_know
+- `sim` inv_21_a_silent_field_processor_is_one_alarm_until_it_is_back_and_seen
 - `sim` inv_21_operators_are_told_of_devices_that_nobody_can_take
 - `sim` inv_21_the_next_holder_knows_the_plan_from_the_road
 
@@ -597,6 +599,7 @@ In simulation:
 - `sim` inv_24_a_node_alone_starts_after_ten_seconds
 - `sim` inv_24_a_node_that_cannot_save_does_not_take_over
 - `sim` inv_24_a_returning_node_catches_up_first
+- `sim` inv_24_nobody_in_control_is_critical
 
 Against real servers:
 

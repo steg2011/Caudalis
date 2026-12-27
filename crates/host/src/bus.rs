@@ -178,6 +178,11 @@ pub mod subject {
         format!("node.{node}.answer")
     }
 
+    /// Core to core: what operators have to know, and what they have acknowledged (spec 044).
+    pub fn node_alarms(node: impl Display) -> String {
+        format!("node.{node}.alarms")
+    }
+
     /// Core to core: replication of the event log.
     pub fn node_peer(node: impl Display) -> String {
         format!("node.{node}.peer")

@@ -17,6 +17,7 @@ use caudalis_host::{
     check_server, random, subject, token,
 };
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreReply, StoreRequest};
+use caudalis_proto::alarm::AlarmNotes;
 use caudalis_proto::field::{Command, CommandAck, Hello, StateReport, Telemetry, Welcome};
 use caudalis_proto::log::{Overridden, PeerMessage};
 use caudalis_proto::manage::{FieldOrder, FieldOrderAnswer, Heard, MachineReport};
@@ -101,6 +102,7 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
         subject::node_report,
         subject::node_telemetry,
         subject::node_peer,
+        subject::node_alarms,
         subject::node_machine,
         subject::node_order_answer,
         subject::node_hold,
@@ -160,6 +162,7 @@ fn own_subjects(id: &NodeId) -> Vec<String> {
         subject::node_report(id),
         subject::node_telemetry(id),
         subject::node_peer(id),
+        subject::node_alarms(id),
         subject::hello("*"),
         subject::ack("*"),
         subject::report("*"),
@@ -680,13 +683,21 @@ impl Node {
     fn pass_on(&mut self) {
         let foreign = self.store.is_foreign();
         if foreign != std::mem::replace(&mut self.said_foreign, foreign) && foreign {
-            self.alarm(Alarm::WrongInstallation);
+            self.core.raise(Alarm::WrongInstallation);
         }
         for alarm in self.core.take_alarms() {
             self.alarm(alarm);
         }
+        for news in self.core.take_alarm_news() {
+            self.alarm(news);
+        }
         for (to, message) in self.core.take_messages() {
             self.send(&to, subject::node_peer(&to), &message);
+        }
+        if let Some(notes) = self.core.take_alarm_notes(self.clock.now().uptime) {
+            for node in self.nodes.keys().filter(|node| **node != self.id) {
+                self.send(node, subject::node_alarms(node), &notes);
+            }
         }
         for answer in self.core.take_hold_answers() {
             // Each gateway has to know where a device is, whether the field processor is there or not.
@@ -750,6 +761,8 @@ impl Node {
             }),
             (Some("node"), _, Some("peer")) => PeerMessage::decode(payload)
                 .map(|message| self.core.on_peer(self.clock.now().uptime, &message)),
+            (Some("node"), _, Some("alarms")) => AlarmNotes::decode(payload)
+                .map(|notes| self.core.on_alarm_notes(self.clock.now(), &notes)),
             (Some("node"), _, Some("hold")) => HoldRequest::decode(payload)
                 .map(|request| self.core.on_hold_request(self.clock.now(), &request)),
             (Some("node"), _, Some("held")) => HoldAnswer::decode(payload).map(|answer| {

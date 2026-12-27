@@ -145,128 +145,14 @@ fn status<S: LogStore>(core: &SiteCore<S>, now: Now) -> NodeStatus {
 
 /// An alarm as the API shows it.
 pub fn alarm(number: u64, at_ms: u64, alarm: &CoreAlarm) -> Alarm {
-    let one = |device: &caudalis_proto::DeviceId| vec![device.as_str().to_owned()];
-    let (plan, devices, detail) = match alarm {
-        CoreAlarm::NotAcknowledged { plan, devices } => (
-            plan.as_str(),
-            devices.iter().map(|d| d.as_str().to_owned()).collect(),
-            "signs did not confirm the plan or its removal in time".to_owned(),
-        ),
-        CoreAlarm::Rejected {
-            plan,
-            device,
-            reason,
-        } => (plan.as_str(), one(device), reason.clone()),
-        CoreAlarm::SignLost { plan, device } => (
-            plan.as_str(),
-            one(device),
-            "the sign no longer shows the plan: ask for a new proposal".to_owned(),
-        ),
-        CoreAlarm::SkippedSignReturned { plan, device } => (
-            plan.as_str(),
-            one(device),
-            "a sign that the plan left out works again: ask for a new proposal".to_owned(),
-        ),
-        CoreAlarm::EventSetAside { event, reason } => {
-            ("", Vec::new(), format!("event {event}: {reason}"))
-        }
-        CoreAlarm::Drift { corridor } => (
-            "",
-            Vec::new(),
-            format!("corridor {corridor} differed from the active node and was repaired"),
-        ),
-        CoreAlarm::ShadowMismatch { corridor, round } => (
-            "",
-            Vec::new(),
-            format!("corridor {corridor}, round {round}: this release acts differently"),
-        ),
-        CoreAlarm::BusLost => (
-            "",
-            Vec::new(),
-            "nothing reaches this node: its bus server has failed".to_owned(),
-        ),
-        CoreAlarm::WrongInstallation => (
-            "",
-            Vec::new(),
-            "the lease store is of another installation, by its kind or its network: this node \
-             takes no control"
-                .to_owned(),
-        ),
-        CoreAlarm::RoadRefused { version, problem } => (
-            "",
-            Vec::new(),
-            format!("this node does not run version {version} of the road: {problem}"),
-        ),
-        CoreAlarm::LogDiskFailed => ("", Vec::new(), "this node cannot save events".to_owned()),
-        CoreAlarm::OverrideRefused { device, reason } => ("", one(device), reason.clone()),
-        CoreAlarm::OverrideDiffers { device } => (
-            "",
-            one(device),
-            "the event log now says what the device holds".to_owned(),
-        ),
-        CoreAlarm::HandoverFailed { to } => {
-            ("", Vec::new(), format!("control did not pass to site {to}"))
-        }
-        CoreAlarm::EpochRefused { device, epoch } => (
-            "",
-            one(device),
-            format!(
-                "it has seen a higher epoch than {epoch}, so it takes no command from this node"
-            ),
-        ),
-        CoreAlarm::WarningsOverridden {
-            plan,
-            operator,
-            reason,
-            warnings,
-        } => {
-            let warnings: Vec<_> = warnings.iter().map(ToString::to_string).collect();
-            let warnings = warnings.join("; ");
-            let detail =
-                format!("{operator} confirmed it because \"{reason}\", in spite of: {warnings}");
-            (plan.as_str(), Vec::new(), detail)
-        }
-        CoreAlarm::PlanReplaced { plan, before } => (
-            plan.as_str(),
-            Vec::new(),
-            format!("it has taken the place of plan {before}"),
-        ),
-        CoreAlarm::ChangeIncomplete { plan, before } => (
-            plan.as_str(),
-            Vec::new(),
-            format!(
-                "the changed plan did not reach every sign, so plan {before} is still in force too: \
-                 clear that by hand"
-            ),
-        ),
-        CoreAlarm::FieldOrdered {
-            field,
-            operator,
-            what,
-        } => (
-            "",
-            Vec::new(),
-            format!("{operator} asked field processor {field}: {what}"),
-        ),
-        CoreAlarm::DevicesMoved { to, devices } => (
-            "",
-            devices.iter().map(|id| id.as_str().to_owned()).collect(),
-            format!("field processor {to} drives these signs now"),
-        ),
-        CoreAlarm::NoHolder { devices } => (
-            "",
-            devices.iter().map(|id| id.as_str().to_owned()).collect(),
-            "no field processor drives these signs, and none has room for them or can reach them"
-                .to_owned(),
-        ),
-    };
+    let told = alarm.told();
     Alarm {
         number,
         at_ms,
         kind: alarm.kind().to_owned(),
-        plan_id: plan.to_owned(),
-        devices,
-        detail,
+        plan_id: told.plan_id,
+        devices: told.devices,
+        detail: told.detail,
     }
 }
 

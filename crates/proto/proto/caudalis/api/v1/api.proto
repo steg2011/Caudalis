@@ -5,6 +5,7 @@ syntax = "proto3";
 // Fields are only ever added. Never renumber, reuse or rename one.
 package caudalis.api.v1;
 
+import "caudalis/alarm/v1/alarm.proto";
 import "caudalis/field/v1/field.proto";
 import "caudalis/log/v1/log.proto";
 import "caudalis/manage/v1/manage.proto";
@@ -581,4 +582,22 @@ message ChangeGroup {
 message RoadChanged {
   // The version of the road that has it.
   uint64 version = 1;
+}
+
+// GET /v1/alarms: what is wrong now, and what was and nobody has acknowledged (spec 044). The most urgent
+// first, and of those the newest.
+message StandingAlarms {
+  repeated caudalis.alarm.v1.Alarm alarms = 1;
+  // The clock of the node, to tell how long ago something was. That of a browser may be wrong.
+  uint64 now_ms = 2;
+}
+
+// POST /v1/alarms/acknowledge: an operator has seen these. Answers with `Acknowledged`.
+message AcknowledgeAlarms {
+  repeated string keys = 1;
+}
+
+message Acknowledged {
+  // Those that were waiting for it.
+  repeated string keys = 1;
 }

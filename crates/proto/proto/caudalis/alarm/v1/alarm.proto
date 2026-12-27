@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package caudalis.alarm.v1;
+
+// What operators have to know (spec 044). Each node works it out from what it knows of the road, and
+// nodes tell each other what has been acknowledged.
+
+enum Priority {
+  PRIORITY_UNSPECIFIED = 0;
+  // Act now.
+  PRIORITY_CRITICAL = 1;
+  // Act soon: people may be misled, or nobody can act.
+  PRIORITY_HIGH = 2;
+  // Somebody has to repair something.
+  PRIORITY_MEDIUM = 3;
+  // For information.
+  PRIORITY_LOW = 4;
+}
+
+// Something that is wrong, or was and that nobody has acknowledged.
+message Alarm {
+  // Names what is wrong, the same at every node: for example `field_silent/fp4`.
+  string key = 1;
+  // For programs, for example `field_silent`.
+  string kind = 2;
+  Priority priority = 3;
+  // For people.
+  string detail = 4;
+  repeated string device_ids = 5;
+  string plan_id = 6;
+  // Where it is, if no device says so.
+  Place place = 7;
+  // When it began, or happened.
+  uint64 since_ms = 8;
+  // When it ended. Zero while it stands. The same as `since_ms` for something that only happens.
+  uint64 ended_ms = 9;
+  // How often it has begun since somebody acknowledged it.
+  uint32 times = 10;
+  // Absent until somebody has.
+  Acknowledgement acknowledged = 11;
+}
+
+message Place {
+  string corridor = 1;
+  // Metres from the start of the corridor.
+  uint32 position_m = 2;
+  // Lane 1 is the leftmost. Empty if nobody knows.
+  repeated uint32 lanes = 3;
+}
+
+message Acknowledgement {
+  string operator = 1;
+  uint64 at_ms = 2;
+}
+
+// Node to node, on `node.<node>.alarms`: its whole list.
+message AlarmNotes {
+  string node_id = 1;
+  repeated Alarm alarms = 2;
+}

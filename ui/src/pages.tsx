@@ -9,7 +9,7 @@ import { type Request, progressText } from "./Operations";
 import { Override } from "./Override";
 import { lanesAt, stretches } from "./road";
 import { BY_NAMES, HEALTH_NAMES, KIND_NAMES, type Kind, type Sign, around, health, requested } from "./signs";
-import { distance, kindName, lanesBlocked, lasting, named, normalAt, said, sentence } from "./words";
+import { distance, kindName, lanesBlocked, lasting, normalAt, said, sentence } from "./words";
 
 export function Table({ heads, children, none }: { heads: string[]; children: ReactNode[]; none: string }) {
   return (
@@ -422,34 +422,6 @@ export function IncidentsPage({ site, onMap }: { site: Site; onMap: (request: Re
             </tr>
           )),
         ]}
-      </Table>
-    </div>
-  );
-}
-
-export function AlarmsPage({ site }: { site: Site }) {
-  const [find, setFind] = useState("");
-  const called = [...site.map.values()].map((line): [string, string] => [line.corridor, line.name]);
-  const alarms = site.view.alarms.map((alarm) => ({ ...alarm, text: sentence(named(alarm.detail, called)) }));
-  const words = find.trim().toLowerCase();
-  const seen = alarms.filter((a) => `${a.kind} ${a.text} ${a.planId}`.toLowerCase().includes(words)).reverse();
-  return (
-    <div className="content">
-      <div className="filters">
-        <p>The last 1,000 alarms of the server that answers, the newest first.</p>
-        <input type="search" placeholder="Find" aria-label="Find" value={find} onChange={(event) => setFind(event.target.value)} />
-      </div>
-      <Table heads={["Time", "Kind", "What happened", "Plan"]} none="No alarm.">
-        {seen.slice(0, 200).map((alarm) => (
-          <tr key={alarm.number}>
-            <td className="when">{new Date(Number(alarm.atMs)).toLocaleString("en-AU")}</td>
-            <td>
-              <span className="chip">{sentence(alarm.kind.replaceAll("_", " "))}</span>
-            </td>
-            <td>{alarm.text}</td>
-            <td>{alarm.planId || "–"}</td>
-          </tr>
-        ))}
       </Table>
     </div>
   );

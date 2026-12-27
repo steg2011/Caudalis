@@ -159,6 +159,13 @@ pub enum Event {
         /// The alarm.
         alarm: Alarm,
     },
+    /// Something is wrong at last for a node, or not any more (spec 044).
+    AlarmNews {
+        /// The node.
+        node: Endpoint,
+        /// What.
+        news: Alarm,
+    },
     /// A site node has a release whose queue protection gives other results.
     OtherRules {
         /// The node.
@@ -471,6 +478,7 @@ impl fmt::Display for Event {
             Self::Replaces { plan, before } => write!(f, "plan {plan} is to replace {before}"),
             Self::Cleared { node, plan } => write!(f, "{node} cleared plan {plan}"),
             Self::Alarm { node, alarm } => write!(f, "{node} alarm: {alarm:?}"),
+            Self::AlarmNews { node, news } => write!(f, "{node} sees: {news:?}"),
             Self::OtherRules { node } => write!(f, "{node} has other rules for speed limits"),
             Self::Compared { node, counts } => write!(f, "{node} compared steps: {counts:?}"),
             Self::NodeUp { node } => write!(f, "{node} is up"),

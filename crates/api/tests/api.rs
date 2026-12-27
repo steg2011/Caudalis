@@ -12,11 +12,11 @@ use caudalis_lease::{LeaseId, StoreOutcome, StoreReply, StoreRequest};
 use caudalis_node::NodeEvent;
 use caudalis_proto::EventId;
 use caudalis_proto::api::{
-    AdjustIncident, AdjustedSign, Cabinets, CommandProgress, CommandSent, CommandState, Confirm,
-    Confirmed, Done, FieldLoad, FieldOrderGiven, GiveFieldOrder, HandOver, Layout, Machines,
-    NodeStatus, Nodes, OverrideWarnings, Plan, PlanProgress, Probed, Proposal, ReportIncident,
-    Road, SetOverride, SharedDevice, Sharing, View, Working, give_field_order::What,
-    watch_message::Message,
+    AcknowledgeAlarms, Acknowledged, AdjustIncident, AdjustedSign, Cabinets, CommandProgress,
+    CommandSent, CommandState, Confirm, Confirmed, Done, FieldLoad, FieldOrderGiven,
+    GiveFieldOrder, HandOver, Layout, Machines, NodeStatus, Nodes, OverrideWarnings, Plan,
+    PlanProgress, Probed, Proposal, ReportIncident, Road, SetOverride, SharedDevice, Sharing,
+    StandingAlarms, View, Working, give_field_order::What, watch_message::Message,
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, OutputValue};
@@ -65,7 +65,7 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
 
 /// Every route that there is, with the role that it needs. Written out here, so that a mistake
 /// in the list of the server is found.
-const ROUTES: [(&str, &str, Role); 24] = [
+const ROUTES: [(&str, &str, Role); 26] = [
     ("GET", "/v1/status", Role::Viewer),
     ("GET", "/v1/view", Role::Viewer),
     ("GET", "/v1/watch", Role::Viewer),
@@ -80,6 +80,8 @@ const ROUTES: [(&str, &str, Role); 24] = [
     ("GET", "/v1/layout", Role::Viewer),
     ("PUT", "/v1/groups", Role::Administrator),
     ("GET", "/v1/cabinets", Role::Viewer),
+    ("GET", "/v1/alarms", Role::Viewer),
+    ("POST", "/v1/alarms/acknowledge", Role::Operator),
     ("GET", "/v1/machines", Role::Viewer),
     ("GET", "/v1/sharing", Role::Viewer),
     ("POST", "/v1/cabinets/fp1/orders", Role::Administrator),
@@ -476,7 +478,9 @@ async fn a_node_not_in_control_changes_nothing() {
     assert_eq!(status.site_in_control, "b");
     for (method, path, role) in ROUTES {
         // A group is no command, and a node does not change it in any case.
-        if [Role::Viewer, Role::Administrator].contains(&role) {
+        // To have seen an alarm changes nothing on the road (spec 044, A3).
+        let harmless = path == "/v1/alarms/acknowledge";
+        if harmless || [Role::Viewer, Role::Administrator].contains(&role) {
             continue;
         }
         let body = match path {
@@ -1410,4 +1414,40 @@ async fn an_administrator_orders_a_field_processor() {
         (refused.state.as_str(), refused.problem.as_str()),
         ("refused", "no")
     );
+}
+
+/// Spec 044, AC5: everybody sees what is wrong, an operator says that it has been seen, and the history has who did.
+#[tokio::test]
+async fn an_operator_acknowledges_an_alarm() {
+    let server = Server::new();
+    let (kim, lee) = (server.client("administrator"), server.client("viewer"));
+    // The field processor says nothing for a while.
+    server.node.with(|node| node.bench.wait(20_000));
+    let StandingAlarms { alarms, .. } = lee.get("/v1/alarms").await.unwrap();
+    let silent = alarms.iter().find(|alarm| alarm.kind == "sign_silent");
+    let key = silent.unwrap().key.clone();
+    assert_eq!(silent.unwrap().acknowledged, None);
+    let mut events = server.node.with(|node| node.events.subscribe());
+    let path = "/v1/alarms/acknowledge";
+    let asked = AcknowledgeAlarms {
+        keys: vec![key.clone(), "no/such".into()],
+    };
+    let not_lee: Result<Acknowledged, _> = lee.post(path, &asked).await;
+    assert_eq!(refused(not_lee), (403, "forbidden".into()));
+    let seen: Acknowledged = kim.post(path, &asked).await.unwrap();
+    assert_eq!(seen.keys, [key.as_str()]);
+    let raised = events.recv().await.unwrap();
+    let NodeEvent::Alarm(Alarm::Acknowledged { operator, what }) = &raised else {
+        panic!("{raised:?}");
+    };
+    assert_eq!((operator.as_str(), what), ("the administrator", &key));
+    let StandingAlarms { alarms, .. } = lee.get("/v1/alarms").await.unwrap();
+    let same = alarms.iter().find(|alarm| alarm.key == key).unwrap();
+    assert_eq!(
+        same.acknowledged.as_ref().unwrap().operator,
+        "the administrator"
+    );
+    // A second time says nothing new.
+    let again: Acknowledged = kim.post(path, &asked).await.unwrap();
+    assert_eq!(again.keys, Vec::<String>::new());
 }

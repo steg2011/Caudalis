@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use caudalis_core::Alarm;
+use caudalis_core::{Alarm, STANDING_KINDS};
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -80,7 +80,8 @@ fn anchors(text: &str) -> BTreeSet<String> {
 fn inv_14_19_every_alarm_is_explained() {
     let text = fs::read_to_string(Path::new(ROOT).join("docs/runbooks/alarms.md")).unwrap();
     let explained: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("## ")).collect();
-    assert_eq!(explained, Alarm::KINDS);
+    let kinds = Alarm::KINDS.into_iter().chain(STANDING_KINDS);
+    assert_eq!(explained, kinds.collect::<Vec<_>>());
     for section in text.split("\n## ").skip(1) {
         for part in ["**What it means.**", "**By itself.**", "**Do.**"] {
             assert!(section.contains(part), "{part} {section}");

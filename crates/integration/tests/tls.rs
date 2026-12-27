@@ -96,7 +96,7 @@ const FROM_FIELD: [&str; 5] = [
 ];
 
 /// Everything on the bus of a node that somebody might want.
-const EVERYTHING: [&str; 40] = [
+const EVERYTHING: [&str; 41] = [
     "field.fp1.hold",
     "field.fp1.held",
     "field.fp2.hold",
@@ -122,6 +122,7 @@ const EVERYTHING: [&str; 40] = [
     "node.a1.report",
     "node.a1.telemetry",
     "node.a1.peer",
+    "node.a1.alarms",
     "node.a2.peer",
     "node.a1.order.a1",
     "node.a1.order.b1",
@@ -256,6 +257,7 @@ fn inv_05_21_each_user_of_the_bus_has_its_own_rights() {
                 "node.a1.report",
                 "node.a1.telemetry",
                 "node.a1.peer",
+                "node.a1.alarms",
                 "node.a1.order.b1",
                 "node.a1.machine",
                 "node.a1.answer",
