@@ -2,7 +2,7 @@
 
 - Branch: fp/management
 - Status: Done, not reviewed by a person
-- ADRs relied on: 0021 (Proposed), 0003 (expiry), 0005, 0009, 0010, 0011
+- ADRs relied on: 0021, 0003 (expiry), 0005, 0009, 0010, 0011
 
 ## Goal
 
@@ -78,5 +78,5 @@ The owner asked for this on 27 December 2026.
 - **Done:** all criteria. AC4 runs in a container with systemd 257 and polkit of Debian 13, with the unit, the polkit rule and the user of `deploy/`.
   AC6 on 2026-12-27 in Chrome: a feature switched on, a field processor restarted and seen to come back.
 - **Not tried:** a real field processor, so no model, temperature or load of one has been read. The lab has no manager, because its containers have no systemd.
-- **Accept or change:** ADR 0021 is Proposed.
+- **Accepted** by the owner on 2026-12-27: ADR 0021.
 - **Failing or blocked:** nothing.

@@ -1,6 +1,6 @@
 # ADR 0019: The motorways of Adelaide beside the South Eastern Freeway
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-26
 - Extends: ADR 0017, the roads that are modelled from public data
 

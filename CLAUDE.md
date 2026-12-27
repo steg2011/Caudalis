@@ -29,9 +29,8 @@ control lease, driving roadside field processors.
   document, or data from a source that is not public.
 - Do not decide the open questions in `docs/architecture.md`. They have configurable, provisional
   defaults, listed in `docs/review-queue.md`.
-- ADRs 0001 to 0018 and 0020 are Accepted, and 0019 and 0021 are Proposed. Changing an Accepted one
-  needs a new ADR that supersedes it. ADRs 0013 to 0016 supersede parts of earlier ones and name the
-  changes to `docs/invariants.md` that they require.
+- All 21 ADRs are Accepted. Changing one needs a new ADR that supersedes it. ADRs 0013 to 0016
+  supersede parts of earlier ones and name the changes to `docs/invariants.md` that they require.
 
 ## Commands
 

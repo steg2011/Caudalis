@@ -603,7 +603,7 @@ value it takes one from the configuration.
 - **Added:** `data/adelaide/`, cuts of three datasets of the State, and the road made of them and of `data/sef/`: the North-South Motorway from Gawler
   to the River Torrens, the Southern Expressway, the Port River Expressway with the Salisbury Highway, and the other roads of Adelaide with
   published signs. The demonstration runs on it. The lab and the random runs stay on the freeway.
-- **Accept or change:** ADR 0019 is Proposed.
+- **Accepted** by the owner on 2026-12-27: ADR 0019.
 - **Confirm, provisional:** 038 A6, the lanes.
 - **Decided** by the owner: the Southern Expressway northbound has three lanes from Reynella to Majors Road and then four (pull request 51).
 - **Confirm, provisional:** 038 A5. `FORCED` in `data/adelaide/build.py` lists the signs that are not on the road whose number they have, with the reason. The
@@ -644,7 +644,7 @@ value it takes one from the configuration.
 
 - **Added:** `crates/fp-manager`, a program on each field processor that tells how the machine is, restarts services or the machine, and
   switches features on and off. The page "Field processors" of the interface shows and does all of that.
-- **Accept or change:** ADR 0021 is Proposed. It gives a site the means to restart a machine at the road.
+- **Accepted** by the owner on 2026-12-27: ADR 0021, which gives a site the means to restart a machine at the road.
 - **Confirm:** 041 A8. Only an administrator may order it, and only through the node in control.
 - **Confirm:** 041 A5. A driver that no sign needs is switched off at the first start of the manager.
 - **Needs an installation step:** a certificate `manager-ID`, the polkit rule and `fp-manager.conf` on each field processor. Without them all goes on as before, and
