@@ -132,10 +132,11 @@ impl Check<'_> {
             self.shows(sign, value).await;
         }
 
-        // Many at once are carried out in the order in which they were sent.
+        // Many at once are carried out in the order in which they were sent. Every sign shows its second
+        // value now, so the first one comes last: one that only answers, and carries nothing out, is found.
         let mut asked = Vec::new();
         let mut last = BTreeMap::new();
-        for index in 0..2 {
+        for index in [1, 0] {
             for sign in signs {
                 let value = &sign.values[index];
                 asked.push((sign.device.clone(), self.ask(sign, Some(value))));
@@ -143,16 +144,20 @@ impl Check<'_> {
             }
         }
         let mut answered = Vec::new();
+        let mut refused = false;
         let each = ANSWER_WITHIN * u32::try_from(asked.len()).unwrap_or(u32::MAX);
         let until = Instant::now() + each;
         while answered.len() < asked.len() {
             match self.hear(until).await {
-                Some(Heard::Shown(device, shown)) => answered.push((device, shown.request)),
+                Some(Heard::Shown(device, shown)) => {
+                    refused |= !shown.refusal.is_empty() || shown.agent != self.agent;
+                    answered.push((device, shown.request));
+                }
                 Some(Heard::Status(_)) => {}
                 None => break,
             }
         }
-        if answered != asked {
+        if answered != asked || refused {
             self.broken("requests are carried out and answered in order");
         }
         for (sign, value) in last.into_values() {
