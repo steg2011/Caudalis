@@ -8,10 +8,11 @@ use std::time::Duration;
 use caudalis_host::Clock;
 use caudalis_plugin_sdk::{Controller, Refused, Sign};
 use caudalis_proto::field::OutputValue;
+use caudalis_proto::field::output_value::Value;
 use caudalis_proto::{DeviceId, Uptime};
 use tracing::{info, warn};
 
-use crate::codes::{readable, rejection};
+use crate::codes::{fault, readable, rejection};
 use crate::face::Kind;
 use crate::line::Line;
 use crate::message::{self, Picture, Status};
@@ -24,6 +25,14 @@ const FRESH: Duration = Duration::from_millis(2_500);
 /// How often a controller is asked whether the sign has changed, and the pause between.
 const LOOKS: usize = 10;
 const PAUSE: Duration = Duration::from_millis(15);
+/// How long the driver waits before it logs in again, after a login that led to no session that works. The pause
+/// doubles with each further one, up to the longest, as the agent does it with a sign that refuses (spec 007, A13).
+/// The first login after a session that worked needs no pause (spec 039, A14).
+const FIRST_LOGIN_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_LOGIN_PAUSE: Duration = Duration::from_secs(30);
+/// How long a controller that did not take a face is left alone before the faces are offered again (spec 039, A15).
+/// It is the longest pause before a login, so a controller that goes on refusing costs one exchange in that time.
+const FACES_PAUSE: Duration = LONGEST_LOGIN_PAUSE;
 
 const OFFLINE: u8 = 0x01;
 const IN_USE: u8 = 0x0F;
@@ -102,6 +111,8 @@ enum Trouble {
     Rejected(u8),
     /// It said something that no controller should.
     Nonsense,
+    /// There is no session, and it is not yet time to log in again. With it, why the last login led to nothing.
+    Waiting(String),
 }
 
 impl From<Trouble> for Refused {
@@ -110,6 +121,7 @@ impl From<Trouble> for Refused {
             Trouble::Silent => "the controller does not answer".to_owned(),
             Trouble::Rejected(code) => rejection(code),
             Trouble::Nonsense => "the controller gave an answer that makes no sense".to_owned(),
+            Trouble::Waiting(why) => format!("{why}, and the driver waits before it logs in again"),
         })
     }
 }
@@ -131,11 +143,16 @@ pub struct Station<L> {
     packets: Packets,
     /// The numbers N(S) and N(R) of the next packet. `None` without a session.
     session: Option<(u8, u8)>,
+    /// Not before this time does the driver log in again. `None` after a session that worked.
+    login_from: Option<Uptime>,
+    /// The pause after the next login, if that one leads to nothing too.
+    login_pause: Duration,
+    /// What the frames of the controller hold, as far as the driver knows. It is only good for one session.
     frames: BTreeMap<u8, Stored>,
     uses: u64,
     faces: Vec<Picture>,
-    /// The controller does not take the faces, so there is no use in going on.
-    faces_refused: bool,
+    /// The controller did not take a face, so none is offered before this time.
+    faces_from: Option<Uptime>,
     /// The last status, and when it came.
     heard: Option<(Uptime, Status)>,
     /// What each sign was last asked to show, and in which frame. Two texts may look the same.
@@ -153,9 +170,11 @@ impl<L: Line> Station<L> {
             clock,
             packets: Packets::default(),
             session: None,
+            login_from: None,
+            login_pause: FIRST_LOGIN_PAUSE,
             frames: BTreeMap::new(),
             uses: 0,
-            faces_refused: false,
+            faces_from: None,
             heard: None,
             asked: BTreeMap::new(),
             trouble: None,
@@ -204,6 +223,18 @@ impl<L: Line> Station<L> {
         status.signs.iter().find(|s| s.sign == sign).copied()
     }
 
+    /// Why a sign is faulty by the last status (spec 039, A8), in words: a fault of its own, or one of its
+    /// controller. The same faults make it not healthy in [`Controller::signs`].
+    fn faulty(&self, sign: u8) -> Option<String> {
+        let (_, status) = self.heard.as_ref()?;
+        if !readable(status.fault) {
+            let fault = fault(status.fault);
+            return Some(format!("the controller reports a fault: {fault}"));
+        }
+        let sign = self.status(sign).filter(|sign| !readable(sign.fault))?;
+        Some(format!("the sign reports a fault: {}", fault(sign.fault)))
+    }
+
     fn is_enabled(&self, sign: u8) -> bool {
         self.status(sign).is_some_and(|sign| sign.enabled)
     }
@@ -244,7 +275,12 @@ impl<L: Line> Station<L> {
                 // Part of a message or a plan of the controller.
                 Err(Trouble::Rejected(IN_USE)) => in_use.insert(frame),
                 answer => {
-                    answer?;
+                    // A controller without a session has stored nothing, whatever it answers.
+                    match message::status(&answer?) {
+                        Some(status) if status.online => {}
+                        Some(_) => return Err(Trouble::Rejected(OFFLINE)),
+                        None => return Err(Trouble::Nonsense),
+                    }
                     let picture = Some(picture.clone());
                     let stored = Stored {
                         revision,
@@ -276,7 +312,9 @@ impl<L: Line> Station<L> {
     fn ask(&mut self, until: Uptime) -> Result<(), Trouble> {
         let result = self.look(until);
         let trouble = result.clone().err();
-        if trouble != self.trouble {
+        // A pause is no news: what led to it has been said, and is the reason that a pause gives.
+        let waiting = matches!(trouble, Some(Trouble::Waiting(_)));
+        if !waiting && trouble != self.trouble {
             let address = self.config.address;
             match &trouble {
                 Some(trouble) => {
@@ -292,14 +330,30 @@ impl<L: Line> Station<L> {
 
     fn look(&mut self, until: Uptime) -> Result<(), Trouble> {
         if self.session.is_none() {
+            let now = self.clock.now().uptime;
+            if self.login_from.is_some_and(|from| now < from) {
+                let why = self.trouble.clone().map(Refused::from);
+                let why = why.map_or_else(|| "there is no session".to_owned(), |Refused(why)| why);
+                return Err(Trouble::Waiting(why));
+            }
+            // Without time nothing is sent, and what was not tried makes no pause longer.
+            if self.left(until).is_zero() {
+                return Err(Trouble::Silent);
+            }
+            // Until a status comes in the new session, this login counts as one that led to nothing.
+            self.login_from = Some(now + self.login_pause);
+            self.login_pause = (self.login_pause * 2).min(LONGEST_LOGIN_PAUSE);
             self.open(until)?;
         }
         let answer = self.exchange(&[message::POLL], &[message::STATUS], until)?;
         let status = message::status(&answer).ok_or(Trouble::Nonsense)?;
         if !status.online {
-            self.session = None;
+            self.end();
             return Err(Trouble::Rejected(OFFLINE));
         }
+        // The session works.
+        self.login_from = None;
+        self.login_pause = FIRST_LOGIN_PAUSE;
         let mine: BTreeSet<_> = self.config.signs.values().map(|s| s.number).collect();
         let shown = status.signs.iter().filter(|s| mine.contains(&s.sign));
         let shown: BTreeSet<_> = shown.filter_map(message::SignStatus::shows).collect();
@@ -358,7 +412,16 @@ impl<L: Line> Station<L> {
         let [high, low] = password.to_be_bytes();
         self.command(&[message::PASSWORD, high, low], until)?;
         self.session = Some((0, 0));
+        // The sign may have been repaired or replaced since the controller refused a face (spec 039, A15).
+        self.faces_from = None;
         Ok(())
+    }
+
+    /// The session is over, or was found dead. The controller may have restarted or been replaced, so what the driver
+    /// stored on it counts as forgotten, and is stored again before it is displayed (spec 039, A13).
+    fn end(&mut self) {
+        self.session = None;
+        self.frames.clear();
     }
 
     /// Something that the controller only has to acknowledge.
@@ -383,10 +446,12 @@ impl<L: Line> Station<L> {
                     [message::STATUS, online, ..] => online == 0,
                     _ => false,
                 };
-                self.session = match self.session {
-                    Some((sent, received)) if !offline => Some((after(sent), after(received))),
-                    _ => None,
-                };
+                match self.session {
+                    Some((sent, received)) if !offline => {
+                        self.session = Some((after(sent), after(received)));
+                    }
+                    _ => self.end(),
+                }
                 return match answer[..] {
                     [message::REJECT, _, code] => Err(Trouble::Rejected(code)),
                     _ => Ok(answer),
@@ -394,7 +459,7 @@ impl<L: Line> Station<L> {
             }
         }
         // The controller may have had the packet or not, so nobody knows the next number (spec 039, A9).
-        self.session = None;
+        self.end();
         self.packets.clear();
         self.line.reset();
         Err(Trouble::Silent)
@@ -418,6 +483,9 @@ impl<L: Line> Station<L> {
                             [message::REJECT, kind, _] | [message::DONE, kind] => {
                                 Some(&kind) == message.first()
                             }
+                            // Neither has another length. One that is cut short says nothing, and above
+                            // all not that it was done.
+                            [message::REJECT | message::DONE, ..] => false,
                             _ => true,
                         };
                         let wanted = answer
@@ -442,7 +510,14 @@ impl<L: Line> Station<L> {
                     _ => {}
                 }
             }
-            let within = self.config.answer_within.min(self.left(until));
+            // On a line that never falls silent, with noise or with packets for others, something comes
+            // every time. Without this end the thread of the controller would wait here for ever, and
+            // its signs would be said to be well for as long.
+            let left = self.left(until);
+            if left.is_zero() {
+                return None;
+            }
+            let within = self.config.answer_within.min(left);
             match self.line.receive(within) {
                 Ok(bytes) if !bytes.is_empty() => self.packets.push(&bytes),
                 _ => return None,
@@ -461,7 +536,15 @@ impl<L: Line> Controller for Station<L> {
         let sign = self.config.signs.get(device);
         let sign = *sign.ok_or_else(|| Refused("there is no such sign".to_owned()))?;
         let picture = sign.kind.draw(value)?;
+        // This also brings the faults as they are now, so one that has just ended refuses nothing.
         self.ask(until)?;
+        // A faulty sign may not show what it is told. It is sent nothing that changes its display, because the agent
+        // takes it that a sign that refuses keeps what it showed. Blank is what the platform falls back on for a
+        // sign that it knows nothing of, so that is still tried (spec 039, A8).
+        let blank = matches!(value.value, Some(Value::Blank(_)));
+        if let Some(fault) = self.faulty(sign.number).filter(|_| !blank) {
+            return Err(Refused(fault));
+        }
         if !self.is_shown(sign.number, &picture) {
             if !self.is_enabled(sign.number) {
                 return Err(Refused("the sign is disabled at its controller".to_owned()));
@@ -477,7 +560,8 @@ impl<L: Line> Controller for Station<L> {
     }
 
     fn prepare(&mut self, until: Uptime) -> bool {
-        if self.faces_refused || self.session.is_none() {
+        let now = self.clock.now().uptime;
+        if self.session.is_none() || self.faces_from.is_some_and(|from| now < from) {
             return false;
         }
         let known: Vec<_> = self
@@ -501,7 +585,7 @@ impl<L: Line> Controller for Station<L> {
                     address,
                     reason, "the controller does not take the faces of its signs"
                 );
-                self.faces_refused = true;
+                self.faces_from = Some(now + FACES_PAUSE);
                 false
             }
             Err(_) => false,

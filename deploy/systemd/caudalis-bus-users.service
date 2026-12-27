@@ -1,12 +1,14 @@
 [Unit]
 Description=Caudalis: tell the bus which field processors may use it
 After=caudalis-node.service
-# However often the file changes, the last change must get through.
+# However often the file changes, the last change must get through. See ExecStart for a change during a run.
 StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 WorkingDirectory=/etc/caudalis/tls/bus
 # The file is replaced only if all goes well, and the bus keeps what it has otherwise.
-ExecStart=/bin/sh -ec 'caudalis-node bus-users /etc/caudalis/node.conf >users.new; mv users.new users.conf; systemctl reload caudalis-nats.service'
+# systemd does not watch the path while this runs, and a node that refuses a version writes the state twice
+# within milliseconds. So it looks again until the state is what it was when it began. `$$` is a `$` for the shell.
+ExecStart=/bin/sh -ec 'state=/var/lib/caudalis-node/versions/state; while :; do before=$$(cksum "$$state" 2>/dev/null || :); caudalis-node bus-users /etc/caudalis/node.conf >users.new; mv users.new users.conf; systemctl reload caudalis-nats.service; [ "$$before" != "$$(cksum "$$state" 2>/dev/null || :)" ] || break; done'
 UMask=0077

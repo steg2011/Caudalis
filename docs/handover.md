@@ -15,7 +15,9 @@ spec that you work on.
   `docs/audit.md` has the results.
 - Everything has been tried in simulation and in Docker. **Nothing has ever run on real machines, with
   systemd, or with a real sign.**
-- No person has reviewed any of it yet.
+- No person has reviewed any of it yet. An independent audit of the whole repository is `specs/042-independent-audit.md`:
+  what it repaired, and what it left for a sign-off or a decision. The owner gave both on 2026-12-27, and
+  `specs/043-decisions-after-the-audit.md` carries them out.
 
 ## To see it work
 
@@ -84,9 +86,9 @@ Kept by the session that works on ADR 0017.
 - **The South Eastern Freeway** is in `data/sef/`, made from public data: `specs/030-sef-corridor.md`. The simulator and
   the lab run on it (pull requests 34 to 36). `data/sef/NOTICE.md` has the sources and licences.
 - **All motorways of Adelaide** are in `data/adelaide/`, the freeway among them, and the demonstration runs on them:
-  `specs/038-adelaide-motorways.md` and ADR 0019, which is Proposed. After a change of `data/sef/`, run both `build.py`. Most numbers of
+  `specs/038-adelaide-motorways.md` and ADR 0019. After a change of `data/sef/`, run both `build.py`. Most numbers of
   lanes there are provisional (A6).
-- **Field processors are managed from the interface**: `specs/041-field-processor-management.md` and ADR 0021, which is Proposed. The program is
+- **Field processors are managed from the interface**: `specs/041-field-processor-management.md` and ADR 0021. The program is
   `caudalis-fp-manager`, apart from the agent.
 - **The road model** has limits by place, a largest distance for speed signs, ramps and static signs:
   `specs/031-road-model.md`. A plan warns where the road has too few signs, and an operator can override that with a
@@ -149,6 +151,9 @@ messages cut down to an earlier schema, because there is no previous release (00
 - Users and plan rules are not versioned, though ADR 0008 lists them (011 A2).
 - A node that the database does not tell of a new version of the road cannot release a sign of it that somebody has set
   through another node (011 A8). It takes three faults at once, and passes when the database answers.
+- The audit of spec 042 found three defects in code that needs a sign-off, and several in the sign drivers and the
+  shadow gate. They are repaired, with the owner's answers: `specs/043-decisions-after-the-audit.md`. Its Handoff lists
+  what is still to confirm.
 - The event log is never trimmed. What that costs is in "The profile" in spec 018.
 - `Cargo.lock` was compared with the advisories of OSV for crates.io on 2026-12-25: 273 packages, none with a known
   one. Nothing repeats that by itself.

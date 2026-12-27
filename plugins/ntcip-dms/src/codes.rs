@@ -59,9 +59,16 @@ fn syntax(error: i64) -> String {
 /// The bit for failed pixels in the summary of errors.
 pub(crate) const PIXELS: i64 = 1 << 5;
 
-/// Whether a sign with these errors can be read, apart from failed pixels (5.11.2.1.1, and A10 of spec 040).
-pub(crate) fn readable(errors: i64) -> bool {
-    // Power, lamps, controller, critical temperature, rotor.
-    const BAD: i64 = 1 << 2 | 1 << 4 | 1 << 8 | 1 << 11 | 1 << 12;
-    errors & BAD == 0
+/// The faults in these errors that leave a sign faulty, apart from failed pixels (5.11.2.1.1, and A10 of spec 040).
+/// In words, for an operator to read.
+pub(crate) fn faults(errors: i64) -> Vec<&'static str> {
+    const BAD: [(u8, &str); 5] = [
+        (2, "power"),
+        (4, "lamps"),
+        (8, "controller"),
+        (11, "critical temperature"),
+        (12, "rotor"),
+    ];
+    let bad = BAD.iter().filter(|(bit, _)| errors >> bit & 1 == 1);
+    bad.map(|(_, fault)| *fault).collect()
 }

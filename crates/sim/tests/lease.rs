@@ -294,3 +294,50 @@ fn inv_04_05_an_epoch_without_events_is_not_given_out_again() {
     assert_eq!(shown, Some(Value::SpeedKmh(50).into()));
     assert_eq!(check(&history), []);
 }
+
+/// The answer to an acquire is lost, and by the time the node hears that it has the lease, its bus is
+/// gone and it may not have it (INV-24). It gives the lease back, and the other site need not wait
+/// for it to run out.
+#[test]
+fn inv_24_26_a_lease_that_its_holder_may_not_have_goes_back_at_once() {
+    // The lease store is led from the witness, so that it loses no time when the holder dies.
+    let mut config = WorldConfig::small(LinkProfile::steady(20));
+    config.etcd_leader = WITNESS.into();
+    let mut world = World::new(config, 1);
+    world.run_for(seconds(3));
+    let holder = world.holder().unwrap();
+    let site = holder.as_str().chars().next().unwrap();
+    let peer = ["a1", "a2", "b1", "b2"].map(Endpoint::new);
+    let peer = peer
+        .into_iter()
+        .find(|n| *n != holder && n.as_str().starts_with(site));
+    let peer = peer.unwrap();
+    let granted_to = |world: &World, node: &Endpoint| {
+        let entries = world.history().entries.iter();
+        let mut granted =
+            entries.filter(|e| matches!(&e.event, Event::Granted { node: to, .. } if to == node));
+        granted.next().map(|e| e.at)
+    };
+    // The bus of the peer stops, which it notices after two and a half seconds, and the holder dies.
+    world.stop_bus(&peer, true);
+    world.crash_node(&holder);
+    let mut waited = 0;
+    while granted_to(&world, &peer).is_none() {
+        world.run_for(Duration::from_millis(1));
+        waited += 1;
+        assert!(waited < 2_400, "the peer did not take the lease in time");
+    }
+    world.lose_store_replies(&peer, true);
+    world.run_for(Duration::from_millis(2_700 - waited));
+    assert_eq!(world.holder(), None);
+    world.lose_store_replies(&peer, false);
+    let from = granted_to(&world, &peer).unwrap();
+    world.run_for(seconds(3));
+    let next = world.holder().unwrap();
+    assert_ne!(next, peer);
+    // Sooner than the lease of the peer would have run out.
+    let took = granted_to(&world, &next).unwrap().since(from);
+    assert!(took < seconds(2), "{took:?}");
+    let history = world.finish();
+    assert_eq!(check(&history), []);
+}

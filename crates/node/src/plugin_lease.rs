@@ -17,6 +17,11 @@ const TTL_MS: std::ops::RangeInclusive<u32> = 1_000..=10_000;
 /// is all it takes to keep a lease alive, so a plugin must not be able to name one of a node.
 pub(crate) const PLUGIN_LEASES: u64 = 1 << 62;
 
+/// The lease of a plugin is kept in the store under this and its name. The lease of a network is kept
+/// under the name of the network, so no network may begin like this: a plugin of that name would
+/// compete for control.
+pub const PLUGIN_SCOPE: &str = "plugin-";
+
 /// The etcd lease that stands for a tenure of a plugin.
 fn lease_id(plugin: &str, lease: u64) -> LeaseId {
     // Nobody can find a number that leads to the lease of another plugin.
@@ -35,6 +40,32 @@ fn lease_id(plugin: &str, lease: u64) -> LeaseId {
 /// Each stays in etcd's history for a while, which must not fill its disk.
 const WRITES: u32 = 10;
 const WRITE_EVERY: Duration = Duration::from_secs(1);
+
+/// How often the log says that a plugin asks for something it may not have. Any process on the bus
+/// can ask as often as it likes, and must not be able to fill the log with that.
+const COMPLAIN_EVERY: Duration = Duration::from_secs(10);
+
+/// Limits how often a refusal is logged.
+#[derive(Debug, Default)]
+pub(crate) struct Complaints {
+    last: Option<Uptime>,
+    left_out: u64,
+}
+
+impl Complaints {
+    /// Whether to log this one. If so, how many were left out since the last.
+    pub fn due(&mut self, now: Uptime) -> Option<u64> {
+        if self
+            .last
+            .is_some_and(|last| now.since(last) < COMPLAIN_EVERY)
+        {
+            self.left_out = self.left_out.saturating_add(1);
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.left_out))
+    }
+}
 
 /// Limits how often a plugin has something written.
 #[derive(Debug, Default)]
@@ -121,7 +152,7 @@ pub(crate) fn to_store(
     Some(StoreRequest {
         id: request.request,
         endpoint: 0,
-        scope: Scope(format!("plugin-{plugin}")),
+        scope: Scope(format!("{PLUGIN_SCOPE}{plugin}")),
         op,
     })
 }
@@ -165,6 +196,16 @@ mod tests {
     use caudalis_proto::plugin::{LeaseAcquire, LeaseRead, LeaseRelease, LeaseRenew};
 
     use super::*;
+
+    #[test]
+    fn a_plugin_cannot_fill_the_log_with_refusals() {
+        let mut complaints = Complaints::default();
+        let at = |ms: u64| Uptime::from_millis(ms);
+        let logged = (0..25_000)
+            .step_by(10)
+            .filter_map(|ms| complaints.due(at(ms)));
+        assert_eq!(logged.collect::<Vec<_>>(), [0, 999, 999]);
+    }
 
     fn asked(plugin: &str, lease: u64, operation: Option<Operation>) -> Option<StoreRequest> {
         asked_after(&SeenEpoch::default(), plugin, lease, operation)

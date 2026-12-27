@@ -39,13 +39,27 @@ on, as spec 039 does for the RTA protocol.
   sign does after a loss of power or of the line, which its owner has set.
 - A9. A sign that is switched to local control is not healthy, because it refuses commands. The driver never overrides that switch (DMS 4.3.3).
 - A10. A sign is faulty if its summary (DMS 5.11.2.1.1) tells of a fault of power, lamps, controller, rotor or critical temperature, or if more than one pixel in a
-  hundred has failed. Doors, humidity, light sensors, attached devices, climate, and a message that was refused before are logged only. **To confirm.**
+  hundred has failed. Doors, humidity, light sensors, attached devices, climate, and a message that was refused before are logged only. Which faults
+  count is still **to confirm** on a real sign. A faulty sign takes no new value except blank. The driver asks the sign how it is before anything else, so a
+  fault that has just gone refuses nothing. If there is one, it refuses with the name of the fault, also the value that the sign showed before, and sends
+  nothing that changes the display. The field processor agent takes it that a sign that refuses keeps what it showed. Had the driver carried the value out
+  and refused it then, the agent would have put the old value back, and the road would have seen both. Blank is carried out as before, because it is what
+  the platform asks of a sign that it cannot rely on. What the driver reports of the sign, whether it is healthy and what it shows, has not changed.
 - A11. A request without an answer is sent again with the same number. Each does no harm if it is carried out twice.
 - A12. The contract of drivers leaves 200 ms for a value. A face that is prepared takes three exchanges, and a new text up to eleven. A sign that takes
   longer than about 12 ms for each cannot show a new text at the first attempt. The operator gets a refusal, the driver goes on where it stopped, and the
   text is on the sign when the platform asks again. **To measure** on a real sign.
 - A13. The community name counts as a secret, though the protocol does not protect it. It is in the driver's configuration file and never in a log.
 - A14. The simulated signs were written by another agent, who had the document and not the driver.
+- A15. A value that is to be shown now goes before what the driver prepares. It stores faces and messages one exchange at a time, and its thread looks for
+  a request after each. Before each there is the question how the sign is, as there always was. So a value waits behind one question and one exchange, and
+  not behind 400 ms of storing, and has the 200 ms of A12. A sign with nothing on it is ready later than before, with about twice the datagrams, because
+  every exchange has a question before it. **To measure** on a real sign.
+- A16. One missed answer is not a silent sign. A sign is silent, and the driver forgets what it knew to be stored on it, when four requests in a row had no
+  answer, each for the whole of `answer-within`. They need not be of one call. If the time is up before the fourth, the sign is said to need more time,
+  nothing is forgotten, and the count goes on with the next request. An answer ends it. The question twice a second has 400 ms, and `answer-within` is 150 ms
+  at most, so each question has room for two whole requests or more. A sign that is gone is therefore silent after two questions, a little more than a
+  second, and after one if `answer-within` is below 100 ms. Once it is silent, a value for it is refused because the sign does not answer, and not for lack of time.
 
 ## Invariants touched
 
@@ -89,7 +103,7 @@ on, as spec 039 does for the RTA protocol.
 ## Handoff
 
 - **Done:** all steps. The driver has never driven a real sign.
-- **Next:** nothing that this spec asks for. To confirm on a real sign: A1, A3, A4, A7, A10, A12.
+- **Next:** nothing that this spec asks for. To confirm on a real sign: A1, A3, A4, A7, A10 (which faults count), A12, A15.
 - **Failing:** nothing.
 - **Blocked:** nothing.
 
@@ -101,6 +115,19 @@ What the tests against signs of another hand found, and is corrected:
 - A picture in 24 bits has blue first (DMS 5.12.7). The driver had red first, so that a red ring was blue on a sign of full colour.
 - Running out of time was taken for silence, and the driver began again from nothing. A slow sign never got a new text.
 - If the row of a face had an old picture that was still on the sign, the driver stored the new one in a spare row, and then asked for the old one.
+
+What the owner decided after the audit, and is done. No person has reviewed the changes:
+
+- A faulty sign takes no new value except blank (A10). Before, the value was carried out and answered without a refusal.
+  Test: `ntcip-dms inv_14_a_faulty_sign_takes_no_new_value_but_blank`.
+- A value does not wait behind what is prepared (A15). Before, the driver stored faces for up to 400 ms at a time.
+  Test: `ntcip-dms preparation_holds_up_a_value_for_one_exchange_only`.
+- One missed answer is not a silent sign (A16). Before, a request that ran out of time after one attempt had the driver forget all that was on the sign.
+  Test: `ntcip-dms one_missed_answer_is_not_a_silent_sign`, `ntcip-dms a_sign_that_is_gone_is_silent_after_two_questions`.
+
+For the owner to confirm: the count of A16 goes from one call to the next, because three requests of 150 ms do not fit into one question and such a sign
+would never be silent otherwise. The demonstration prepares its signs with one call for each question, so there a face may now be stored only when it is first
+shown. `crates/demo` was not changed, and its tests pass.
 
 What the document leaves open, and how the simulated signs read it. A real one may differ at each:
 

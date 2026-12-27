@@ -37,15 +37,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      # A key of its own. With that of `check` this job, which builds nothing of Rust and ends first, saved
+      # the cache without `target`, and `check` then found the key taken and built everything every time.
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/bin/just
             ~/.cargo/bin/cargo-nextest
-            ~/.cargo/registry
-            target
-          key: check-2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'scripts/setup.sh', 'Cargo.lock') }}
-          restore-keys: check-2-${{ runner.os }}-
+          key: ui-1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'scripts/setup.sh') }}
+          restore-keys: ui-1-${{ runner.os }}-
       - run: scripts/setup.sh
       - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: just ui
@@ -71,7 +71,7 @@ jobs:
           restore-keys: arm-1-${{ runner.os }}-
       - run: scripts/setup.sh
       - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - run: sudo apt-get install -y -qq --no-install-recommends qemu-user-static
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qemu-user-static
       - run: just arm
 
   integration:

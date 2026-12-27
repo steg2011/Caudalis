@@ -49,7 +49,8 @@ and of operator events and the audit log not even that.
 - A6. Measurements and what signs showed wait in memory while the database is away, at most
   400,000 measurements and 100,000 changes of signs. That is over ten minutes of 5,000 stations.
   The oldest go first, and they are counted. The other site usually has them. A node whose
-  configuration names no history records nothing.
+  configuration names no history records nothing. Only a node of a lab may be so: a production node
+  that names none does not start, because an override of the gate must not go unaudited (ADR 0015).
 - A7. A field processor tells when what a sign shows changes, by its own clock, with the slot that
   decided it and the last command. It goes with the measurements and is lost with them if no site
   can be reached. When a site connects, it is told again what each sign shows now, and since when.

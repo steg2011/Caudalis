@@ -332,6 +332,64 @@ fn inv_13_a_plan_that_hides_a_limit_slows_traffic_down_instead() {
     assert_eq!(faces(&step(state, alone).1.remove(0)), ["-", "x", "-", "-"]);
 }
 
+/// A gantry with nothing but a message sign has no limit that a plan could hide. Passing one must not send
+/// the plan up the whole road for the limits of other plans.
+#[test]
+fn inv_13_a_message_sign_alone_hides_no_limit() {
+    let speed_only = |at| (at, true, false);
+    let places = [1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 7_000, 8_000];
+    let mut road = road(110, 3, &places.map(speed_only));
+    let corridor = road.corridors.get_mut("a").unwrap();
+    // The limit is 90 from here on, so a plan further on is back at it sooner, and ends there.
+    corridor.limits.insert(4_500, 90);
+    // Before the place where a plan for 4,100 m is back at the normal limit.
+    let words = Gantry {
+        position_m: 1_500,
+        message: Some("m1500".into()),
+        ..Gantry::default()
+    };
+    corridor.gantries.insert(1, words);
+    assert!(
+        corridor
+            .gantries
+            .is_sorted_by_key(|gantry| gantry.position_m)
+    );
+    let state = PlanState {
+        road,
+        ..PlanState::default()
+    };
+    let shown = |plan: &Proposal, sign: &str| face(plan.devices.get(sign).map(|p| &p.value));
+    let faces = |plan| places.map(|at| shown(plan, &format!("s{at}")));
+
+    let first = PlanEvent::Incident(collision(8_100, &[]));
+    let first = step(state.clone(), first).1.remove(0);
+    assert_eq!(faces(&first), ["-", "-", "-", "-", "-", "80", "60", "40"]);
+    let values = first.devices.iter();
+    let values = values.map(|(d, p)| (d.clone(), p.value.clone()));
+    let active: BTreeMap<_, _> = [("p1".into(), values.collect())].into();
+
+    let congestion = Incident {
+        kind: IncidentKind::Congestion,
+        ..collision(4_100, &[])
+    };
+    let alone = step(state.clone(), PlanEvent::Incident(congestion.clone()));
+    let alone = alone.1.into_iter().next().unwrap();
+    assert_eq!(faces(&alone), ["-", "-", "100", "80", "-", "-", "-", "-"]);
+    // It is back at the normal limit at 2,000 m, and says nothing of the sign before that.
+    let far = |plan: &Proposal| {
+        let noted = plan.working.iter().map(|w| w.sign.as_str().to_owned());
+        noted
+            .filter(|sign| ["s1000", "s2000"].contains(&sign.as_str()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(far(&alone), ["s2000"]);
+    // Beside the other plan it is the same: the message sign is between its signs and theirs, no more.
+    let both = PlanState { active, ..state };
+    let second = step(both, PlanEvent::Incident(congestion)).1.remove(0);
+    assert_eq!(faces(&second), faces(&alone));
+    assert_eq!(far(&second), ["s2000"]);
+}
+
 /// What a sign shows of several plans (ADR 0018), in the order in which the best one wins.
 fn strength(value: &OutputValue) -> (u8, u32) {
     match value.value {

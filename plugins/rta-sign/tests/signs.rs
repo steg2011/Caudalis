@@ -15,10 +15,70 @@ use caudalis_host::{Clock, Incoming, SystemClock};
 use caudalis_plugin_sdk::{Controller, Controllers, Wire, check_driver, serve_driver};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
-use caudalis_rta_controller::Annulus;
+use caudalis_rta_controller::{Annulus, Controller as Simulated, ControllerConfig, Model};
 use caudalis_rta_sign::{Kind, Station, TcpLine};
 use proptest::prelude::*;
 use tokio::sync::mpsc;
+
+/// A line on which something always comes, and never an answer: noise, or packets for somebody else.
+struct Chatter {
+    clock: Arc<bench::TestClock>,
+    read: u32,
+}
+
+impl caudalis_rta_sign::Line for Chatter {
+    fn send(&mut self, _: &[u8], _: Duration) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn receive(&mut self, within: Duration) -> std::io::Result<Vec<u8>> {
+        self.read += 1;
+        assert!(self.read < 10_000, "the driver waits for ever");
+        // Sooner than the driver gives up on an answer.
+        let gap = Duration::from_millis(5);
+        self.clock
+            .pass(gap.min(within).max(Duration::from_millis(1)));
+        Ok(b"\x15noise".to_vec())
+    }
+
+    fn reset(&mut self) {}
+}
+
+/// The controller of the bench, set up in another way.
+fn controller_with(change: impl FnOnce(&mut ControllerConfig)) -> Simulated {
+    let mut config = controller().config().clone();
+    change(&mut config);
+    Simulated::new(config, 7)
+}
+
+/// How many packets the driver has sent that begin with one of these message codes, as they are on the line.
+fn sent(bench: &mut Bench, codes: &[&[u8]]) -> usize {
+    let packets = bench.station.line().sent.iter();
+    packets
+        .filter(|packet| codes.contains(&&packet[8..10]))
+        .count()
+}
+
+/// The thread of a controller that waited for ever would say for ever that its signs are well.
+#[test]
+fn inv_10_a_line_that_never_falls_silent_does_not_hold_the_driver() {
+    let clock = Arc::new(bench::TestClock::default());
+    let line = Chatter {
+        clock: clock.clone(),
+        read: 0,
+    };
+    let mut station = Station::new(station_config(), line, clock.clone());
+    let begun = clock.now().uptime;
+    let until = begun + Duration::from_millis(180);
+    assert!(station.poll(until).is_err());
+    let took = clock.now().uptime.since(begun);
+    assert!(took <= Duration::from_millis(200), "{took:?}");
+    let said = station.signs();
+    assert!(
+        said.iter()
+            .all(|sign| !sign.healthy && sign.shows.is_none())
+    );
+}
 
 /// AC2.
 #[test]
@@ -260,6 +320,195 @@ fn faults_of_a_sign() {
     }
 }
 
+/// Spec 039, A8: a faulty sign may not show what it is told, so nothing new is sent to it and nothing is said to be
+/// shown. Blank is the exception.
+#[test]
+fn inv_14_a_faulty_sign_takes_nothing_new_but_blank() {
+    let mut bench = Bench::new();
+    bench.show("speed1", &speed(60)).unwrap();
+    let before = bench.face("speed1");
+    // Several LEDs of the speed sign.
+    let now = bench.clock.now();
+    bench.station.line().controller.set_fault(3, 0x08, now);
+    let commands = sent(&mut bench, &[b"0E"]);
+    // Another value, and the one that it shows: nothing is acknowledged for a sign that has failed.
+    for kmh in [80, 60] {
+        let refused = bench.show("speed1", &speed(kmh)).unwrap_err();
+        assert!(
+            refused.contains("LEDs") && refused.contains("08"),
+            "{refused}"
+        );
+    }
+    assert_eq!(sent(&mut bench, &[b"0E"]), commands, "a command was sent");
+    assert_eq!(bench.face("speed1"), before);
+    assert_eq!(bench.said("speed1"), (Some(speed(60)), false));
+    // The other signs of the controller are well.
+    bench.show("lane1", &lane(LaneState::Closed)).unwrap();
+
+    bench.show("speed1", &OutputValue::blank()).unwrap();
+    assert!(bench.face("speed1").blank());
+    assert_eq!(bench.said("speed1"), (Some(OutputValue::blank()), false));
+    bench.show("speed1", &speed(60)).unwrap_err();
+
+    // It is repaired, and the driver has not heard of it yet.
+    let now = bench.clock.now();
+    bench.station.line().controller.set_fault(3, 0, now);
+    bench.show("speed1", &speed(80)).unwrap();
+    assert_eq!(bench.said("speed1"), (Some(speed(80)), true));
+
+    // A fault of the controller is one of all its signs.
+    let now = bench.clock.now();
+    bench.station.line().controller.set_fault(0, 0x05, now);
+    for sign in ["speed1", "lane1"] {
+        let refused = bench.show(sign, &speed(40)).unwrap_err();
+        assert!(
+            refused.contains("controller") && refused.contains("05"),
+            "{refused}"
+        );
+    }
+    assert_eq!(bench.said("speed1"), (Some(speed(80)), false));
+    bench.show("lane1", &OutputValue::blank()).unwrap();
+    let now = bench.clock.now();
+    bench.station.line().controller.set_fault(0, 0, now);
+    bench.show("lane1", &speed(40)).unwrap();
+}
+
+/// Spec 039, A13: a controller that was replaced, or that lost its memory, has other things in its frames than the
+/// driver stored there. The driver must not display one of them for what it once put there.
+#[test]
+fn after_a_lost_session_the_frames_count_as_forgotten() {
+    let mut bench = Bench::new();
+    for kmh in [60, 80] {
+        bench.show("speed1", &speed(kmh)).unwrap();
+    }
+    // Another controller, in which the same frames hold the two faces the other way round.
+    let mut other = Bench::new();
+    for kmh in [80, 60] {
+        other.show("speed1", &speed(kmh)).unwrap();
+    }
+    let wanted = other.face("speed1");
+    let mut other = other.station.line().controller.clone();
+    other.restart();
+    bench.station.line().controller = other;
+    // The driver finds its session dead.
+    bench.poll().unwrap_err();
+    assert_eq!(bench.show("speed1", &speed(60)), Ok(()));
+    assert_eq!(bench.face("speed1"), wanted);
+    assert_eq!(bench.said("speed1"), (Some(speed(60)), true));
+}
+
+/// Spec 039, A14: a controller that lets nobody in is not asked without end. The first login after a session that
+/// worked comes at once, and then the pauses grow from 1 s to 30 s.
+#[test]
+fn a_driver_waits_before_it_logs_in_again() {
+    let locked = || controller_with(|config| config.password_offset ^= 1);
+    let mut bench = Bench::with(locked(), station_config());
+    let begun = bench.clock.now().uptime;
+    // The seconds at which the driver asked for a seed, when it is asked twice a second as the SDK does.
+    let mut tried = Vec::new();
+    let mut logins = 0;
+    for _ in 0..250 {
+        let refused = bench.poll().unwrap_err();
+        assert!(refused.contains("password"), "{refused}");
+        let so_far = sent(&mut bench, &[b"02"]);
+        if so_far != logins {
+            logins = so_far;
+            tried.push(bench.clock.now().uptime.since(begun).as_secs());
+        }
+        bench.clock.pass(Duration::from_millis(500));
+    }
+    assert_eq!(tried, [0, 1, 3, 7, 15, 31, 61, 91, 121]);
+
+    // In a pause a request is refused at once, with the reason, and nothing goes over the line.
+    let before = (bench.station.line().sent.len(), bench.clock.now().uptime);
+    let refused = bench.show("speed1", &speed(60)).unwrap_err();
+    assert!(
+        refused.contains("password") && refused.contains("waits"),
+        "{refused}"
+    );
+    let after = (bench.station.line().sent.len(), bench.clock.now().uptime);
+    assert_eq!(after, before);
+
+    // The controller is set up as it should be. After the pause there is a session, and it works.
+    bench.station.line().controller = controller();
+    bench.clock.pass(Duration::from_secs(30));
+    bench.show("speed1", &speed(60)).unwrap();
+
+    // So the next login comes at once, and the pauses begin at a second again.
+    bench.station.line().controller = locked();
+    let refused = bench.poll().unwrap_err();
+    assert!(refused.contains("session"), "{refused}");
+    let logins = sent(&mut bench, &[b"02"]);
+    bench.poll().unwrap_err();
+    assert_eq!(sent(&mut bench, &[b"02"]), logins + 2, "no login at once");
+    bench.clock.pass(Duration::from_millis(900));
+    bench.poll().unwrap_err();
+    assert_eq!(sent(&mut bench, &[b"02"]), logins + 2, "no pause");
+    bench.clock.pass(Duration::from_millis(100));
+    bench.poll().unwrap_err();
+    assert_eq!(sent(&mut bench, &[b"02"]), logins + 4, "a longer pause");
+}
+
+/// Spec 039, A15: a controller that does not take the faces of a sign is offered them again, after a pause and with
+/// every new session, because the sign may have been repaired or replaced.
+#[test]
+fn a_sign_that_refused_its_faces_is_offered_them_again() {
+    // The configuration has another size for the speed sign than it has, so the controller takes none of its faces.
+    let size = (24, 24);
+    let mut config = station_config();
+    if let Some(sign) = config.signs.get_mut("speed1") {
+        sign.kind = Kind::Speed {
+            rows: size.0,
+            columns: size.1,
+        };
+    }
+    config.check().unwrap();
+    let mut bench = Bench::with(controller(), config);
+    // As the SDK does it: a question, and then faces for as long as there are some to store.
+    let round = |bench: &mut Bench| {
+        bench.poll().unwrap();
+        loop {
+            let until = bench.until();
+            if !bench.station.prepare(until) {
+                break;
+            }
+        }
+    };
+    round(&mut bench);
+    let frames = [&b"0A"[..], b"0B"];
+    let offered = sent(&mut bench, &frames);
+    assert!(offered > 0);
+    for _ in 0..59 {
+        bench.clock.pass(Duration::from_millis(500));
+        round(&mut bench);
+        assert_eq!(sent(&mut bench, &frames), offered, "it is kept busy");
+    }
+    bench.clock.pass(Duration::from_millis(500));
+    round(&mut bench);
+    assert_eq!(
+        sent(&mut bench, &frames),
+        offered + 1,
+        "after half a minute"
+    );
+    bench.clock.pass(Duration::from_millis(500));
+    round(&mut bench);
+    assert_eq!(sent(&mut bench, &frames), offered + 1, "it is kept busy");
+
+    // The cabinet gets a sign of that size, with another controller. That is a new session, and no pause counts.
+    bench.station.line().controller = controller_with(|config| {
+        config.signs[2] = Model::Vss {
+            rows: size.0,
+            columns: size.1,
+        };
+    });
+    bench.poll().unwrap_err();
+    round(&mut bench);
+    // The faces are there, so a change takes a question, a command and a question.
+    let before = bench.station.line().sent.len();
+    bench.show("speed1", &speed(80)).unwrap();
+    assert_eq!(bench.station.line().sent.len(), before + 3);
+}
+
 /// A message sign has no fixed faces, so its frames are used again and again.
 #[test]
 fn frames_are_used_again() {
@@ -310,13 +559,19 @@ fn harm() -> impl Strategy<Value = Harm> {
     ]
 }
 
+/// The seconds that pass before a request. Without them a driver that waits before it logs in again (spec 039, A14)
+/// would refuse most of the requests at once, and they would try nothing.
+fn pause() -> impl Strategy<Value = u64> {
+    prop_oneof![3 => Just(0), 1 => Just(2), 1 => Just(31)]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
     /// AC5.
     #[test]
     fn inv_10_a_bad_line_tells_no_lie(
-        steps in prop::collection::vec((0..3usize, any::<prop::sample::Index>(), prop::collection::vec(harm(), 0..12), 0..20u8), 1..14),
+        steps in prop::collection::vec((0..3usize, any::<prop::sample::Index>(), prop::collection::vec(harm(), 0..12), 0..20u8, pause()), 1..14),
     ) {
         let mut bench = Bench::new();
         // What each value looks like, from a good line.
@@ -327,7 +582,8 @@ proptest! {
         };
         // It has restarted, and the driver has not heard from it since.
         let mut unheard = false;
-        for (sign, value, harm, restart) in steps {
+        for (sign, value, harm, restart, pause) in steps {
+            bench.clock.pass(Duration::from_secs(pause));
             let sign = SIGNS[sign];
             let value = value.get(&values(sign)).clone();
             bench.station.line().harm = harm;
@@ -346,8 +602,10 @@ proptest! {
             }
         }
         bench.station.line().harm.clear();
-        // The first may still end a session in which nobody knows the numbers.
+        // The first may still end a session in which nobody knows the numbers. If it was a login that led to nothing,
+        // the driver waits before the next one, for half a minute at most.
         let _ = bench.poll();
+        bench.clock.pass(Duration::from_secs(30));
         for sign in SIGNS {
             for value in values(sign).into_iter().take(3) {
                 prop_assert_eq!(bench.show(sign, &value), Ok(()));

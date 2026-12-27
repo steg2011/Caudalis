@@ -94,4 +94,4 @@ Not in scope: the tunnels between the River Torrens and Darlington, which are be
 - **Next:** nothing in this spec.
 - **Known limit:** no sign with a speed is published for the Northern Expressway before 19.9 km, the Southern Expressway south of Majors
   Road, or the Port River Expressway west of Hanson Road. A plan there warns, and has only message signs, which are made up.
-- **For people to decide:** the lanes (A6), the signs of `FORCED` (A5), and ADR 0019.
+- **For people to decide:** the lanes (A6) and the signs of `FORCED` (A5). ADR 0019 was accepted by the owner on 2026-12-27.

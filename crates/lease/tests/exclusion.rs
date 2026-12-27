@@ -122,8 +122,10 @@ proptest! {
                 }
             }
             for (node, manager) in nodes.iter_mut().enumerate() {
+                // A node is not ready for the lease all the time, and each at other times.
+                let ready = !(now / 700 + node as u64).is_multiple_of(4);
                 if !lucks[node].paused(now)
-                    && let Some(request) = manager.poll(lucks[node].clock(now), true)
+                    && let Some(request) = manager.poll(lucks[node].clock(now), ready)
                 {
                     outbox.push((node, Message::Request(request)));
                 }
@@ -307,6 +309,73 @@ fn a_node_that_finds_it_holds_the_lease_already_takes_it_up() {
     assert_eq!(event, Some(LeaseEvent::Acquired { epoch: 1 }));
     // Counted from when the store granted it, at 260.
     assert_eq!(node.fence_at(), Some(at(260 + 1_700)));
+}
+
+/// The reply to an acquire is lost, and when the node hears that it has the lease, it may not
+/// have it any more. Nobody else can take it until it has run out, so it goes back at once.
+#[test]
+fn inv_24_26_a_lease_that_its_holder_may_not_have_goes_back_at_once() {
+    let mut store = MemoryStore::default();
+    let (mut node, mut peer) = (manager(0, &steady()), manager(1, &steady()));
+    drive(&mut node, &mut store, at(0));
+    let acquire = node.poll(at(0), true).unwrap();
+    store.apply(at(0), &acquire.scope, &acquire.op);
+    let mut requests = 0;
+    let mut taken_at = None;
+    for now in (250..2_500).step_by(10) {
+        // It has fallen behind meanwhile.
+        if let Some(request) = node.poll(at(now), false) {
+            requests += 1;
+            let outcome = store.apply(at(now), &request.scope, &request.op);
+            let id = request.id;
+            assert_eq!(node.on_reply(at(now), &StoreReply { id, outcome }), None);
+        }
+        assert_eq!(node.authority(at(now)), None);
+        if drive(&mut peer, &mut store, at(now)).is_some() {
+            taken_at.get_or_insert(now);
+        }
+    }
+    // The other node at its site need not wait for two seconds.
+    assert!(taken_at.unwrap() < 600, "{taken_at:?}");
+    // And it does not ask at every turn.
+    assert!(requests < 60, "{requests}");
+}
+
+/// What a lost reply leaves behind does not let a node jump the queue later.
+#[test]
+fn a_node_that_was_told_it_holds_the_lease_waits_its_turn_afterwards() {
+    let mut store = MemoryStore::default();
+    let (mut holder, mut remote) = (manager(0, &steady()), manager(2, &steady()));
+    for now in 5_000..5_030 {
+        drive(&mut holder, &mut store, at(now));
+    }
+    // The holder gives the lease to its own site, which the remote node must leave alone for a second.
+    holder.release(at(5_040), SiteId::new("a"));
+    drive(&mut holder, &mut store, at(5_040));
+    // The remote node is not ready, and is told once that the lease is its own, by a store that
+    // does not know the epoch.
+    let request = remote.poll(at(5_050), false).unwrap();
+    let outcome = StoreOutcome::Held {
+        lease: remote.lease_id(),
+        site: SiteId::new("b"),
+        epoch: 0,
+    };
+    let id = request.id;
+    remote.on_reply(at(5_050), &StoreReply { id, outcome });
+    for now in 5_051..5_300 {
+        if let Some(request) = remote.poll(at(now), false) {
+            let outcome = store.apply(at(now), &request.scope, &request.op);
+            let id = request.id;
+            remote.on_reply(at(now), &StoreReply { id, outcome });
+        }
+    }
+    let mut taken_at = None;
+    for now in 5_300..8_000 {
+        if drive(&mut remote, &mut store, at(now)).is_some() {
+            taken_at.get_or_insert(now);
+        }
+    }
+    assert!(taken_at.unwrap() >= 6_040, "{taken_at:?}");
 }
 
 fn lease_id(op: &StoreOp) -> Option<caudalis_lease::LeaseId> {

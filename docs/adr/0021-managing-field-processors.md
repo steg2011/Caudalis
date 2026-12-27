@@ -1,6 +1,6 @@
 # ADR 0021: Field processors are managed from the operator interface, by a program of their own
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-27
 - Extends: ADR 0010 (plugins as processes, a plugin manager), ADR 0009 (systemd and Podman run everything)
 

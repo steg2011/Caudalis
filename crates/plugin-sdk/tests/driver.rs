@@ -34,6 +34,8 @@ enum Flaw {
     LosesTheNumber,
     AnswersTwice,
     OutOfOrder,
+    /// It answers every request, and refuses one that comes while another waits.
+    RefusesWhenBusy,
     DiesOfGarbage,
 }
 
@@ -106,6 +108,11 @@ async fn check(flaw: Flaw) -> Vec<String> {
             Err(_) if flaw == Flaw::DiesOfGarbage => dead.store(true, Ordering::Relaxed),
             Ok(mut show) if flaw == Flaw::ShowsNothing && show.value.is_none() => {
                 show.value = Some(speed(30));
+                bytes = show.encode_to_vec();
+            }
+            // The driver refuses a request without a value.
+            Ok(mut show) if flaw == Flaw::RefusesWhenBusy && !sent.lock().unwrap().is_empty() => {
+                show.value = None;
                 bytes = show.encode_to_vec();
             }
             Ok(show) if flaw == Flaw::DropsLowNumbers => {
@@ -182,6 +189,10 @@ async fn each_broken_rule_is_found() {
         (Flaw::ShowsNothing, "a request without a value is refused"),
         (
             Flaw::OutOfOrder,
+            "requests are carried out and answered in order",
+        ),
+        (
+            Flaw::RefusesWhenBusy,
             "requests are carried out and answered in order",
         ),
         (Flaw::DiesOfGarbage, "it answers within 300 ms"),

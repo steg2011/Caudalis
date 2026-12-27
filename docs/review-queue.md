@@ -38,6 +38,15 @@ that a failing test proved.
   `Status.standing` (what a node runs and has found) and `HandoverAsked.overridden`. In `api.proto`:
   `HandOver.override_reason`, `NodeStatus.shadow_steps`, and `ShadowCount.differed` and `blind`.
 
+- **Found by the audit of spec 042, and changed with the owner's word of 2026-12-27** (spec 043, A1 to A3). Read each:
+  - `crates/fp-agent/src/agent.rs`: a command is answered as outranked, not as rejected by the controller, when the
+    controller refused the value of another claim. Its claim stays.
+  - `crates/lease/src/manager.rs`: a node that finds its name on a lease it did not know it had gives it back at once
+    if it is not ready, and takes it up at once if it is. `crates/sim/src/world.rs` can lose the answers of the store
+    to one node, for the test.
+  - `crates/proto/tests/compatible.rs` reads reserved numbers. `crates/proto/frozen/caudalis/field/v1/field.proto`
+    was corrected once: `pending_output = 6` where it had `reserved 6`. No message changed.
+
 ## Open questions, with provisional defaults
 
 `docs/architecture.md` leaves these open. The code does not decide them. Where it needs a
@@ -597,7 +606,7 @@ value it takes one from the configuration.
 - **Added:** `data/adelaide/`, cuts of three datasets of the State, and the road made of them and of `data/sef/`: the North-South Motorway from Gawler
   to the River Torrens, the Southern Expressway, the Port River Expressway with the Salisbury Highway, and the other roads of Adelaide with
   published signs. The demonstration runs on it. The lab and the random runs stay on the freeway.
-- **Accept or change:** ADR 0019 is Proposed.
+- **Accepted** by the owner on 2026-12-27: ADR 0019.
 - **Confirm, provisional:** 038 A6, the lanes.
 - **Decided** by the owner: the Southern Expressway northbound has three lanes from Reynella to Majors Road and then four (pull request 51).
 - **Confirm, provisional:** 038 A5. `FORCED` in `data/adelaide/build.py` lists the signs that are not on the road whose number they have, with the reason. The
@@ -638,10 +647,42 @@ value it takes one from the configuration.
 
 - **Added:** `crates/fp-manager`, a program on each field processor that tells how the machine is, restarts services or the machine, and
   switches features on and off. The page "Field processors" of the interface shows and does all of that.
-- **Accept or change:** ADR 0021 is Proposed. It gives a site the means to restart a machine at the road.
+- **Accepted** by the owner on 2026-12-27: ADR 0021, which gives a site the means to restart a machine at the road.
 - **Confirm:** 041 A8. Only an administrator may order it, and only through the node in control.
 - **Confirm:** 041 A5. A driver that no sign needs is switched off at the first start of the manager.
 - **Needs an installation step:** a certificate `manager-ID`, the polkit rule and `fp-manager.conf` on each field processor. Without them all goes on as before, and
   the page says that nothing is known of the machine.
 - **Never run on a real field processor.**
 - **Read first:** `crates/fp-manager/src/manager.rs`, then `deploy/polkit/50-caudalis-manager.rules`.
+
+## An independent audit, spec 042
+
+- **Added:** nothing. The repository was read by somebody who had not seen it before, and what a failing test could
+  prove was repaired: a site that waited for events of a lost site before it took control, proposals without a bound,
+  a message sign that was planned as a speed sign, a driver that the manager left switched off, a wait of the RTA
+  driver that had no end, a production node without an audit log, and smaller things. Each has its test in
+  `specs/042-independent-audit.md`.
+- **Confirm:** 042 A1. A node that has not been heard for `join_timeout` holds nobody back from control.
+- **Confirm:** 042 A2. A site forgets all but the 1,000 newest proposals that nobody confirmed.
+- **Confirm:** 042 A5 and A6. A production node does not start without `history` and `audit-log`, or with a network
+  whose name begins with `plugin-`. An installation that has either must change its configuration first.
+- **Confirm:** 042 A8. `deploy/systemd/caudalis.tmpfiles` gives the directories of the agent's keys mode 0700, and the
+  unit of the manager cannot see them.
+- **Confirmed** by the owner on 2026-12-27: A1, A2, A5 and A8 above.
+- **Read first:** the Handoff of `specs/042-independent-audit.md`, then `crates/core/src/replica.rs` at `watch_health`.
+
+## What the owner decided after the audit, spec 043
+
+- **Added:** nothing new. The answers of 2026-12-27 to the questions of the audit, carried out: three repairs in code
+  that needs a sign-off (above, under the changes to the lease, the agent and the contracts), a shadow gate that counts
+  each corridor by itself, sign drivers that refuse a new value for a sign with a fault, the timing of both drivers,
+  gantry lines at one place read as one gantry, and a limit on what a plugin can write to the log.
+- **Confirm:** 043 A4. A sign with a fault of its display is left as it is and refuses every value but blank. The
+  driver does not blank it by itself.
+- **Confirm:** 043 A6. Your answer on two gantries at one place was read as: do not refuse the road, treat the place as
+  one, and list such places for the administrator when a version is added (`caudalis config add`).
+- **Confirm:** the smaller points in the Handoff of the spec: which RTA fault codes count, how the NTCIP driver counts
+  questions without an answer.
+- **Accepted** by the owner: ADRs 0019 and 0021.
+- **Never run against a real sign.** The fault lists of both drivers come from the documents alone.
+- **Read first:** `specs/043-decisions-after-the-audit.md`, then `crates/lease/src/manager.rs` at `unheard`.

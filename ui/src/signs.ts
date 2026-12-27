@@ -54,6 +54,11 @@ export const around = (signs: Map<string, Sign>, sign: Sign): Sign[] =>
 export const usual = (sign: Sign | undefined): OutputValue =>
   !sign || sign.kind === "message" ? { text: "" } : { speedKmh: sign.normalKmh };
 
+/** What a sign shows once no plan and no person wants anything of it: what the algorithm wants, then its
+ * fallback, then its usual value (INV-10). */
+export const without = (device: Device | undefined, sign: Sign | undefined): OutputValue =>
+  device?.report?.slots?.algorithm ?? device?.report?.slots?.localFallback ?? usual(sign);
+
 /** Which of the plans on a sign wins (ADR 0018): closed, an arrow, the lowest speed, open. Text and arrows go
  * by priority, and then by distance. */
 function strongest(plans: PlanValue[]): PlanValue | undefined {

@@ -110,6 +110,9 @@ pub struct LeaseManager {
     in_flight: Option<InFlight>,
     /// The highest epoch that this node knows of.
     seen: u64,
+    /// The epoch of a tenure under this node's lease ID that the store has and this node was
+    /// never told of, because the reply to its acquire was lost. 0 if the store did not say.
+    unheard: Option<u64>,
 }
 
 impl LeaseManager {
@@ -127,6 +130,7 @@ impl LeaseManager {
             next_send: now,
             in_flight: None,
             seen: 0,
+            unheard: None,
         }
     }
 
@@ -202,20 +206,40 @@ impl LeaseManager {
         if now < self.next_send {
             return None;
         }
+        let standby = matches!(self.role, Role::Standby { .. });
+        let unheard = self.unheard.take().filter(|_| standby);
+        if let Some(epoch) = unheard.filter(|_| !may_acquire) {
+            if epoch == 0 {
+                // It can neither take the lease up nor name it to give it back.
+                self.next_send = now + self.config.read_every;
+                return None;
+            }
+            // It may not have the lease (INV-24), and nobody else can until it has run out. So
+            // it goes back at once, to the nodes of this site first.
+            info!(node = %self.config.node, epoch, "lease given back; this node is not ready for it");
+            let to = self.config.site.clone();
+            self.role = Role::Releasing { epoch, to };
+        }
+        let take_up = unheard.is_some() && may_acquire;
         let op = match &self.role {
             Role::Holder { epoch, .. } => StoreOp::Renew {
                 lease: self.lease,
                 epoch: *epoch,
             },
-            Role::Standby {
-                free_since: Some(since),
-            } if may_acquire && now >= *since + self.patience() => StoreOp::Acquire {
-                lease: self.lease,
-                node: self.config.node.clone(),
-                site: self.config.site.clone(),
-                ttl: self.config.ttl,
-                above: self.seen,
-            },
+            // The lease is this node's own already: asking again tells the epoch and the time left.
+            Role::Standby { free_since }
+                if take_up
+                    || free_since
+                        .is_some_and(|since| may_acquire && now >= since + self.patience()) =>
+            {
+                StoreOp::Acquire {
+                    lease: self.lease,
+                    node: self.config.node.clone(),
+                    site: self.config.site.clone(),
+                    ttl: self.config.ttl,
+                    above: self.seen,
+                }
+            }
             Role::Standby { .. } => StoreOp::Read,
             Role::Releasing { epoch, to } => StoreOp::Release {
                 lease: self.lease,
@@ -265,12 +289,12 @@ impl LeaseManager {
                 }
                 None
             }
-            StoreOutcome::Held { lease, .. } if *lease == self.lease => {
-                // An acquire succeeded but its reply never arrived. Ask again to learn the
-                // epoch and the time left.
-                self.role = Role::Standby {
-                    free_since: Some(Uptime::default()),
-                };
+            StoreOutcome::Held { lease, epoch, .. } if *lease == self.lease => {
+                // An acquire succeeded but its reply never arrived. The next request takes the
+                // lease up and learns the time left, or gives it back if this node may not have
+                // it by then.
+                self.has_seen(*epoch);
+                self.unheard = Some(*epoch);
                 self.next_send = now;
                 None
             }
@@ -342,6 +366,7 @@ impl LeaseManager {
     }
 
     fn new_lease_id(&mut self) {
+        self.unheard = None;
         self.lease = LeaseId(self.lease.0.wrapping_add(1));
     }
 }

@@ -35,3 +35,18 @@ pub(crate) fn readable(fault: u8) -> bool {
         | 0x24 | 0x27 | 0x29 | 0x2A
     )
 }
+
+/// A fault of a sign or of a controller, for an operator to read (C.2). Only the faults that the simulated controllers
+/// know as well have words here, so that no fault gets a wrong name. The code is always there.
+pub(crate) fn fault(code: u8) -> String {
+    let fault = match code {
+        0x01 => "its power has failed",
+        0x08 => "several of its LEDs have failed",
+        0x0F => "it is switched off",
+        0x10 => "somebody at the cabinet has taken over",
+        0x11 => "the electronics that drive its display have failed",
+        0xFF => "a fault that it reported before is still there",
+        _ => return format!("code {code:02X}"),
+    };
+    format!("{fault} (code {code:02X})")
+}

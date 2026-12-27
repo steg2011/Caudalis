@@ -7,7 +7,7 @@ use caudalis_core::SiteConfig;
 use caudalis_db::Database;
 use caudalis_host::{BadSettings, Line, Once, Tls, check_server, read_settings, token};
 use caudalis_lease::Scope;
-use caudalis_node::{NodeAddress, NodeConfig};
+use caudalis_node::{NodeAddress, NodeConfig, PLUGIN_SCOPE};
 use caudalis_proto::NodeId;
 
 /// A version that stops the program does so within the first.
@@ -78,7 +78,14 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
         match line.key() {
             "node" => node.id = identifier(&line, line.exactly::<1>()?[0])?.into(),
             "network" => {
-                node.scope = Scope(identifier(&line, line.exactly::<1>()?[0])?.to_owned());
+                let name = identifier(&line, line.exactly::<1>()?[0])?;
+                // The lease of a plugin is kept under `plugin-NAME`, beside that of the network.
+                if name.starts_with(PLUGIN_SCOPE) {
+                    return Err(
+                        line.wrong("a network is not called plugin-: a plugin could take control")
+                    );
+                }
+                node.scope = Scope(name.to_owned());
             }
             "installation" => {
                 node.site.lab = match line.exactly()? {
@@ -219,6 +226,11 @@ pub fn read_config(text: &str) -> Result<Program, BadSettings> {
         (None, None) => None,
         _ => return whole("history and audit-log belong together"),
     };
+    // An override of the gate is carried out whether or not somebody writes it down, and it only
+    // means something if it cannot be done unaudited (ADR 0015).
+    if program.history.is_none() && !node.site.lab {
+        return whole("a production node needs history and audit-log");
+    }
     let scheme = if node.etcd_tls.is_some() {
         "https://"
     } else {
@@ -302,6 +314,11 @@ mod tests {
             ("http://e:1", "http://e:1 http://e:1", "there twice"),
             ("event-log l", "event-log \"\"", "needs a name"),
             ("network n", "network n.m", "n.m"),
+            (
+                "network n",
+                "network plugin-p",
+                "a plugin could take control",
+            ),
             ("no-tls", "no-tls\nversions v", "belong together"),
             ("no-tls", "no-tls\ndatabase host=d", "belong together"),
             ("no-tls", "no-tls\nversions v\ndatabase d", "database:"),
@@ -354,6 +371,22 @@ mod tests {
         }
         let program = read_config(example).unwrap();
         assert!(program.node.tls.is_some() && program.node.etcd_tls.is_some());
+    }
+
+    /// ADR 0015: nothing overrides the gate of a production node unaudited.
+    #[test]
+    fn a_production_node_has_an_audit_log() {
+        assert!(read_config(EXAMPLE).unwrap().history.is_some());
+        let lines = EXAMPLE.lines();
+        let without =
+            |line: &&str| !line.starts_with("history ") && !line.starts_with("audit-log ");
+        let silent = lines.filter(without).collect::<Vec<_>>().join("\n");
+        assert_ne!(silent, EXAMPLE.trim_end());
+        let error = read_config(&silent).unwrap_err();
+        assert!(
+            error.to_string().contains("needs history and audit-log"),
+            "{error}"
+        );
     }
 
     proptest! {

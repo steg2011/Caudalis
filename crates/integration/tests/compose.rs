@@ -424,7 +424,20 @@ fn inv_15_18_the_road_changes_one_site_after_the_other() {
         ("/lab/road.conf", "version 1"),
         ("/lab/road-2.conf", "version 2"),
     ] {
-        assert_eq!(site.admin(&["add", file, "a note"]).unwrap(), version);
+        let said = site.admin(&["add", file, "a note"]).unwrap();
+        let mut lines = said.lines();
+        assert_eq!(lines.next(), Some(version), "{said}");
+        // Then the places that more than one gantry line names, for the administrator to look at (spec 043, A6).
+        // The freeway has a pair of speed signs that are named apart.
+        let notes: Vec<_> = lines.collect();
+        assert!(
+            notes.iter().all(|note| note.starts_with("note: ")),
+            "{said}"
+        );
+        assert!(
+            notes.iter().any(|note| note.contains("VSS-175, VSS-176")),
+            "{said}"
+        );
     }
     let sites = |first: &str| if first == "a" { ["a", "b"] } else { ["b", "a"] };
     let nodes = |site: &str| {

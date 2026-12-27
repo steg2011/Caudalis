@@ -1175,6 +1175,37 @@ fn inv_12_14_a_command_is_not_blamed_for_what_the_cabinet_wants() {
     assert_eq!(bench.showing("s1"), kmh(40));
 }
 
+/// The controller refuses what one plan wants. A command of another plan, with a value that is
+/// not asked for as long as that one is stronger, is taken, and is there when the first has gone.
+#[test]
+fn inv_12_14_a_command_is_not_blamed_for_the_value_of_another_claim() {
+    let (bench, mut centre) = (Bench::settled(), Centre::default());
+    let mut agent = bench.start(0);
+    agent.on_connect(at(0), "a".into(), true);
+    apply(&mut agent, &centre.operator("s1", Some(kmh(80))));
+    apply(&mut agent, &centre.plan("s1", "p1", Some(kmh(40))));
+    bench.refuse(&kmh(40));
+    let ack = agent.on_command(WALL, &centre.operator("s1", None));
+    assert_eq!(ack.result(), AckResult::ControllerRejected);
+    assert_eq!(bench.showing("s1"), kmh(80));
+    let ack = agent.on_command(WALL, &centre.plan("s1", "p2", Some(kmh(60))));
+    assert_eq!(ack.result(), AckResult::Applied);
+    // The refusal is still that of the first plan.
+    let report = agent.take_report(at(10)).unwrap();
+    let device = report.devices.iter().find(|d| d.device_id == "s1").unwrap();
+    assert_eq!(device.refusal.as_ref().unwrap().plan_id, "p1");
+    // After a restart too.
+    drop(agent);
+    let mut agent = bench.start(1_000);
+    agent.on_connect(at(1_000), "a".into(), true);
+    apply(&mut agent, &centre.plan("s1", "p1", None));
+    assert_eq!(bench.showing("s1"), kmh(60));
+    // One with the value that is refused is blamed for it.
+    let ack = agent.on_command(WALL, &centre.plan("s1", "p3", Some(kmh(40))));
+    assert_eq!(ack.result(), AckResult::ControllerRejected);
+    assert_eq!(bench.showing("s1"), kmh(60));
+}
+
 /// Spec 007, AC11: controllers that refuse are asked in turn, one a second, because each may
 /// take its time to say no.
 #[test]

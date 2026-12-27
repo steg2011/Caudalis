@@ -80,7 +80,7 @@ fn inv_18_19_the_plan_before_goes_once_every_sign_has_the_new_one() {
     let gone = bench.core.take_dispatches();
     assert_eq!(
         (releases(&gone), gone.len()),
-        (old.devices.len(), gone.len())
+        (old.devices.len(), old.devices.len())
     );
     bench.obey(&gone);
     bench.wait(500);

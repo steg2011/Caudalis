@@ -6,8 +6,10 @@ d /etc/caudalis/tls 0750 root caudalis -
 d /etc/caudalis/tls/node 0750 root caudalis -
 d /etc/caudalis/tls/api 0750 root caudalis -
 d /etc/caudalis/tls/etcd-client 0750 root caudalis -
-d /etc/caudalis/tls/field 0750 root caudalis -
-d /etc/caudalis/tls/agent 0750 root caudalis -
+# On a field processor the manager is in the group caudalis, to read /etc/caudalis. It may not speak for the
+# agent (ADR 0021), so the group does not open the agent's two identities.
+d /etc/caudalis/tls/field 0700 caudalis caudalis -
+d /etc/caudalis/tls/agent 0700 caudalis caudalis -
 d /etc/caudalis/tls/manager 0750 root caudalis-manager -
 d /etc/caudalis/tls/probe 0750 root caudalis -
 d /etc/caudalis/tls/bus 0700 root root -

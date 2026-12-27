@@ -6,9 +6,9 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use caudalis_core::CommandStatus;
+use caudalis_core::{CommandStatus, ConfirmError, MOST_PROPOSALS};
 use caudalis_proto::field::{AckResult, output_value::Value};
-use common::{Bench, at, up};
+use common::{Bench, at, incident, up};
 
 /// The shortest of many ticks, so that a busy machine does not count.
 fn tick(bench: &mut Bench) -> Duration {
@@ -58,6 +58,23 @@ fn commands_of_the_algorithm_are_forgotten_once_they_are_settled() {
     let tally = bench.core.commander().desk().unwrap().tally();
     assert_eq!((tally.issued, tally.applied), (8_001, 5_001));
     assert_eq!(tally.unconfirmed, 3_000);
+}
+
+/// Somebody, or something, asks for a plan for one incident after another and confirms none.
+#[test]
+fn proposals_that_nobody_confirms_are_forgotten() {
+    let mut bench = Bench::new();
+    let mut ids = Vec::new();
+    for n in 0..MOST_PROPOSALS + 200 {
+        let (id, _) = bench.propose(incident(&format!("i{n}"), 4_200, 3));
+        ids.push(id);
+    }
+    let kept = ids.iter().filter(|id| bench.core.proposal(**id).is_some());
+    assert_eq!(kept.count(), MOST_PROPOSALS);
+    // The oldest went, and answers like one that never was. The newest can be confirmed.
+    let (first, last) = (ids[0], ids[ids.len() - 1]);
+    assert_eq!(bench.confirm(first).unwrap_err(), ConfirmError::Unknown);
+    assert!(bench.confirm(last).is_ok());
 }
 
 /// What was deleted stays in the log for ever.

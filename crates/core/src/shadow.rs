@@ -19,10 +19,12 @@ pub struct ShadowCounts {
     /// Steps repeated and compared, in the corridor that has the fewest. Of a corridor that is
     /// not the same at both, the steps taken beside the other node.
     pub compared: u64,
-    /// Steps for which this node measured the same and set the same limits by itself.
+    /// Steps for which this node measured the same and set the same limits by itself, in the
+    /// corridor that has the fewest of these and of quiet steps together. Each corridor has to show
+    /// it by itself (spec 043, A5).
     pub agreed: u64,
-    /// Steps for which neither of the two nodes had any measurement, in the corridor that has the
-    /// fewest (spec 014, A5).
+    /// Steps for which neither of the two nodes had any measurement, in that same corridor (spec
+    /// 014, A5).
     pub quiet: u64,
     /// Steps compared that set a limit. The others say less.
     pub with_limits: u64,
@@ -164,13 +166,16 @@ impl Shadow {
                 .zip(&corridors)
                 .filter(|(_, c)| !c.new_here())
         };
+        // The corridor that has least to show counts, not all of them together.
+        let same = |c: &Evidence| c.agreed.saturating_add(c.quiet);
+        let weakest = both().map(|(_, c)| *c).min_by_key(same).unwrap_or_default();
         let changed = road.corridors.keys().zip(&corridors);
         let changed = changed.filter(|(_, c)| c.changed || c.new_here());
         ShadowCounts {
             compared: corridors.iter().map(beside).min().unwrap_or(0),
             changed: changed.map(|(id, _)| id.clone()).collect(),
-            agreed: corridors.iter().map(|c| c.agreed).sum(),
-            quiet: both().map(|(_, c)| c.quiet).min().unwrap_or(0),
+            agreed: weakest.agreed,
+            quiet: weakest.quiet,
             with_limits: known.map_or(0, |k| k.with_limits),
             mismatched: known.map_or(0, |k| k.mismatched),
             skipped: known.map_or(0, |k| k.skipped),
@@ -678,6 +683,42 @@ mod tests {
         let counts = standby.counts(&road, "r1");
         assert_eq!((counts.agreed, counts.quiet), (0, 0), "{counts:?}");
         assert!(!counts.apart && !counts.may_take_over(1));
+    }
+
+    /// Each corridor has to show by itself that this node measures the same as the other (spec 043, A5).
+    #[test]
+    fn inv_30_a_corridor_that_agrees_does_not_stand_in_for_another() {
+        let mut road = fixture::road();
+        let mut south = road.corridors[&north()].clone();
+        south.stations = [("x1".into(), 500)].into();
+        road.corridors.insert("south".into(), south);
+        let (mut active, mut standby) = (started(), started());
+        for round in ROUND..ROUND + 9 {
+            // Both measure the same in the north, and never the same in the south.
+            active.on_telemetry(at(round + 1, 0), &road, &telemetry("x1", round, 98));
+            standby.on_telemetry(at(round + 1, 0), &road, &telemetry("x1", round, 97));
+            for step in feed(&mut active, &road, round, &[98]) {
+                standby.compare(&road, &step);
+            }
+            feed(&mut standby, &road, round, &[98]);
+        }
+        let counts = standby.counts(&road, "r1");
+        assert_eq!((counts.compared, counts.mismatched), (9, 0), "{counts:?}");
+        assert!(!counts.apart && !counts.may_take_over(1), "{counts:?}");
+        assert_eq!((counts.agreed, counts.quiet), (0, 0));
+        // And with both, the number is that of one corridor, not of the two together.
+        let (mut active, mut standby) = (started(), started());
+        for round in ROUND..ROUND + 9 {
+            active.on_telemetry(at(round + 1, 0), &road, &telemetry("x1", round, 98));
+            standby.on_telemetry(at(round + 1, 0), &road, &telemetry("x1", round, 98));
+            for step in feed(&mut active, &road, round, &[98]) {
+                standby.compare(&road, &step);
+            }
+            feed(&mut standby, &road, round, &[98]);
+        }
+        let counts = standby.counts(&road, "r1");
+        assert_eq!((counts.agreed, counts.quiet), (9, 0), "{counts:?}");
+        assert!(counts.may_take_over(9) && !counts.may_take_over(10));
     }
 
     /// A7: what a node works out is never taken from the active node.
