@@ -20,6 +20,51 @@ use caudalis_rta_sign::{Kind, Station, TcpLine};
 use proptest::prelude::*;
 use tokio::sync::mpsc;
 
+/// A line on which something always comes, and never an answer: noise, or packets for somebody else.
+struct Chatter {
+    clock: Arc<bench::TestClock>,
+    read: u32,
+}
+
+impl caudalis_rta_sign::Line for Chatter {
+    fn send(&mut self, _: &[u8], _: Duration) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn receive(&mut self, within: Duration) -> std::io::Result<Vec<u8>> {
+        self.read += 1;
+        assert!(self.read < 10_000, "the driver waits for ever");
+        // Sooner than the driver gives up on an answer.
+        let gap = Duration::from_millis(5);
+        self.clock
+            .pass(gap.min(within).max(Duration::from_millis(1)));
+        Ok(b"\x15noise".to_vec())
+    }
+
+    fn reset(&mut self) {}
+}
+
+/// The thread of a controller that waited for ever would say for ever that its signs are well.
+#[test]
+fn inv_10_a_line_that_never_falls_silent_does_not_hold_the_driver() {
+    let clock = Arc::new(bench::TestClock::default());
+    let line = Chatter {
+        clock: clock.clone(),
+        read: 0,
+    };
+    let mut station = Station::new(station_config(), line, clock.clone());
+    let begun = clock.now().uptime;
+    let until = begun + Duration::from_millis(180);
+    assert!(station.poll(until).is_err());
+    let took = clock.now().uptime.since(begun);
+    assert!(took <= Duration::from_millis(200), "{took:?}");
+    let said = station.signs();
+    assert!(
+        said.iter()
+            .all(|sign| !sign.healthy && sign.shows.is_none())
+    );
+}
+
 /// AC2.
 #[test]
 fn inv_10_33_every_face_is_shown_and_read_back() {

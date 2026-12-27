@@ -244,7 +244,12 @@ impl<L: Line> Station<L> {
                 // Part of a message or a plan of the controller.
                 Err(Trouble::Rejected(IN_USE)) => in_use.insert(frame),
                 answer => {
-                    answer?;
+                    // A controller without a session has stored nothing, whatever it answers.
+                    match message::status(&answer?) {
+                        Some(status) if status.online => {}
+                        Some(_) => return Err(Trouble::Rejected(OFFLINE)),
+                        None => return Err(Trouble::Nonsense),
+                    }
                     let picture = Some(picture.clone());
                     let stored = Stored {
                         revision,
@@ -418,6 +423,9 @@ impl<L: Line> Station<L> {
                             [message::REJECT, kind, _] | [message::DONE, kind] => {
                                 Some(&kind) == message.first()
                             }
+                            // Neither has another length. One that is cut short says nothing, and above
+                            // all not that it was done.
+                            [message::REJECT | message::DONE, ..] => false,
                             _ => true,
                         };
                         let wanted = answer
@@ -442,7 +450,14 @@ impl<L: Line> Station<L> {
                     _ => {}
                 }
             }
-            let within = self.config.answer_within.min(self.left(until));
+            // On a line that never falls silent, with noise or with packets for others, something comes
+            // every time. Without this end the thread of the controller would wait here for ever, and
+            // its signs would be said to be well for as long.
+            let left = self.left(until);
+            if left.is_zero() {
+                return None;
+            }
+            let within = self.config.answer_within.min(left);
             match self.line.receive(within) {
                 Ok(bytes) if !bytes.is_empty() => self.packets.push(&bytes),
                 _ => return None,
