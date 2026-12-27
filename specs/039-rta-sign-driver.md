@@ -39,6 +39,12 @@ simulated controller of each kind to try it on. The demonstration drives all its
 - A8. A sign is faulty if it or its controller reports a fault that may keep a driver from reading it, or is disabled. Batteries,
   temperature, doors, a single LED, a past reset and a past silence are logged only. The list is in
   `plugins/rta-sign/src/codes.rs`.
+  A sign with such a fault takes no new value but blank. The request is refused with the fault as its reason, and nothing
+  is sent that changes the display. Such a sign may not show what it is told, and the agent takes it that a sign that
+  refuses keeps what it showed (spec 007, A4): to carry the request out and then refuse it would have the agent put the old
+  value back, which flickers on the road. Blank is still carried out, because it is what the platform falls back on for a
+  sign that it knows nothing of. The driver asks for the status first, so a fault that has just ended refuses nothing. What
+  the driver reports of the sign is as before. A disabled sign is refused as before, blank too.
 - A9. An exchange that gets no answer after all its tries ends the session, because nobody knows then which number comes next.
   The next one opens another. No command does harm if it is carried out twice.
 - A10. The seed offset and password offset of each controller (TSI 3.4.1) are secrets. They are in the driver's configuration
@@ -47,6 +53,15 @@ simulated controller of each kind to try it on. The demonstration drives all its
   (INV-15). It then stores the faces that are missing, a few at a time, so that a change of speed needs no more than one command.
 - A12. The simulated controllers were written by another agent, who had the document and not the driver. So where both
   agree, two readings agree. That is less than a real controller.
+- A13. When a session ends or is found dead, the driver takes it that the controller has forgotten what was stored on it:
+  it may have restarted or been replaced. So what the driver knows of the frames is good for one session. In the next one
+  it reads the frames that its signs show, and stores a face again before it displays it. Until then it does not say what
+  a sign shows.
+- A14. The driver waits before it logs in again. The first login after a session that worked comes at once. After a login
+  that led to no status the driver waits 1 s, and twice as long after each further one, up to 30 s (as spec 007, A13). A
+  request in such a pause is refused at once, with what went wrong at the last login as its reason.
+- A15. A controller that does not take a face is offered the faces again after 30 s, and at once in a new session, because
+  the sign may have been repaired or replaced. Until then a face that is missing is stored when it is asked for, as in A3.
 
 ## Invariants touched
 
@@ -89,8 +104,21 @@ simulated controller of each kind to try it on. The demonstration drives all its
 
 ## Handoff
 
-- **Done:** all steps. The driver has never driven a real controller.
-- **Next:** nothing that this spec asks for. To confirm on a real sign: A1, A4, A5, A8.
+- **Done:** all steps. The driver has never driven a real controller. After that, by decision of the owner: a faulty sign
+  takes nothing new but blank (A8), and A13 to A15.
+- **Next:** nothing that this spec asks for. To confirm on a real sign: A1, A4, A5, A8, and A13 to A15.
+- **To confirm** with the owner:
+  - A8: the fault code FF says only that an earlier fault is still there. It counts as faulty, so a sign of which one
+    harmless fault has ended and another has not takes nothing but blank until the last is repaired. The driver does not
+    read the fault log, which would say which one it is.
+  - A8: the reason of a refusal names the fault in words only for the codes 01, 08, 0F, 10, 11 and FF, which the simulated
+    controllers know too. Any other fault is named by its code.
+  - A13: after a lost session a sign is reported without a value until the next status in a new session, about half a
+    second. Before, the last value was reported for up to 2.5 s more.
+  - A14: a session counts as one that worked once a status has come in it.
+  - Not repaired: the revision that the driver gives a frame is always 0, because `Picture::revision` takes the checksum of
+    a message that ends with its own checksum. So a status does not tell the driver that somebody else has changed a
+    frame in a session. With A13 it no longer matters after a lost session.
 - **Failing:** nothing.
 - **Blocked:** the extensions of VicRoads, because TCS 060 could not be had.
 
@@ -105,3 +133,8 @@ What the document leaves open, and how the simulated controllers read it. A real
 
 Two tests were added because the driver could be broken without any test noticing:
 `inv_10_an_acknowledgement_is_not_a_display` and `inv_10_a_frame_without_an_answer_is_unknown`.
+
+The tests of A8 and A13 to A15: `inv_14_a_faulty_sign_takes_nothing_new_but_blank`,
+`after_a_lost_session_the_frames_count_as_forgotten`, `a_driver_waits_before_it_logs_in_again` and
+`a_sign_that_refused_its_faces_is_offered_them_again`. In `inv_10_a_bad_line_tells_no_lie` time now passes between the
+requests, and half a minute before the line has to be good again, because of A14.
