@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { called, inOrder, placesOf, where } from "./alarms";
+import { called, inOrder, placesOf, titled, where } from "./alarms";
 import type { Corridor, StandingAlarm } from "./api";
 import type { Sign } from "./signs";
 
@@ -46,4 +46,6 @@ test("an alarm is where its signs are, unless it says so itself", () => {
 test("every kind has a name", () => {
   expect(called("field_silent")).toBe("Field processor not heard");
   expect(called("something_new")).toBe("Something new");
+  expect(titled(alarm("camera_sees/cam/wrong_way", { kind: "camera_sees" }))).toBe("Wrong-way driver");
+  expect(titled(alarm("camera_sees/cam/new_thing", { kind: "camera_sees" }))).toBe("Seen by a camera");
 });

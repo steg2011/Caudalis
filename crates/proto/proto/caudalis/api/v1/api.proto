@@ -9,6 +9,7 @@ import "caudalis/alarm/v1/alarm.proto";
 import "caudalis/field/v1/field.proto";
 import "caudalis/log/v1/log.proto";
 import "caudalis/manage/v1/manage.proto";
+import "caudalis/plugin/v1/plugin.proto";
 
 // Why a request was not carried out. Comes with every status from 400.
 message Error {
@@ -600,4 +601,40 @@ message AcknowledgeAlarms {
 message Acknowledged {
   // Those that were waiting for it.
   repeated string keys = 1;
+}
+
+// GET /v1/detectors: what cameras see and road loops measure (spec 045).
+message Detectors {
+  repeated CameraSource sources = 1;
+  repeated RoadCamera cameras = 2;
+  // Every station of the road, in the direction of travel.
+  repeated RoadLoops loops = 3;
+}
+
+// A program that reads cameras from their server.
+message CameraSource {
+  string name = 1;
+  // Why its cameras are not known now. Empty if they are.
+  string problem = 2;
+}
+
+message RoadCamera {
+  caudalis.plugin.v1.Camera camera = 1;
+  string source = 2;
+  // What it sees is known now. If not, `camera` is what was last known.
+  bool known = 3;
+}
+
+message RoadLoops {
+  string station_id = 1;
+  string corridor = 2;
+  uint32 position_m = 3;
+  uint32 lanes = 4;
+  // Where they are connected. Empty if this node has never heard.
+  string field_processor_id = 5;
+  // The last round that this node has got. Absent if there was none since it started.
+  caudalis.field.v1.Measurement last = 6;
+  uint64 heard_ms_ago = 7;
+  bool silent = 8;
+  bool congested = 9;
 }

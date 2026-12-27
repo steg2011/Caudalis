@@ -219,6 +219,61 @@ pub(crate) fn alarms<S: LogStore>(core: &SiteCore<S>, now: Now) -> api::Standing
     }
 }
 
+/// What cameras see and road loops measure (spec 045).
+pub(crate) fn detectors<S: LogStore>(core: &SiteCore<S>, now: Now) -> api::Detectors {
+    let (detectors, homes) = (core.detectors(), core.holders().homes());
+    let sources = detectors.sources().iter().map(|(name, source)| {
+        let known = source.knows(now.uptime);
+        api::CameraSource {
+            name: name.clone(),
+            problem: if known {
+                String::new()
+            } else {
+                source.problem(now.uptime)
+            },
+        }
+    });
+    let cameras = detectors.sources().iter().flat_map(|(name, source)| {
+        let known = source.knows(now.uptime);
+        source.last_known().map(move |camera| api::RoadCamera {
+            camera: Some(camera.clone()),
+            source: name.clone(),
+            known,
+        })
+    });
+    let corridors = core.road().corridors.iter();
+    let mut loops: Vec<_> = corridors
+        .flat_map(|(id, corridor)| {
+            let stations = corridor.stations.iter();
+            stations.map(move |(station, at)| (id, corridor, station, *at))
+        })
+        .map(|(id, corridor, station, position_m)| {
+            let state = detectors.stations().get(station);
+            let heard = state.map(|state| now.uptime.since(state.heard_at));
+            api::RoadLoops {
+                station_id: station.as_str().to_owned(),
+                corridor: id.as_str().to_owned(),
+                position_m,
+                lanes: corridor.lanes_at(position_m).into(),
+                field_processor_id: homes
+                    .get(station)
+                    .map(|field| field.as_str().to_owned())
+                    .unwrap_or_default(),
+                last: state.map(|state| state.last.clone()),
+                heard_ms_ago: heard.map_or(0, |heard| heard.as_millis() as u64),
+                silent: state.is_some_and(|state| state.silent(now.uptime)),
+                congested: state.is_some_and(|state| state.congested()),
+            }
+        })
+        .collect();
+    loops.sort_by(|a, b| (&a.corridor, a.position_m).cmp(&(&b.corridor, b.position_m)));
+    api::Detectors {
+        sources: sources.collect(),
+        cameras: cameras.collect(),
+        loops,
+    }
+}
+
 /// The field processors as machines, and the last orders to them (spec 041, A9).
 pub(crate) fn machines<S: LogStore>(core: &SiteCore<S>, now: Now) -> Machines {
     let known = core.machines().known().iter();

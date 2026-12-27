@@ -39,7 +39,7 @@ pub(super) struct Noticed {
     tell_at: Uptime,
 }
 
-fn wrong(after: Duration, alarm: alarm::Alarm) -> Wrong {
+pub(super) fn wrong(after: Duration, alarm: alarm::Alarm) -> Wrong {
     Wrong { alarm, after }
 }
 
@@ -147,6 +147,7 @@ impl<S: LogStore> SiteCore<S> {
         let mut found = self.wrong_nodes(now.uptime);
         self.wrong_signs(now.uptime, &mut found);
         self.wrong_plans(now.uptime, &mut found);
+        self.wrong_traffic(now.uptime, &mut found);
         let in_control = self.commander.authority(now.uptime).is_some();
         for news in self.noticed.list.look(now, found) {
             // Each node keeps a history. One of them is enough for this.

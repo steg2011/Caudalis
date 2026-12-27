@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { type ExpressionSpecification, type GeoJSONSource, LngLatBounds, Map as MapLibre, NavigationControl, ScaleControl, setWorkerUrl } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
-import type { Corridor, Gantry, IncidentKind, Road } from "./api";
+import type { Corridor, Detectors, Gantry, IncidentKind, Road } from "./api";
+import { CAMERA_STATES, LOOPS_STATES, cameraState, loopsState } from "./detectors";
 import { GantryFace, type Signs } from "./faces";
 import { type Line, type LngLat, at, between, laneAt, laneOffset, lanePixels, nearest } from "./geometry";
 import { lanesAt, stretches } from "./road";
@@ -20,6 +21,8 @@ export interface Place {
 /** From here on every gantry is drawn. Further out, only those that a plan or a proposal uses. */
 const ALL_FROM = 13.5;
 const USED_FROM = 10.5;
+/** From here on every camera and loop is drawn. Further out, only those that report something. */
+const DETECTORS_FROM = 12;
 /** From here on there are lanes to see and to click on. */
 export const LANES_FROM = 17.5;
 /** How long a closed lane is drawn, to each side of the incident. */
@@ -29,6 +32,9 @@ interface Props {
   road: Road;
   map: Map<string, Line>;
   signs: Signs;
+  detectors: Detectors;
+  detector?: string;
+  onDetector: (id: string) => void;
   /** Where something has happened. */
   incidents: (Place & { incidentId: string; kind: IncidentKind; blockedLanes: number[] })[];
   /** The one that somebody looks at. */
@@ -393,6 +399,49 @@ export function RoadMap(props: Props) {
     });
   };
 
+  /** On the right of their carriageway, because signs stand on the left. */
+  const watching = () => {
+    if (!map) return null;
+    const zoom = map.getZoom();
+    const { clientWidth: width, clientHeight: height } = map.getContainer();
+    const { cameras, loops } = props.detectors;
+    const all = [
+      ...cameras.map((one) => {
+        const state = cameraState(one);
+        return { ...one.camera, id: one.camera.cameraId, kind: "camera", state, says: CAMERA_STATES[state], news: state === "sees" };
+      }),
+      ...loops.map((one) => {
+        const state = loopsState(one);
+        return { ...one, id: one.stationId, kind: "loops", state, says: LOOPS_STATES[state], news: state === "congested" };
+      }),
+    ];
+    return all.map(({ id, kind, corridor, positionM, state, says, news }) => {
+      const line = linesOf.get(corridor);
+      if (!line || (zoom < DETECTORS_FROM && !news && id !== props.detector)) return null;
+      const { point, heading } = at(line, positionM);
+      const { x, y } = map.project(point);
+      if (x < -20 || y < -20 || x > width + 20 || y > height + 20) return null;
+      const turn = (heading * Math.PI) / 180;
+      const beside = 14 + (zoom < LANES_FROM ? 0 : (lanePixels(zoom, point[1]) * lanesOf(corridor, positionM)) / 2);
+      const style = { left: x + Math.cos(turn) * beside, top: y + Math.sin(turn) * beside, zIndex: news ? 3 : 1 };
+      return (
+        <button
+          key={id}
+          type="button"
+          className={`detector ${kind} ${state} ${id === props.detector ? "selected" : ""}`}
+          style={style}
+          title={`${id}: ${says}`}
+          aria-label={`${kind === "camera" ? "Camera" : "Road loops"} ${id}: ${says}`}
+          onClick={() => props.onDetector(id)}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d={kind === "camera" ? "M3 7h11v10H3zM14 11l7-4v10l-7-4z" : "M5 5h14v14H5zM9 9h6v6H9z"} />
+          </svg>
+        </button>
+      );
+    });
+  };
+
   const spotOf = (place: Place) => {
     const line = linesOf.get(place.corridor);
     if (!map || !line) return undefined;
@@ -406,6 +455,7 @@ export function RoadMap(props: Props) {
       <div ref={box} className="canvas" />
       <div className="over" onWheel={(event) => map?.getCanvas().dispatchEvent(new WheelEvent("wheel", event.nativeEvent))}>
         {numbers()}
+        {watching()}
         {drawn()}
         {incidents.map((incident) => {
           const style = spotOf(incident);

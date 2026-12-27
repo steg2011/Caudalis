@@ -152,6 +152,7 @@ impl Rig {
             tls: None,
             drivers: drivers.collect(),
             shared: Default::default(),
+            stations: Default::default(),
         };
         (agent, drivers)
     }

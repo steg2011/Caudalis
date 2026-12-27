@@ -155,6 +155,12 @@ fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
         ),
         (
             Method::GET,
+            "/v1/detectors",
+            Viewer,
+            on(MethodFilter::GET, detectors),
+        ),
+        (
+            Method::GET,
             "/v1/machines",
             Viewer,
             on(MethodFilter::GET, machines),
@@ -706,6 +712,11 @@ async fn acknowledge<S: Site>(
     let seen = seen.await.map_err(|_| Failure::timeout())?;
     let keys: Vec<_> = seen.into_iter().map(|alarm| alarm.key).collect();
     Ok(Json(api::Acknowledged { keys }))
+}
+
+async fn detectors<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Detectors> {
+    let detectors = look(&shared, show::detectors).await?;
+    Ok(Json(detectors))
 }
 
 async fn machines<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Machines> {

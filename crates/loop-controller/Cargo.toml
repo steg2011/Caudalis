@@ -1,0 +1,12 @@
+[package]
+name = "caudalis-loop-controller"
+description = "A simulated unit for road loops, with a line format of our own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+

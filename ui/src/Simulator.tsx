@@ -3,7 +3,8 @@
 import { useCallback, useState } from "react";
 import { Controller } from "./Controller";
 import { useEvery } from "./App";
-import { type Part, type Simulation, repairAll, setFault, simulation } from "./api";
+import { type Part, type Simulation, type Traffic, repairAll, setFault, setTraffic, simulation, traffic } from "./api";
+import { TrafficFaults, changes } from "./TrafficFaults";
 
 const FAULTS: Record<string, string> = {
   off: "Off",
@@ -24,12 +25,15 @@ const GROUPS: [Part["kind"], string, string][] = [
 
 export function Simulator() {
   const [now, setNow] = useState<Simulation>();
+  const [cars, setCars] = useState<Traffic>();
   const [note, setNote] = useState("");
   const [find, setFind] = useState("");
   const [open, setOpen] = useState<string>();
   const look = useCallback(async () => {
     try {
-      setNow(await simulation());
+      const [parts, detectors] = await Promise.all([simulation(), traffic()]);
+      setNow(parts);
+      setCars(detectors);
     } catch (error) {
       setNote((error as Error).message);
     }
@@ -45,8 +49,10 @@ export function Simulator() {
     await look();
   };
 
-  if (!now) return <p className="empty">{note || "Loading…"}</p>;
+  if (!now || !cars) return <p className="empty">{note || "Loading…"}</p>;
   const broken = now.parts.flatMap((part) => part.faults.filter((f) => f.active).map((f) => ({ part, fault: f.name })));
+  const changed = changes(cars);
+  const total = broken.length + changed.length;
   const searched = find.trim().toLowerCase();
   const matches = (part: Part) => `${part.name} ${part.place}`.toLowerCase().includes(searched);
   return (
@@ -59,12 +65,12 @@ export function Simulator() {
       </p>
       <section className="card">
         <h3>
-          {broken.length === 0 ? "Everything works" : `Broken now: ${broken.length}`}
-          <button type="button" className="main" disabled={broken.length === 0} onClick={() => void act(repairAll)}>
+          {total === 0 ? "Everything works" : `Changed or broken now: ${total}`}
+          <button type="button" className="main" disabled={total === 0} onClick={() => void act(repairAll)}>
             Repair everything
           </button>
         </h3>
-        {broken.length > 0 && (
+        {total > 0 && (
           <div className="chips">
             {broken.map(({ part, fault }) => (
               <button
@@ -76,6 +82,11 @@ export function Simulator() {
                 {part.name}: {FAULTS[fault] ?? fault} ×
               </button>
             ))}
+            {changed.map(({ of, name, what, text }) => (
+              <button key={text} type="button" title="Take it back" onClick={() => void act(() => setTraffic(of, name, what, false))}>
+                {text} ×
+              </button>
+            ))}
           </div>
         )}
         {note && (
@@ -84,6 +95,7 @@ export function Simulator() {
           </p>
         )}
       </section>
+      <TrafficFaults now={cars} act={act} />
       {open && <Controller key={open} sign={open} close={() => setOpen(undefined)} />}
       {GROUPS.map(([kind, title, about]) => {
         const parts = now.parts.filter((part) => part.kind === kind);

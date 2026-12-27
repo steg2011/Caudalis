@@ -8,6 +8,7 @@ import {
   type Priority,
   advice,
   called,
+  titled,
   inOrder,
   isNew,
   onlyHappened,
@@ -19,6 +20,7 @@ import {
 } from "./alarms";
 import type { StandingAlarm } from "./api";
 import type { Request } from "./Operations";
+import { suspected } from "./detectors";
 import { Table, useAction } from "./pages";
 import { lasting, named, sentence } from "./words";
 
@@ -52,7 +54,7 @@ export function AlarmsPage({ site, onMap, sound, setSound }: Props) {
     ({ alarm, at, text }) =>
       (!only || priorityOf(alarm) === only) &&
       (!unseen || isNew(alarm)) &&
-      `${called(alarm.kind)} ${text} ${at} ${alarm.deviceIds.join(" ")} ${alarm.planId}`.toLowerCase().includes(words),
+      `${titled(alarm)} ${text} ${at} ${alarm.deviceIds.join(" ")} ${alarm.planId}`.toLowerCase().includes(words),
   );
   const waiting = seen.filter(({ alarm }) => isNew(alarm)).map(({ alarm }) => alarm.key);
   const acknowledge = (keys: string[]) =>
@@ -62,7 +64,7 @@ export function AlarmsPage({ site, onMap, sound, setSound }: Props) {
   const show = (alarm: StandingAlarm, places: (typeof rows)[number]["places"]) =>
     onMap({
       what: "show",
-      name: called(alarm.kind),
+      name: titled(alarm),
       places,
       sign: alarm.deviceIds.length === 1 ? alarm.deviceIds[0] : undefined,
     });
@@ -125,6 +127,7 @@ export function AlarmsPage({ site, onMap, sound, setSound }: Props) {
           const plan = site.view.plans.find((p) => p.plan?.planId === alarm.planId && alarm.planId !== "");
           const opened = open === alarm.key;
           const page = pageOf(alarm.kind);
+          const suspect = stands(alarm) ? suspected(alarm) : undefined;
           return (
             <Fragment key={alarm.key}>
               <tr className={`alarm ${isNew(alarm) ? "new" : ""} ${opened ? "open" : ""}`}>
@@ -137,7 +140,7 @@ export function AlarmsPage({ site, onMap, sound, setSound }: Props) {
                 </td>
                 <td>
                   <button type="button" className="folder" aria-expanded={opened} onClick={() => setOpen(opened ? undefined : alarm.key)}>
-                    <i aria-hidden="true">{opened ? "▾" : "▸"}</i> <b>{called(alarm.kind)}</b>
+                    <i aria-hidden="true">{opened ? "▾" : "▸"}</i> <b>{titled(alarm)}</b>
                     {alarm.deviceIds.length === 1 && <> {alarm.deviceIds[0]}</>}
                   </button>
                   <small className="told">{text}</small>
@@ -148,6 +151,11 @@ export function AlarmsPage({ site, onMap, sound, setSound }: Props) {
                   <small className="told">{alarm.acknowledged ? `Seen by ${alarm.acknowledged.operator}` : "New"}</small>
                 </td>
                 <td className="actions">
+                  {suspect && (
+                    <button type="button" className="main" onClick={() => onMap({ what: "new", at: suspect, why: text })}>
+                      Make an incident
+                    </button>
+                  )}
                   {plan && (
                     <button type="button" onClick={() => onMap({ what: "change", plan: alarm.planId })}>
                       Change the plan
@@ -202,7 +210,7 @@ export function AlarmsPage({ site, onMap, sound, setSound }: Props) {
                         )}
                         {alarm.deviceIds.length > 0 && (
                           <>
-                            <dt>Signs</dt>
+                            <dt>{alarm.kind.startsWith("camera_") ? "Cameras" : ["congestion", "loops_silent"].includes(alarm.kind) ? "Road loops" : "Signs"}</dt>
                             <dd>{alarm.deviceIds.join(", ")}</dd>
                           </>
                         )}
@@ -264,7 +272,7 @@ export function News({ alarms }: { alarms: StandingAlarm[] }) {
   if (!first) return null;
   return (
     <a className={`news ${priorityOf(first).toLowerCase()}`} href="#/alarms">
-      <b>{called(first.kind)}</b> <span>{first.detail}</span>
+      <b>{titled(first)}</b> <span>{first.detail}</span>
       {more.length > 0 && <small>and {more.length} more</small>}
     </a>
   );

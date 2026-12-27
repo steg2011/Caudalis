@@ -2,7 +2,7 @@ use std::io;
 use std::path::Path;
 
 use axum::Router;
-use axum::extract::Path as Named;
+use axum::extract::{Path as Named, RawQuery};
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName};
 use axum::routing::{MethodFilter, on};
@@ -54,6 +54,49 @@ pub fn pages(demo: Demo, interface: &Path) -> io::Result<Router> {
             }
         }
     };
+    let answer = |done: Result<Result<(), NotDone>, _>| match done {
+        Ok(Ok(())) => StatusCode::NO_CONTENT,
+        Ok(Err(NotDone::Unknown)) => StatusCode::NOT_FOUND,
+        Ok(Err(NotDone::CabinetOff)) => StatusCode::CONFLICT,
+        Err(caudalis_node::Stopped) => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    let camera = |on: bool| {
+        let demo = demo.clone();
+        move |Named((camera, what)): Named<(String, String)>, RawQuery(query): RawQuery| {
+            let demo = demo.clone();
+            async move {
+                let lanes = query
+                    .as_deref()
+                    .and_then(|query| query.strip_prefix("lanes="));
+                let lanes = lanes
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter(|lane| !lane.is_empty());
+                match lanes.map(str::parse).collect() {
+                    Ok(lanes) => answer(demo.set_camera(camera, what, lanes, on).await),
+                    Err(_) => StatusCode::BAD_REQUEST,
+                }
+            }
+        }
+    };
+    let camera = on(MethodFilter::PUT, camera(true)).on(MethodFilter::DELETE, camera(false));
+    let loops = |broken: bool| {
+        let demo = demo.clone();
+        move |Named((station, fault)): Named<(String, String)>| {
+            let demo = demo.clone();
+            async move { answer(demo.set_loops(station, fault, broken).await) }
+        }
+    };
+    let loops = on(MethodFilter::PUT, loops(true)).on(MethodFilter::DELETE, loops(false));
+    let traffic = {
+        let demo = demo.clone();
+        async move || {
+            let shown = demo.traffic().await.ok();
+            let json = shown.and_then(|shown| to_json(&shown).ok());
+            json.map(|json| ([(CONTENT_TYPE, "application/json")], json))
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+        }
+    };
     let fault = on(MethodFilter::PUT, set(true)).on(MethodFilter::DELETE, set(false));
     let repair = {
         let demo = demo.clone();
@@ -83,6 +126,9 @@ pub fn pages(demo: Demo, interface: &Path) -> io::Result<Router> {
         "/demo",
         on(MethodFilter::GET, async || StatusCode::NO_CONTENT),
     );
+    let router = router.route("/demo/traffic", on(MethodFilter::GET, traffic));
+    let router = router.route("/demo/cameras/{camera}/{what}", camera);
+    let router = router.route("/demo/loops/{station}/{fault}", loops);
     let router = router.route("/demo/simulation", on(MethodFilter::GET, simulation));
     let router = router.route("/demo/signs/{sign}", on(MethodFilter::GET, face));
     let router = router.route("/demo/faults", on(MethodFilter::DELETE, repair));

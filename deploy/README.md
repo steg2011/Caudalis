@@ -13,10 +13,11 @@
 | --- | --- | --- |
 | Site node | `caudalis-etcd`, `caudalis-nats`, `caudalis-node`, `caudalis-bus-users.path` | `etcd.env`, `nats.conf`, `node.conf`, `road.conf`, `operators.conf` |
 | Witness | `caudalis-etcd` | `etcd.env` |
+| One machine at each site, for cameras | `caudalis-plugin-cascade` | `plugin-cascade.env`, `cascade.conf` |
 | Database | any Postgres 17 with TimescaleDB, one writable server and replicas | `database/` |
 | Administrator's | none, the program `caudalis` | `cli.conf` |
 | Probe, one at each site | `caudalis-probe` | `probe.conf` |
-| Field processor | `caudalis-cabinet-nats`, one unit for each driver, `caudalis-fp-agent`, `caudalis-fp-manager` | `cabinet-nats.conf`, `fp-agent.conf`, `fp-manager.conf`, `driver-sample.env`; for signs with the RTA protocol `driver-rta.env` and `rta-sign.conf`, for signs with NTCIP `driver-ntcip.env` and `ntcip-dms.conf`. Only root may read the two `.conf` files of drivers |
+| Field processor | `caudalis-cabinet-nats`, one unit for each driver, `caudalis-fp-agent`, `caudalis-fp-manager` | `cabinet-nats.conf`, `fp-agent.conf`, `fp-manager.conf`, `driver-sample.env`; for signs with the RTA protocol `driver-rta.env` and `rta-sign.conf`, for signs with NTCIP `driver-ntcip.env` and `ntcip-dms.conf`, for road loops `driver-loops.env` and `road-loops.conf`. Only root may read the `.conf` files of the two sign drivers |
 
 Programs go to `/usr/bin`, units to `/etc/systemd/system`, Quadlet files to
 `/etc/containers/systemd`, `caudalis.sysusers` to `/etc/sysusers.d/caudalis.conf`,
@@ -92,6 +93,17 @@ meanwhile what it did. Signs that are wired to a cabinet cannot, and nothing is 
 To end it, go the other way round: first take the sign out of the others, and at its own field processor last.
 
 The page "Field processors" shows how full each is, and whether the others have room for its signs.
+
+## Detectors
+
+Cameras and road loops only tell operators something. No sign changes because of them (`specs/045-detectors.md`). Neither has
+ever been tried with a product: the names of nodes and the format of the lines are our own, until somebody has the documents of the makers.
+
+- **Cameras:** add `plugin cascade` to `node.conf` of every node, write `users.conf` of their buses again, and give the integration a certificate
+  with the name `plugin-cascade`. The camera server has to trust the certificate that the integration makes for it at its first start.
+  The user in the container has to be allowed to write in `/var/lib/caudalis-cascade/pki`.
+- **Road loops:** add a `station` line with a driver to `fp-agent.conf`, write `users.conf` of that cabinet again, and give the driver a certificate
+  with the name `driver-loops`. The station has to be on the road, too.
 
 ## Managing field processors
 

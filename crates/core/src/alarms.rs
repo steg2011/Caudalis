@@ -15,7 +15,7 @@ const REMEMBERED: Duration = Duration::from_secs(600);
 
 /// The kinds of what is wrong for as long as it is so. Two more are also among [`KINDS`](crate::Alarm::KINDS):
 /// `road_refused` and `no_holder`.
-pub const STANDING_KINDS: [&str; 11] = [
+pub const STANDING_KINDS: [&str; 16] = [
     "no_control",
     "node_silent",
     "field_silent",
@@ -27,6 +27,11 @@ pub const STANDING_KINDS: [&str; 11] = [
     "sign_unknown",
     "sign_in_hand",
     "signs_moved",
+    "camera_sees",
+    "congestion",
+    "cameras_silent",
+    "camera_off",
+    "loops_silent",
 ];
 
 /// Something that is wrong now, as a node sees it.

@@ -61,7 +61,7 @@ allowed=$(printf '%s\n' "$allowed" caudalis-fp-manager.service | sort)
 [ "$offered" = "$allowed" ] || fail "fp-manager.conf and the polkit rule name other units"
 
 # See deploy/README.md: without this, a broken file of the operating system cuts them off.
-for file in deploy/systemd/caudalis-{node,fp-agent,fp-manager}.service deploy/config/driver-{sample,rta,ntcip}.env; do
+for file in deploy/systemd/caudalis-{node,fp-agent,fp-manager}.service deploy/config/{driver-{sample,rta,ntcip,loops},plugin-cascade}.env; do
   grep -qE 'SSL_CERT_FILE=.*/ca\.pem$' "$file" || fail "$file does not set SSL_CERT_FILE"
 done
 

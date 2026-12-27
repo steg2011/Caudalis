@@ -150,3 +150,65 @@ message LeaseRenewed {
 
 // That tenure is over.
 message LeaseNotHeld {}
+
+// Driver to field processor, on `driver.<driver>.measured`: what the detectors of a station have counted since
+// the last one (ADR 0016, spec 045). Send it at least every 5 s, also with no traffic. Each is counted once, so nothing
+// may be sent twice.
+message Measured {
+  repeated LaneMeasurement lanes = 1;
+}
+
+// One lane of a station in one cycle.
+message LaneMeasurement {
+  string station_id = 1;
+  // From 1 on the left.
+  uint32 lane = 2;
+  // How long the cycle was.
+  uint32 cycle_ms = 3;
+  uint32 vehicles = 4;
+  // The mean speed of these vehicles. Zero if there were none.
+  uint32 speed_kmh = 5;
+  // How much of the time a vehicle was over the detector, in thousandths.
+  uint32 occupancy_permille = 6;
+  // The detector works. If not, the numbers above mean nothing, and the station measures nothing.
+  bool healthy = 7;
+}
+
+// Integration to its node, once a second on `plugin.<plugin>.seen`: everything that cameras see now (spec 045). It is
+// always the whole of it, so one that is lost does no harm. It changes nothing on the road, and no lease is needed: the
+// same integration may run at each site.
+message Seen {
+  // Why there are no cameras, for an operator to read, such as a server that does not answer. Empty if all is well.
+  string failure = 1;
+  // At most 1 000.
+  repeated Camera cameras = 2;
+}
+
+message Camera {
+  string camera_id = 1;
+  // Where it looks.
+  string corridor = 2;
+  uint32 position_m = 3;
+  // It gives a picture that can be judged.
+  bool healthy = 4;
+  repeated Detection detections = 5;
+}
+
+// Something that a camera sees now. It ends when it is not here any more.
+message Detection {
+  Incident incident = 1;
+  // From 1 on the left. None if it is beside the lanes, or if the camera does not know.
+  repeated uint32 lanes = 2;
+}
+
+enum Incident {
+  INCIDENT_UNSPECIFIED = 0;
+  INCIDENT_COLLISION = 1;
+  INCIDENT_STOPPED_VEHICLE = 2;
+  INCIDENT_WRONG_WAY = 3;
+  INCIDENT_PEDESTRIAN = 4;
+  INCIDENT_FALLEN_OBJECT = 5;
+  INCIDENT_FIRE = 6;
+  INCIDENT_CONGESTION = 7;
+  INCIDENT_SLOW_TRAFFIC = 8;
+}

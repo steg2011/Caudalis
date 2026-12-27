@@ -22,7 +22,7 @@ allow redistribution and changes with attribution. `data/sef/NOTICE.md` says how
 - Cut to the roads and ramps that `fetch.py` lists, to the signs that `data/sef/` does not have, and to the plates with a code that
   begins with R4-1 for which one of those roads is the nearest State road, up to 20 m away. `shape_Length` is left out. Nothing else in `sources/`
   differs from what is published.
-- `road.conf`, `map.geojson`, `places.csv` and `static-signs.csv` are made by `build.py` from it and from `data/sef/`. **Whatever is called `SYNTH-` is
+- `road.conf`, `map.geojson`, `places.csv` and `static-signs.csv` are made by `build.py` from it and from `data/sef/`. `cameras.csv` is from `build.py` alone. **Whatever is called `SYNTH-` is
   made up, and so are all cabinets.** The numbers of lanes are in none of these datasets, and most are provisional.
   `specs/038-adelaide-motorways.md` lists every assumption. No data of OpenStreetMap is in here.
   Changes by the Caudalis project.

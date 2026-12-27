@@ -116,6 +116,11 @@ pub mod subject {
         format!("driver.{driver}.status")
     }
 
+    /// Driver to field processor: what its detectors have counted (spec 045).
+    pub fn measured(driver: impl Display) -> String {
+        format!("driver.{driver}.measured")
+    }
+
     /// The driver and the device in a subject about one device.
     pub fn driver_and_device(subject: &str) -> Option<(&str, &str)> {
         let mut parts = subject.strip_prefix("driver.")?.split('.');
@@ -136,6 +141,11 @@ pub mod subject {
     /// Node to integration: the answer.
     pub fn plugin_answer(plugin: impl Display) -> String {
         format!("plugin.{plugin}.answer")
+    }
+
+    /// Integration to its node: what its cameras see (spec 045). `*` for any of them.
+    pub fn plugin_seen(plugin: impl Display) -> String {
+        format!("plugin.{plugin}.seen")
     }
 
     /// The integration that a message to a node is from.

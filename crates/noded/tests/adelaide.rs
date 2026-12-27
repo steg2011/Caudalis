@@ -59,14 +59,17 @@ fn every_published_sign_is_on_the_road_or_left_out() {
     }
 }
 
-/// AC2: the freeway in it is that of `data/sef`.
+/// AC2: the freeway in it is that of `data/sef`, with loops that are made up (spec 045, A11).
 #[test]
 fn the_freeway_is_the_same() {
     let freeway = read_road(&read("sef/road.conf")).unwrap().0;
     let road = road();
     assert!(road.corridors.len() > freeway.corridors.len() + 60);
     for (id, corridor) in &freeway.corridors {
-        assert_eq!(road.corridors.get(id), Some(corridor), "{id}");
+        let mut same = road.corridors[id].clone();
+        let made_up = |station: &str| station.starts_with("SYNTH-LOOP-");
+        same.stations.retain(|id, _| !made_up(id.as_str()));
+        assert_eq!(&same, corridor, "{id}");
     }
 }
 

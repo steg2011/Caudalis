@@ -42,6 +42,15 @@ pub struct SimMachine {
 }
 
 impl SimMachine {
+    /// Whether this service has started and nobody has switched it off.
+    pub fn runs(&self, service: &str) -> bool {
+        let started = self.started.get(service).copied();
+        let since = self.now.since(started.unwrap_or(self.on_since));
+        self.devices.contains_key(service)
+            && self.switched.get(service) != Some(&false)
+            && since >= SERVICE_STARTS
+    }
+
     /// A machine that was switched on at `now`, with the devices of its services.
     pub fn new(now: Timestamp, number: u8, listed: &[Listed]) -> Self {
         let devices = listed.iter();

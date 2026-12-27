@@ -353,3 +353,49 @@ who it is.
 **By itself.** They go home when their own has been back for five minutes and nothing is on them.
 
 **Do.** See [devices_moved](#devices_moved).
+
+## camera_sees
+
+**What it means.** An incident detection camera sees something: a collision, a stopped vehicle, a wrong-way driver, a person, an
+object, fire, congestion or slow traffic. The alarm says which camera and which lanes. The place is that of the camera, so the
+incident can be some hundred metres from it.
+
+**By itself.** Nothing. No sign changes because of a camera. The alarm ends when the camera sees it no more.
+
+**Do.** Look at the picture of the camera. If it is true, select "Make an incident": the place, the lanes and the kind are filled in.
+Correct them and confirm the plan. If it is not, acknowledge the alarm.
+
+## congestion
+
+**What it means.** Road loops have measured 40 km/h or less for 20 seconds, or traffic that stands. Where the usual limit is below 60 km/h it takes less.
+These limits are provisional (spec 045, A9). Where a plan shows 40 km/h, traffic that obeys is an alarm, too.
+
+**By itself.** Nothing. The alarm ends at 60 km/h, or at five sixths of the usual limit if that is less, or when the road is empty.
+
+**Do.** Look for the cause further on. Make an incident of it if drivers have to be warned.
+
+## cameras_silent
+
+**What it means.** Nobody knows what the cameras of one server see: the integration `caudalis-cascade` does not run, or does
+not reach the camera server. The alarm has the reason.
+
+**By itself.** The integration tries again every few seconds. What its cameras saw before is not shown as an alarm any more.
+
+**Do.** Until it is back, nobody is told of incidents there. Look at the journal of `caudalis-plugin-cascade` and at the camera server.
+
+## camera_off
+
+**What it means.** The camera server answers and says that a camera gives no picture. More than five at once are one alarm.
+
+**By itself.** It ends when the picture is back.
+
+**Do.** Somebody has to look at the camera, or at the network to it if there are many.
+
+## loops_silent
+
+**What it means.** A station of road loops has measured before and does not now, although its field processor answers: the unit
+is off, or one of its lanes has failed. The station counts only if all its lanes do. More than five at once are one alarm.
+
+**By itself.** The driver connects again every few seconds. Signs do not depend on it.
+
+**Do.** Nobody is told of congestion there. Look at the journal of the driver on that field processor, and at the unit.

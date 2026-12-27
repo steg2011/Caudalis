@@ -72,6 +72,7 @@ impl Cabinet {
             tls: None,
             drivers: [("sample".into(), devices.clone().into())].into(),
             shared: Default::default(),
+            stations: Default::default(),
         };
         let device = DeviceConfig {
             kind: DeviceKind::Speed,

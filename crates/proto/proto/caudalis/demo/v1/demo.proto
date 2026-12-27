@@ -57,3 +57,36 @@ message Fault {
   string name = 1;
   bool active = 2;
 }
+
+// GET /demo/traffic: the simulated cameras and road loops, and what somebody has done to them (spec 045).
+message Traffic {
+  repeated SimulatedCamera cameras = 1;
+  repeated SimulatedLoops loops = 2;
+  // PUT and DELETE /demo/cameras/server/off.
+  bool camera_server_off = 3;
+  // Where the camera server is, for any program that speaks OPC UA.
+  string camera_server = 4;
+}
+
+// PUT and DELETE /demo/cameras/{camera}/{what}: `off`, or what it sees, such as `stopped-vehicle`. With
+// `?lanes=1,2` for what it sees in these lanes.
+message SimulatedCamera {
+  string name = 1;
+  string corridor = 2;
+  uint32 position_m = 3;
+  bool off = 4;
+  repeated Sight sees = 5;
+}
+
+message Sight {
+  string what = 1;
+  repeated uint32 lanes = 2;
+}
+
+// PUT and DELETE /demo/loops/{station}/{fault}: `off`, `lane-off`, `slow` or `standing`.
+message SimulatedLoops {
+  string name = 1;
+  string corridor = 2;
+  uint32 position_m = 3;
+  repeated string faults = 4;
+}

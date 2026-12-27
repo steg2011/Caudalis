@@ -11,8 +11,9 @@ use caudalis_api::{
 use caudalis_demo::{Demo, Protocol, pages};
 use caudalis_host::SystemClock;
 use caudalis_proto::api::{
-    AdjustIncident, ChangeGroup, Confirm, Confirmed, Done, Layout, Machines, OverrideWarnings,
-    PlanProgress, Proposal, ReportIncident, Road, RoadChanged, View, Working,
+    AdjustIncident, ChangeGroup, Confirm, Confirmed, Detectors, Done, Layout, Machines,
+    OverrideWarnings, PlanProgress, Proposal, ReportIncident, Road, RoadChanged, StandingAlarms,
+    View, Working,
 };
 use caudalis_proto::demo::{SignFace, Simulation};
 use caudalis_proto::field::output_value::Value;
@@ -480,6 +481,102 @@ async fn inv_01_an_operator_goes_on_when_the_node_in_control_is_off() {
         active(&simulation(&address).await),
         [(first, "off".to_owned())]
     );
+}
+
+/// The keys of the alarms that stand.
+async fn standing(client: &Client) -> BTreeSet<String> {
+    let Ok(StandingAlarms { alarms, .. }) = client.get("/v1/alarms").await else {
+        return BTreeSet::new();
+    };
+    let alarms = alarms.into_iter().filter(|alarm| alarm.ended_ms == 0);
+    alarms.map(|alarm| alarm.key).collect()
+}
+
+/// Waits until these alarms stand, and no others.
+async fn wait_for_alarms<const N: usize>(client: &Client, expected: [&str; N]) {
+    let expected = expected.map(str::to_owned).into();
+    let mut now = BTreeSet::new();
+    for _ in 0..600 {
+        now = standing(client).await;
+        if now == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("not within 60 s: {expected:?}, but {now:?}");
+}
+
+/// Changes the simulated traffic. Returns the status.
+async fn set_traffic(address: &str, method: &str, what: &str) -> u16 {
+    stranger(address, method, &format!("/demo/{what}")).await.0
+}
+
+async fn detectors(client: &Client, ready: impl Fn(&Detectors) -> bool) -> Detectors {
+    for _ in 0..300 {
+        if let Ok(all) = client.get("/v1/detectors").await
+            && ready(&all)
+        {
+            return all;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no detectors within 30 s");
+}
+
+/// Spec 045, AC10: what somebody has cameras see goes the whole way over OPC UA.
+#[tokio::test]
+async fn somebody_tries_the_cameras() {
+    let (_api, address, kim) = start("cameras").await;
+    let known = |all: &Detectors| !all.cameras.is_empty() && all.cameras.iter().all(|c| c.known);
+    let all = detectors(&kim, known).await;
+    assert!(all.cameras.len() > 50);
+    let [camera, other] = [0, 1].map(|at| all.cameras[at].camera.clone().unwrap().camera_id);
+    for (path, status) in [
+        (format!("{camera}/stopped-vehicle?lanes=2"), 204),
+        (format!("{other}/off"), 204),
+        ("none/off".to_owned(), 404),
+        (format!("{camera}/rain"), 404),
+        (format!("{camera}/fire?lanes=left"), 400),
+    ] {
+        let path = format!("cameras/{path}");
+        assert_eq!(set_traffic(&address, "PUT", &path).await, status, "{path}");
+    }
+    let sees = format!("camera_sees/{camera}/stopped_vehicle");
+    let expected = [sees.as_str(), &format!("camera_off/{other}")];
+    wait_for_alarms(&kim, expected).await;
+
+    // Without the server nobody knows what a camera sees.
+    let server = "cameras/server/off";
+    assert_eq!(set_traffic(&address, "PUT", server).await, 204);
+    wait_for_alarms(&kim, ["cameras_silent/cascade"]).await;
+    assert_eq!(set_traffic(&address, "DELETE", server).await, 204);
+    wait_for_alarms(&kim, expected).await;
+    assert_eq!(set_traffic(&address, "DELETE", "faults").await, 204);
+    wait_for_alarms(&kim, []).await;
+}
+
+/// Spec 045, AC10: and so does what the loops measure, through the reader of the driver.
+#[tokio::test]
+async fn somebody_tries_the_loops() {
+    let (_api, address, kim) = start("loops").await;
+    let measured = |all: &Detectors| {
+        !all.loops.is_empty() && all.loops.iter().all(|station| station.last.is_some())
+    };
+    let all = detectors(&kim, measured).await;
+    assert!(all.loops.len() > 50);
+    let [slow, standing] = [0, 1].map(|at| all.loops[at].station_id.clone());
+    for (path, status) in [
+        (format!("{slow}/slow"), 204),
+        (format!("{standing}/standing"), 204),
+        (format!("{slow}/rain"), 404),
+    ] {
+        let path = format!("loops/{path}");
+        assert_eq!(set_traffic(&address, "PUT", &path).await, status, "{path}");
+    }
+    let keys = [&slow, &standing].map(|station| format!("congestion/{station}"));
+    wait_for_alarms(&kim, keys.each_ref().map(String::as_str)).await;
+    assert_eq!(set_traffic(&address, "DELETE", "faults").await, 204);
+    wait_for_alarms(&kim, []).await;
 }
 
 /// Spec 034, AC7: every part can fail and be repaired.

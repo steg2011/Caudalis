@@ -15,6 +15,7 @@ mod displays;
 mod driver_link;
 mod holding;
 pub mod host;
+mod loops;
 mod outbox;
 mod ports;
 mod remote_signs;
@@ -31,6 +32,7 @@ pub use agent::{
 pub use config::{Program, read_config};
 pub use displays::Displays;
 pub use driver_link::{Answered, DriverLink, DriverStep};
+pub use loops::{Loops, StationConfig};
 pub use outbox::{Outbox, Reader};
 pub use ports::{ControllerRejection, Detectors, Reading, SignDriver, StateStore, StoreError};
 pub use remote_signs::{Drivers, DriversConfig, DriversError, RemoteSigns, cabinet_users};

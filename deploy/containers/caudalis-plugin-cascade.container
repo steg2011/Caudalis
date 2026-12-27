@@ -1,0 +1,36 @@
+# Reads incident detection cameras from a server that speaks OPC UA. For one machine at each site. It only reads, so both may run
+# at once, and one is enough.
+[Unit]
+Description=Caudalis integration: incident detection cameras
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Container]
+Image=registry.example.net/caudalis/cascade:0.1.0
+ContainerName=caudalis-plugin-cascade
+EnvironmentFile=/etc/caudalis/plugin-cascade.env
+# The camera server and its cameras.
+Volume=/etc/caudalis/cascade.conf:/cascade.conf:ro
+# Its certificate and key for the buses, and whom it trusts there.
+Volume=/etc/caudalis/tls/plugin-cascade:/tls:ro
+# The certificates for the camera server. It makes its own there.
+Volume=/var/lib/caudalis-cascade/pki:/var/lib/caudalis-cascade/pki
+Network=host
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=always
+# Soon at first, and less often if it goes on crashing.
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+# Whatever is wrong with a plugin, the node beside it needs room (ADR 0010).
+MemoryMax=256M
+TasksMax=64
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

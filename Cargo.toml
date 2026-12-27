@@ -11,6 +11,8 @@ publish = false
 
 [workspace.dependencies]
 caudalis-api = { path = "crates/api" }
+caudalis-camera-server = { path = "crates/camera-server" }
+caudalis-cascade = { path = "plugins/cascade" }
 caudalis-control = { path = "crates/control" }
 caudalis-core = { path = "crates/core" }
 caudalis-db = { path = "crates/db" }
@@ -21,17 +23,20 @@ caudalis-gateway = { path = "crates/gateway" }
 caudalis-host = { path = "crates/host" }
 caudalis-integration = { path = "crates/integration" }
 caudalis-lease = { path = "crates/lease" }
+caudalis-loop-controller = { path = "crates/loop-controller" }
 caudalis-ntcip-controller = { path = "crates/ntcip-controller" }
 caudalis-ntcip-dms = { path = "plugins/ntcip-dms" }
 caudalis-node = { path = "crates/node" }
 caudalis-noded = { path = "crates/noded" }
 caudalis-plugin-sdk = { path = "crates/plugin-sdk" }
+caudalis-road-loops = { path = "plugins/road-loops" }
 caudalis-rta-controller = { path = "crates/rta-controller" }
 caudalis-rta-sign = { path = "plugins/rta-sign" }
 caudalis-sim = { path = "crates/sim" }
 caudalis-proto = { path = "crates/proto" }
 
 async-nats = { version = "0.53", default-features = false, features = ["ring"] }
+async-opcua = { version = "0.20", default-features = false }
 axum = { version = "0.8", default-features = false }
 bytes = "1"
 etcd-client = { version = "0.21", features = ["tls-ring"] }

@@ -30,7 +30,7 @@ _test:
 arm:
     #!/usr/bin/env bash
     set -euo pipefail
-    target=(--locked --target aarch64-unknown-linux-musl -p caudalis-fp-agent -p caudalis-fp-manager -p caudalis-sample-sign -p caudalis-rta-sign -p caudalis-ntcip-dms)
+    target=(--locked --target aarch64-unknown-linux-musl -p caudalis-fp-agent -p caudalis-fp-manager -p caudalis-sample-sign -p caudalis-rta-sign -p caudalis-ntcip-dms -p caudalis-road-loops)
     cargo build --release "${target[@]}"
     if [ "$(uname -m)" != aarch64 ]; then
       export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64-static

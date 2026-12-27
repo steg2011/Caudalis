@@ -55,7 +55,7 @@ each with a spec, a branch and a pull request of its own:
 | 2. Timers (ADR 0016) | 020 | 38 | Merged |
 | 3. The gate in the node, with the audited override (ADR 0015) | 021 | 39 | Merged |
 | 4. Break-glass (ADR 0014) | 022 | | Not begun |
-| 5. Detector measurements | 023 | | |
+| 5. Detector measurements | 045, not 023 | | Done in part: an operator is told, and queue protection stays in shadow |
 | 6. Availability accounting in the probe | 024 | | |
 | 7. Plugin signing | 025 | | |
 | 8. Identity: local accounts, sessions, LDAP | 026 | | |
@@ -88,6 +88,9 @@ Kept by the session that works on ADR 0017.
   lanes there are provisional (A6).
 - **The alarm page** lists what is wrong now and what nobody has acknowledged, the same at every node: `specs/044-alarms.md`. Its priorities are
   provisional.
+- **Cameras and road loops** tell operators of incidents and congestion: `specs/045-detectors.md` and ADR 0023, which is Proposed. They
+  have **never been tried with a product**. FLIR and Excel Technology have not published their formats, so the names of the OPC UA nodes and the
+  lines of the loops are our own. The demonstration runs a real OPC UA server and client on this machine.
 - **Signs on the network fail over** to other field processors, if the configuration shares them: `specs/042-shared-devices.md`, pull request 55, and ADR 0022, which
   is Proposed. `crates/core/src/holders.rs` decides who drives what. The demonstration shares the speed signs and message signs.
 - **Field processors are managed from the interface**: `specs/041-field-processor-management.md`, pull request 54, and ADR 0021, which is Proposed. The program is

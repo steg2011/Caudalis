@@ -77,9 +77,13 @@ their name.
 - `crates/probe` the availability probe `caudalis-probe`.
 - `crates/rta-controller` simulated signs that speak the RTA protocol. It shares no code with the driver.
 - `crates/ntcip-controller` simulated signs that speak NTCIP 1203. It shares no code with the driver.
+- `crates/camera-server` a simulated camera server that speaks OPC UA, for the integration `plugins/cascade`.
+- `crates/loop-controller` a simulated unit for road loops. It shares no code with the driver.
 - `plugins/sample-sign` a sample driver. Each driver and integration is its own process.
 - `plugins/rta-sign` the driver for signs with the RTA protocol, the program `caudalis-rta-sign`.
 - `plugins/ntcip-dms` the driver for signs with NTCIP 1203, the program `caudalis-ntcip-dms`.
+- `plugins/cascade` reads incident detection cameras over OPC UA, the program `caudalis-cascade`.
+- `plugins/road-loops` the driver for units of road loops, the program `caudalis-road-loops`.
 - `deploy/` configuration, systemd units, Quadlet files and the lab in Docker.
 - `docs/runbooks/` what to do when something is wrong. A test compares the names in them with the code.
 - `specs/` one spec per feature.
