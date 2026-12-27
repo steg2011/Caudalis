@@ -326,6 +326,8 @@ pub struct World {
     paused: BTreeMap<Endpoint, Timestamp>,
     /// Site nodes whose bus server has stopped.
     busless: BTreeSet<Endpoint>,
+    /// Site nodes that the answers of the lease store do not reach.
+    unanswered: BTreeSet<Endpoint>,
     /// Counts starts of each machine.
     boots: BTreeMap<Endpoint, u64>,
     /// How wrong the site nodes' clocks are, also while they are off.
@@ -431,6 +433,7 @@ impl World {
             down: BTreeSet::new(),
             paused: BTreeMap::new(),
             busless: BTreeSet::new(),
+            unanswered: BTreeSet::new(),
             boots: BTreeMap::new(),
             clocks: BTreeMap::from(NODES.map(|(node, _)| (node.into(), NodeClock::default()))),
             logs: BTreeMap::from(NODES.map(|(node, _)| (node.into(), SimLogDisk::default()))),
@@ -1354,6 +1357,19 @@ impl World {
         self.note(format!("{node} bus stopped: {stopped}"));
     }
 
+    /// Loses every answer of the lease store to a site node from now on, or lets them through
+    /// again. Its requests arrive and are carried out.
+    pub fn lose_store_replies(&mut self, node: &Endpoint, lose: bool) {
+        if lose {
+            self.unanswered.insert(node.clone());
+        } else {
+            self.unanswered.remove(node);
+        }
+        self.note(format!(
+            "{node} gets no answer from the lease store: {lose}"
+        ));
+    }
+
     /// Cuts or repairs every link between two groups of machines.
     pub fn set_cut(&mut self, left: &[Endpoint], right: &[Endpoint], cut: bool) {
         for a in left {
@@ -1556,6 +1572,7 @@ impl World {
             }
             Payload::Bus(channel, bytes) => (channel, bytes),
             Payload::StoreRequest(request) => return self.store_request(&to, &from, &request),
+            Payload::StoreReply(_) if self.unanswered.contains(&to) => return,
             Payload::StoreReply(reply) => return self.store_reply(&to, &reply),
         };
         match channel {
