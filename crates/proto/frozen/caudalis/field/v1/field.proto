@@ -162,7 +162,8 @@ message DeviceState {
   // Set if the controller refused that command, with its reason. A later copy of the
   // command then gets the same answer instead of "already applied".
   optional string controller_rejection = 5;
-  reserved 6;
+  // What the device shows if the controller accepts the last command.
+  OutputValue pending_output = 6;
   // The slots as they stand.
   Slots slots = 7;
   // The slots as they will be if the controller accepts the last command, saved before it
