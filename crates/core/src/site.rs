@@ -423,6 +423,11 @@ struct SentPlan {
     timed_out: bool,
 }
 
+/// How many proposals wait for an operator at most. Each holds every plan that was active when it was
+/// made, and a client that asks for ever would fill the memory of the node in control. The oldest go
+/// first, and answer like one that was never made.
+pub const MOST_PROPOSALS: usize = 1_000;
+
 /// How long a report may take to arrive. One that comes this long after a command has expired
 /// shows whether the command was carried out.
 const REPORT_DELAY: Duration = Duration::from_secs(1);
@@ -727,7 +732,10 @@ impl<S: LogStore> SiteCore<S> {
     ) -> Result<String, OrderError> {
         self.authority(now.uptime)?;
         let node = self.replica.node();
-        let names = format!("{node}-{}", self.replica.started_at().as_millis());
+        // The time since the machine started can be the same after it has started again, and a manager
+        // carries out each ID once: it would answer the new order with what came of the old one.
+        let started = self.replica.started_at().as_millis();
+        let names = format!("{node}-{started}-{}", now.wall.as_millis());
         let text = order_text(Some(&what));
         let id = self
             .machines
@@ -947,6 +955,9 @@ impl<S: LogStore> SiteCore<S> {
         let mut proposals = self.plan_event(PlanEvent::Changed(incident, changes));
         // An incident always gives one proposal, if only an empty one.
         let proposal = proposals.pop().ok_or(ProposeError::Closed)?;
+        while self.proposals.len() >= MOST_PROPOSALS {
+            self.proposals.pop_first();
+        }
         self.last_proposal += 1;
         let id = ProposalId(self.last_proposal);
         Ok((id, self.proposals.entry(id).or_insert(proposal)))
