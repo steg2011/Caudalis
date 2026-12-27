@@ -303,10 +303,10 @@ In one crate:
 - `fp-agent` inv_12_14_a_command_is_not_blamed_for_what_the_cabinet_wants
 - `fp-agent` inv_14_a_claim_that_was_hidden_is_reported_when_it_is_refused
 - `fp-agent` inv_14_a_refused_frame_is_reported_against_its_plan_and_leaves_no_claim
-- `ntcip-dms` inv_14_a_faulty_sign_takes_no_new_value_but_blank
+- `ntcip-dms` inv_14_a_faulty_sign_is_blank_and_takes_nothing_else
 - `ntcip-dms` inv_14_a_refusal_has_a_reason
 - `ntcip-dms` inv_14_the_sign_refuses_a_text
-- `rta-sign` inv_14_a_faulty_sign_takes_nothing_new_but_blank
+- `rta-sign` inv_14_a_faulty_sign_is_blank_and_takes_nothing_else
 - `rta-sign` inv_14_a_refusal_has_a_reason
 - `sample-sign` inv_14_15_33_a_driver_in_a_process_of_its_own
 - `sample-sign` inv_14_an_answer_of_another_driver_does_not_count

@@ -677,10 +677,12 @@ value it takes one from the configuration.
   that needs a sign-off (above, under the changes to the lease, the agent and the contracts), a shadow gate that counts
   each corridor by itself, sign drivers that refuse a new value for a sign with a fault, the timing of both drivers,
   gantry lines at one place read as one gantry, and a limit on what a plugin can write to the log.
-- **Confirm:** 043 A4. A sign with a fault of its display is left as it is and refuses every value but blank. The
-  driver does not blank it by itself.
-- **Confirm:** 043 A6. Your answer on two gantries at one place was read as: do not refuse the road, treat the place as
-  one, and list such places for the administrator when a version is added (`caudalis config add`).
+- **Decided** by the owner on 2026-12-27, 043 A4: a sign with a fault of its display is made blank by its driver, without
+  being asked, and takes no value but blank until the fault has gone. Blank is the safe state of every sign. This is the
+  one case in which a driver changes a display by itself.
+- **Confirmed** by the owner on 2026-12-27, 043 A6: gantry lines at one place are one gantry, and such places are listed
+  for the administrator when a version is added (`caudalis config add`).
+- **Confirm:** a sign that is well and refuses a value keeps what it showed, as before. It is not made blank.
 - **Confirm:** the smaller points in the Handoff of the spec: which RTA fault codes count, how the NTCIP driver counts
   questions without an answer.
 - **Accepted** by the owner: ADRs 0019 and 0021.

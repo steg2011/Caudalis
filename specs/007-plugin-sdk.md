@@ -43,7 +43,8 @@ Drivers:
   faulty.
 - A5. A driver touches no sign when it starts, and showing again what a sign shows already
   must not blank it. The agent does not ask for a value that the driver reports as shown. So
-  restarting either process changes nothing on the road (INV-15). If the driver comes later
+  restarting either process changes nothing on the road (INV-15). A sign with a fault of its
+  display is the exception: its driver makes it blank (spec 043, A4). If the driver comes later
   than the agent, the agent holds on to what it had saved, a command included whose outcome it
   does not know. Whoever repeats that command is told that it is not settled.
 - A6. A driver that has said nothing for 2 s is gone, and its devices are faulty. At its start

@@ -39,12 +39,13 @@ simulated controller of each kind to try it on. The demonstration drives all its
 - A8. A sign is faulty if it or its controller reports a fault that may keep a driver from reading it, or is disabled. Batteries,
   temperature, doors, a single LED, a past reset and a past silence are logged only. The list is in
   `plugins/rta-sign/src/codes.rs`.
-  A sign with such a fault takes no new value but blank. The request is refused with the fault as its reason, and nothing
-  is sent that changes the display. Such a sign may not show what it is told, and the agent takes it that a sign that
-  refuses keeps what it showed (spec 007, A4): to carry the request out and then refuse it would have the agent put the old
-  value back, which flickers on the road. Blank is still carried out, because it is what the platform falls back on for a
-  sign that it knows nothing of. The driver asks for the status first, so a fault that has just ended refuses nothing. What
-  the driver reports of the sign is as before. A disabled sign is refused as before, blank too.
+  A sign with such a fault may not show what it is told, so it shows nothing: blank is the safe state of every sign (spec
+  043, A4, by the owner). The driver makes such a sign blank when it sees the fault, without being asked, one sign at each
+  look. It takes no value for it but blank: any other is refused with the fault as its reason, and with what became of the
+  sign. Once the sign is blank nothing more is sent that changes it, so the agent, which asks again for what the sign
+  should show, changes nothing on the road. When the fault has gone, the agent's next request is carried out. The driver
+  asks for the status first, so a fault that has just ended refuses nothing. A sign that could not be made blank is tried
+  again after 30 s. A disabled sign is not touched, and is refused as before, blank too.
 - A9. An exchange that gets no answer after all its tries ends the session, because nobody knows then which number comes next.
   The next one opens another. No command does harm if it is carried out twice.
 - A10. The seed offset and password offset of each controller (TSI 3.4.1) are secrets. They are in the driver's configuration
@@ -135,7 +136,7 @@ What the document leaves open, and how the simulated controllers read it. A real
 Two tests were added because the driver could be broken without any test noticing:
 `inv_10_an_acknowledgement_is_not_a_display` and `inv_10_a_frame_without_an_answer_is_unknown`.
 
-The tests of A8 and A13 to A15: `inv_14_a_faulty_sign_takes_nothing_new_but_blank`,
+The tests of A8 and A13 to A15: `inv_14_a_faulty_sign_is_blank_and_takes_nothing_else`,
 `after_a_lost_session_the_frames_count_as_forgotten`, `a_driver_waits_before_it_logs_in_again` and
 `a_sign_that_refused_its_faces_is_offered_them_again`. In `inv_10_a_bad_line_tells_no_lie` time now passes between the
 requests, and half a minute before the line has to be good again, because of A14.

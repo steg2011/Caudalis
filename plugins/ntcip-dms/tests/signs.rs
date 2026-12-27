@@ -327,53 +327,79 @@ fn commands_since(bench: &mut Bench, sent: usize) -> usize {
         .count()
 }
 
-/// A10: a sign with a fault is not told to show something new, and the refusal names the fault. Blank it still takes.
+/// A10, and A4 of spec 043: a sign with a fault may not show what it is told, so it shows nothing. The driver makes it
+/// blank without being asked, takes no value for it but blank, and says of none that it is shown.
 #[test]
-fn inv_14_a_faulty_sign_takes_no_new_value_but_blank() {
+fn inv_14_a_faulty_sign_is_blank_and_takes_nothing_else() {
     for sign in SIGNS {
         let [first, second] = [1, 2].map(|n: usize| values(sign)[n].clone());
         let mut bench = Bench::new(sign);
-        bench.show(&first).unwrap();
-        let before = bench.face();
-        // None of these leaves the sign dark, so that its face can be compared.
+        // None of these leaves the sign dark by itself, so its face tells what the driver did.
         for (bit, fault) in [
             (4, "lamps"),
             (8, "controller"),
             (12, "rotor"),
             (5, "pixels"),
+            (2, "power"),
         ] {
+            bench.show(&first).unwrap();
+            assert!(!bench.face().blank(), "{fault}");
             bench.controller().set_error(bit, true);
             if bit == 5 {
                 bench.controller().set_failed_pixels(1_000);
             }
+            // Nobody asks for anything, and the sign goes blank.
+            bench.poll().unwrap();
+            assert!(bench.face().blank(), "{fault}");
+            assert_eq!(bench.said(), (Some(OutputValue::blank()), false));
+            // Nor is it said to show what it showed before the fault (A15 of spec 007). It stays blank, and
+            // nothing more is sent that changes it.
             let sent = bench.sent();
-            // Nor is it said to show what it showed before the fault (A15 of spec 007).
             for value in [&second, &first] {
                 let refused = bench.show(value).unwrap_err();
                 assert!(refused.contains("fault"), "{refused}");
                 assert!(refused.contains(fault), "{refused}");
+                assert!(refused.contains("it is blank"), "{refused}");
             }
+            bench.poll().unwrap();
+            bench.show(&OutputValue::blank()).unwrap();
             assert_eq!(commands_since(&mut bench, sent), 0, "{fault}");
-            assert!(bench.face() == before, "{fault}");
-            assert_eq!(bench.said(), (Some(first.clone()), false));
+            assert!(bench.face().blank(), "{fault}");
             // The fault has just gone, and nobody has asked the sign since. That is no reason to refuse.
             bench.controller().set_error(bit, false);
             bench.show(&first).unwrap();
             assert_eq!(bench.said(), (Some(first.clone()), true));
         }
-        // Blank is the last resort for a sign of which nothing is known, so the sign is told.
+        // A value that comes before the driver has looked makes the sign blank too.
         bench.controller().set_error(2, true);
         let refused = bench.show(&second).unwrap_err();
-        assert!(refused.contains("power"), "{refused}");
-        let sent = bench.sent();
-        bench.show(&OutputValue::blank()).unwrap();
-        assert_eq!(commands_since(&mut bench, sent), 1);
+        assert!(
+            refused.contains("power") && refused.contains("made blank"),
+            "{refused}"
+        );
+        assert!(bench.face().blank());
         assert_eq!(bench.said(), (Some(OutputValue::blank()), false));
         bench.controller().set_error(2, false);
-        assert!(bench.face().blank());
         bench.show(&second).unwrap();
         assert_eq!(bench.said(), (Some(second), true));
     }
+}
+
+/// A9 with A4 of spec 043: the driver does not make a sign blank that somebody at the sign has taken over.
+#[test]
+fn a_faulty_sign_in_local_control_is_left_alone() {
+    let mut bench = Bench::new("speed1");
+    let first = values("speed1")[1].clone();
+    bench.show(&first).unwrap();
+    let before = bench.face();
+    bench.controller().set_local(true);
+    bench.controller().set_error(4, true);
+    let sent = bench.sent();
+    bench.poll().unwrap();
+    let refused = bench.show(&values("speed1")[2]).unwrap_err();
+    assert!(refused.contains("taken it over"), "{refused}");
+    assert_eq!(commands_since(&mut bench, sent), 0);
+    assert!(bench.face() == before);
 }
 
 /// A15: faces are stored a step at a time, so a value that is to be shown now waits for one exchange and no longer.

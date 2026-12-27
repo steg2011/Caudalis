@@ -25,6 +25,8 @@ const FRESH: Duration = Duration::from_millis(2_500);
 /// How often a sign is asked whether it is ready, and the pause between.
 const LOOKS: usize = 10;
 const PAUSE: Duration = Duration::from_millis(15);
+/// How long a faulty sign that could not be made blank is left alone.
+const BLANK_PAUSE: Duration = Duration::from_secs(30);
 
 /// A7 of spec 040: high enough to replace anything, and for ever.
 const ACTIVATION_PRIORITY: u8 = 255;
@@ -194,6 +196,8 @@ pub struct Station<L> {
     task: Option<(Task, Step)>,
     /// The sign does not take the faces, so there is no use in going on.
     faces_refused: bool,
+    /// A faulty sign could not be made blank, so that is not tried again before this time.
+    blank_from: Option<Uptime>,
     heard: Option<Heard>,
     /// What it was last asked to show, and in which words. Two texts may look the same.
     asked: Option<(String, OutputValue)>,
@@ -220,6 +224,7 @@ impl<L: Line> Station<L> {
             uses: 0,
             task: None,
             faces_refused: false,
+            blank_from: None,
             heard: None,
             asked: None,
             trouble: None,
@@ -446,6 +451,43 @@ impl<L: Line> Station<L> {
                 self.heard = None;
                 self.heard = Some(result?);
                 Ok(())
+            }
+        }
+    }
+
+    /// Makes a sign with a fault blank, which is what is safe on a sign that nobody can rely on (spec 043, A4).
+    /// Says what became of it, in words for a refusal.
+    fn make_blank(&mut self, until: Uptime) -> &'static str {
+        let Some(heard) = &self.heard else {
+            return "nobody knows what it shows";
+        };
+        if heard.shown.as_deref() == Some("") {
+            return "it is blank";
+        }
+        // The driver never overrides that switch (A9 of spec 040).
+        if heard.local {
+            return "somebody at the sign has taken it over, and it shows what it did";
+        }
+        let device = self.config.device.clone();
+        let done = self.learn(until).and_then(|facts| {
+            match self.display(&Picture::Blank, facts, until) {
+                // Once more, from the beginning.
+                Err(Trouble::Lost) => self.display(&Picture::Blank, facts, until),
+                other => other,
+            }
+        });
+        match done {
+            Ok(message) => {
+                warn!(%device, "a sign with a fault was made blank");
+                self.asked = Some((message, OutputValue::blank()));
+                self.blank_from = None;
+                "it was made blank"
+            }
+            Err(trouble) => {
+                let Refused(reason) = trouble.into();
+                warn!(%device, reason, "a sign with a fault could not be made blank");
+                self.blank_from = Some(self.clock.now().uptime + BLANK_PAUSE);
+                "it could not be made blank"
             }
         }
     }
@@ -889,11 +931,12 @@ impl<L: Line> Controller for Station<L> {
         let picture = self.config.kind.draw(value)?;
         // What the sign says now counts, so a fault that has just gone refuses nothing.
         self.ask(until)?;
-        // A10 of spec 040. Nothing is sent that changes the display: whoever is refused takes it that the sign keeps
-        // what it showed. Blank is what the platform asks of a sign that it cannot rely on.
-        let fault = self.heard.as_ref().and_then(|heard| heard.fault.as_ref());
+        // A10 of spec 040, and A4 of spec 043. A faulty sign may not show what it is told, so it shows nothing: it is
+        // made blank, and the value is refused. Blank itself is carried out as for any sign.
+        let fault = self.heard.as_ref().and_then(|heard| heard.fault.clone());
         if let Some(fault) = fault.filter(|_| picture != Picture::Blank) {
-            return Err(Refused(format!("the sign has a fault: {fault}")));
+            let became = self.make_blank(until);
+            return Err(Refused(format!("the sign has a fault: {fault}; {became}")));
         }
         let facts = self.learn(until)?;
         let words = self.words(&picture, facts)?;
@@ -920,7 +963,17 @@ impl<L: Line> Controller for Station<L> {
     }
 
     fn poll(&mut self, until: Uptime) -> Result<(), Refused> {
-        Ok(self.ask(until)?)
+        self.ask(until)?;
+        // A sign with a fault that still shows something is made blank, without anybody asking.
+        let now = self.clock.now().uptime;
+        let faulty = self
+            .heard
+            .as_ref()
+            .is_some_and(|heard| heard.fault.is_some());
+        if faulty && self.blank_from.is_none_or(|from| now >= from) {
+            self.make_blank(until);
+        }
+        Ok(())
     }
 
     fn prepare(&mut self, until: Uptime) -> bool {

@@ -320,35 +320,38 @@ fn faults_of_a_sign() {
     }
 }
 
-/// Spec 039, A8: a faulty sign may not show what it is told, so nothing new is sent to it and nothing is said to be
-/// shown. Blank is the exception.
+/// Spec 039, A8, and spec 043, A4: a faulty sign may not show what it is told, so it shows nothing. The driver makes
+/// it blank without being asked, takes no value for it but blank, and says of none that it is shown.
 #[test]
-fn inv_14_a_faulty_sign_takes_nothing_new_but_blank() {
+fn inv_14_a_faulty_sign_is_blank_and_takes_nothing_else() {
     let mut bench = Bench::new();
     bench.show("speed1", &speed(60)).unwrap();
-    let before = bench.face("speed1");
+    bench.show("lane1", &lane(LaneState::Closed)).unwrap();
     // Several LEDs of the speed sign.
     let now = bench.clock.now();
     bench.station.line().controller.set_fault(3, 0x08, now);
+    // Nobody asks for anything, and the sign goes blank.
+    bench.poll().unwrap();
+    assert!(bench.face("speed1").blank());
+    assert_eq!(bench.said("speed1"), (Some(OutputValue::blank()), false));
+    // The other signs of the controller are well, and keep what they show.
+    assert_eq!(bench.said("lane1"), (Some(lane(LaneState::Closed)), true));
+
+    // Another value, and the one that it showed: nothing is acknowledged for a sign that has failed, and it stays
+    // blank. No command goes to it.
     let commands = sent(&mut bench, &[b"0E"]);
-    // Another value, and the one that it shows: nothing is acknowledged for a sign that has failed.
     for kmh in [80, 60] {
         let refused = bench.show("speed1", &speed(kmh)).unwrap_err();
         assert!(
-            refused.contains("LEDs") && refused.contains("08"),
+            refused.contains("LEDs") && refused.contains("08") && refused.contains("it is blank"),
             "{refused}"
         );
     }
+    bench.poll().unwrap();
     assert_eq!(sent(&mut bench, &[b"0E"]), commands, "a command was sent");
-    assert_eq!(bench.face("speed1"), before);
-    assert_eq!(bench.said("speed1"), (Some(speed(60)), false));
-    // The other signs of the controller are well.
-    bench.show("lane1", &lane(LaneState::Closed)).unwrap();
-
-    bench.show("speed1", &OutputValue::blank()).unwrap();
     assert!(bench.face("speed1").blank());
+    bench.show("speed1", &OutputValue::blank()).unwrap();
     assert_eq!(bench.said("speed1"), (Some(OutputValue::blank()), false));
-    bench.show("speed1", &speed(60)).unwrap_err();
 
     // It is repaired, and the driver has not heard of it yet.
     let now = bench.clock.now();
@@ -356,21 +359,27 @@ fn inv_14_a_faulty_sign_takes_nothing_new_but_blank() {
     bench.show("speed1", &speed(80)).unwrap();
     assert_eq!(bench.said("speed1"), (Some(speed(80)), true));
 
-    // A fault of the controller is one of all its signs.
+    // A fault of the controller is one of all its signs. A value that comes before the driver has looked makes
+    // the sign blank too.
     let now = bench.clock.now();
     bench.station.line().controller.set_fault(0, 0x05, now);
-    for sign in ["speed1", "lane1"] {
-        let refused = bench.show(sign, &speed(40)).unwrap_err();
-        assert!(
-            refused.contains("controller") && refused.contains("05"),
-            "{refused}"
-        );
+    let refused = bench.show("speed1", &speed(40)).unwrap_err();
+    assert!(
+        refused.contains("controller") && refused.contains("05") && refused.contains("made blank"),
+        "{refused}"
+    );
+    assert!(bench.face("speed1").blank());
+    // The others follow, one at each look.
+    for _ in 0..4 {
+        bench.poll().unwrap();
     }
-    assert_eq!(bench.said("speed1"), (Some(speed(80)), false));
-    bench.show("lane1", &OutputValue::blank()).unwrap();
+    assert!(bench.face("lane1").blank());
+    assert_eq!(bench.said("lane1"), (Some(OutputValue::blank()), false));
+    bench.show("lane1", &speed(40)).unwrap_err();
     let now = bench.clock.now();
     bench.station.line().controller.set_fault(0, 0, now);
     bench.show("lane1", &speed(40)).unwrap();
+    assert_eq!(bench.said("lane1"), (Some(speed(40)), true));
 }
 
 /// Spec 039, A13: a controller that was replaced, or that lost its memory, has other things in its frames than the

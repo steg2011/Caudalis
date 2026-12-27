@@ -33,6 +33,8 @@ const LONGEST_LOGIN_PAUSE: Duration = Duration::from_secs(30);
 /// How long a controller that did not take a face is left alone before the faces are offered again (spec 039, A15).
 /// It is the longest pause before a login, so a controller that goes on refusing costs one exchange in that time.
 const FACES_PAUSE: Duration = LONGEST_LOGIN_PAUSE;
+/// How long a faulty sign that could not be made blank is left alone.
+const BLANK_PAUSE: Duration = LONGEST_LOGIN_PAUSE;
 
 const OFFLINE: u8 = 0x01;
 const IN_USE: u8 = 0x0F;
@@ -157,6 +159,8 @@ pub struct Station<L> {
     heard: Option<(Uptime, Status)>,
     /// What each sign was last asked to show, and in which frame. Two texts may look the same.
     asked: BTreeMap<DeviceId, (Picture, OutputValue)>,
+    /// A faulty sign could not be made blank, so that is not tried again before this time.
+    blank_from: BTreeMap<u8, Uptime>,
     trouble: Option<Trouble>,
 }
 
@@ -177,6 +181,7 @@ impl<L: Line> Station<L> {
             faces_from: None,
             heard: None,
             asked: BTreeMap::new(),
+            blank_from: BTreeMap::new(),
             trouble: None,
         }
     }
@@ -233,6 +238,66 @@ impl<L: Line> Station<L> {
         }
         let sign = self.status(sign).filter(|sign| !readable(sign.fault))?;
         Some(format!("the sign reports a fault: {}", fault(sign.fault)))
+    }
+
+    /// Whether a sign shows nothing, as far as the controller says: no frame, or the blank one of the driver.
+    fn is_dark(&self, sign: u8, blank: &Picture) -> bool {
+        let nothing = |status: message::SignStatus| {
+            status.frame.0 == 0 && (status.message, status.plan) == (0, 0)
+        };
+        self.status(sign).is_some_and(nothing) || self.is_shown(sign, blank)
+    }
+
+    /// Makes a sign with a fault blank, which is what is safe on a sign that nobody can rely on (spec 043, A4).
+    /// Says what became of it, in words for a refusal.
+    fn make_blank(&mut self, device: &DeviceId, until: Uptime) -> &'static str {
+        let Some(sign) = self.config.signs.get(device).copied() else {
+            return "it is not known";
+        };
+        let value = OutputValue::blank();
+        let Ok(blank) = sign.kind.draw(&value) else {
+            return "it has no blank";
+        };
+        if self.is_dark(sign.number, &blank) {
+            return "it is blank";
+        }
+        // Somebody at the controller has it, and the driver cannot change it.
+        if !self.is_enabled(sign.number) {
+            return "it is disabled, and shows what it did";
+        }
+        let now = self.clock.now().uptime;
+        match self.display(sign.number, &blank, until) {
+            Ok(()) => {
+                warn!(%device, "a sign with a fault was made blank");
+                self.asked.insert(device.clone(), (blank, value));
+                self.blank_from.remove(&sign.number);
+                "it was made blank"
+            }
+            Err(trouble) => {
+                let Refused(reason) = trouble.into();
+                warn!(%device, reason, "a sign with a fault could not be made blank");
+                self.blank_from.insert(sign.number, now + BLANK_PAUSE);
+                "it could not be made blank"
+            }
+        }
+    }
+
+    /// One sign with a fault that still shows something is made blank, without anybody asking. One at a time, so
+    /// that a value that is to be shown now does not wait for long.
+    fn blank_the_faulty(&mut self, until: Uptime) {
+        let now = self.clock.now().uptime;
+        let signs = self.config.signs.iter();
+        let mut faulty = signs.filter(|(_, sign)| self.faulty(sign.number).is_some());
+        let lit = faulty.find(|(_, sign)| {
+            let waits = self.blank_from.get(&sign.number);
+            let blank = sign.kind.draw(&OutputValue::blank());
+            waits.is_none_or(|from| now >= *from)
+                && self.is_enabled(sign.number)
+                && blank.is_ok_and(|blank| !self.is_dark(sign.number, &blank))
+        });
+        if let Some(device) = lit.map(|(device, _)| device.clone()) {
+            self.make_blank(&device, until);
+        }
     }
 
     fn is_enabled(&self, sign: u8) -> bool {
@@ -538,12 +603,12 @@ impl<L: Line> Controller for Station<L> {
         let picture = sign.kind.draw(value)?;
         // This also brings the faults as they are now, so one that has just ended refuses nothing.
         self.ask(until)?;
-        // A faulty sign may not show what it is told. It is sent nothing that changes its display, because the agent
-        // takes it that a sign that refuses keeps what it showed. Blank is what the platform falls back on for a
-        // sign that it knows nothing of, so that is still tried (spec 039, A8).
+        // A faulty sign may not show what it is told, so it shows nothing: it is made blank, and the value is
+        // refused (spec 039, A8; spec 043, A4). Blank itself is carried out as for any sign.
         let blank = matches!(value.value, Some(Value::Blank(_)));
         if let Some(fault) = self.faulty(sign.number).filter(|_| !blank) {
-            return Err(Refused(fault));
+            let became = self.make_blank(device, until);
+            return Err(Refused(format!("{fault}; {became}")));
         }
         if !self.is_shown(sign.number, &picture) {
             if !self.is_enabled(sign.number) {
@@ -556,7 +621,9 @@ impl<L: Line> Controller for Station<L> {
     }
 
     fn poll(&mut self, until: Uptime) -> Result<(), Refused> {
-        Ok(self.ask(until)?)
+        self.ask(until)?;
+        self.blank_the_faulty(until);
+        Ok(())
     }
 
     fn prepare(&mut self, until: Uptime) -> bool {
