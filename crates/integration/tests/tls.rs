@@ -450,6 +450,7 @@ fn a_driver_has_only_its_own_signs() {
         assert_eq!(
             agent.may_subscribe(&all).await,
             these([
+                "driver.loops.measured",
                 "driver.one.s1.shown",
                 "driver.one.s2.shown",
                 "driver.one.status",
