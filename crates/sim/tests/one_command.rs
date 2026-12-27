@@ -320,6 +320,9 @@ fn random_runs_keep_every_invariant() {
                     Alarm::DevicesMoved { .. } => "devices moved",
                     Alarm::NoHolder { .. } => "no holder",
                     Alarm::SkippedSignReturned { .. } => "returned",
+                    Alarm::Acknowledged { .. } => "acknowledged",
+                    Alarm::Began { .. } => "began",
+                    Alarm::Ended { .. } => "ended",
                 })),
                 _ => {}
             }

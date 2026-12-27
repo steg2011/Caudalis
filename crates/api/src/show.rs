@@ -210,6 +210,15 @@ pub(crate) fn cabinets<S: LogStore>(core: &SiteCore<S>, now: Now) -> Cabinets {
     }
 }
 
+/// What is wrong now, and what nobody has acknowledged (spec 043).
+pub(crate) fn alarms<S: LogStore>(core: &SiteCore<S>, now: Now) -> api::StandingAlarms {
+    let alarms = core.alarm_list().shown().into_iter();
+    api::StandingAlarms {
+        alarms: alarms.cloned().collect(),
+        now_ms: now.wall.as_millis(),
+    }
+}
+
 /// The field processors as machines, and the last orders to them (spec 041, A9).
 pub(crate) fn machines<S: LogStore>(core: &SiteCore<S>, now: Now) -> Machines {
     let known = core.machines().known().iter();

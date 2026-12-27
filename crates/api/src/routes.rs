@@ -143,6 +143,18 @@ fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
         ),
         (
             Method::GET,
+            "/v1/alarms",
+            Viewer,
+            on(MethodFilter::GET, alarms),
+        ),
+        (
+            Method::POST,
+            "/v1/alarms/acknowledge",
+            Operator,
+            on(MethodFilter::POST, acknowledge),
+        ),
+        (
+            Method::GET,
             "/v1/machines",
             Viewer,
             on(MethodFilter::GET, machines),
@@ -674,6 +686,26 @@ async fn working<S: Site>(
 async fn cabinets<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Cabinets> {
     let cabinets = look(&shared, show::cabinets).await?;
     Ok(Json(cabinets))
+}
+
+async fn alarms<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::StandingAlarms> {
+    let alarms = look(&shared, show::alarms).await?;
+    Ok(Json(alarms))
+}
+
+/// Any node takes this, because it changes nothing on the road (spec 043, A3).
+async fn acknowledge<S: Site>(
+    State(shared): State<Shared<S>>,
+    Asked(operator, asked): Asked<api::AcknowledgeAlarms>,
+) -> Answer<api::Acknowledged> {
+    let name = operator.name;
+    let seen = shared.app.site.act(move |core, now| {
+        let seen = core.acknowledge_alarms(now, &name, &asked.keys);
+        (seen, Vec::new())
+    });
+    let seen = seen.await.map_err(|_| Failure::timeout())?;
+    let keys: Vec<_> = seen.into_iter().map(|alarm| alarm.key).collect();
+    Ok(Json(api::Acknowledged { keys }))
 }
 
 async fn machines<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Machines> {

@@ -229,6 +229,29 @@ export interface Cabinet {
   revision: string;
 }
 
+/** Somewhere on the road. */
+export interface Place {
+  corridor: string;
+  positionM: number;
+  lanes: number[];
+}
+
+/** Something that is wrong, or was and that nobody has acknowledged (spec 043). */
+export interface StandingAlarm {
+  key: string;
+  kind: string;
+  priority: string;
+  detail: string;
+  deviceIds: string[];
+  planId: string;
+  place?: Place;
+  sinceMs: string;
+  /** "0" as long as it stands. */
+  endedMs: string;
+  times: number;
+  acknowledged?: { operator: string; atMs: string };
+}
+
 /** Which signs several field processors could drive, and how full those are (spec 042). */
 export interface Sharing {
   fields: { fieldProcessorId: string; devices: number; most: number; shared: number; roomElsewhere: number }[];
@@ -383,6 +406,8 @@ export class Api {
   setGroup = (deviceIds: string[], byDistance = false) =>
     this.ask<{ version: string }>("PUT", "/v1/groups", { deviceIds, byDistance });
   cabinets = () => this.ask<{ cabinets: Cabinet[] }>("GET", "/v1/cabinets");
+  alarms = () => this.ask<{ alarms: StandingAlarm[]; nowMs: string }>("GET", "/v1/alarms");
+  acknowledge = (keys: string[]) => this.ask<{ keys: string[] }>("POST", "/v1/alarms/acknowledge", { keys });
   machines = () => this.ask<{ machines: Machine[] }>("GET", "/v1/machines");
   sharing = () => this.ask<Sharing>("GET", "/v1/sharing");
   orderField = (field: string, order: FieldOrder) =>

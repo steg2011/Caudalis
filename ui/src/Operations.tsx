@@ -31,7 +31,7 @@ interface Props {
 export type Request =
   | { what: "change"; plan: string }
   | { what: "end"; plan: string }
-  | { what: "show"; name: string; places: Place[] };
+  | { what: "show"; name: string; places: Place[]; /** The one that it is about. */ sign?: string };
 
 /** What somebody looks at: a plan in force, or an incident without one. */
 interface Chosen {
@@ -188,6 +188,13 @@ export function Operations({ site, hidden, request }: Props) {
     else if (request.what === "end") lookAt({ plan: request.plan, ending: true });
     else {
       setShown(request);
+      const [at] = request.places;
+      const gantry = corridors.get(at?.corridor ?? "")?.gantries.find((g) => signsOf(g).includes(request.sign ?? ""));
+      if (at && gantry) {
+        setChosen(undefined);
+        setSelected(gantryKey(at.corridor, gantry));
+        setPanel(true);
+      }
       setWhole((n) => n + 1);
     }
   }, [request, hidden]);

@@ -646,7 +646,7 @@ value it takes one from the configuration.
 - **Never run on a real field processor.**
 - **Read first:** `crates/fp-manager/src/manager.rs`, then `deploy/polkit/50-caudalis-manager.rules`.
 
-## Failover of signs on the network, spec 042 and ADR 0022
+## Failover of signs on the network, spec 042 and ADR 0022: pull request 55
 
 - **Added:** a sign on the network can go to another field processor when its own is off, and goes home later. The node in control decides, and
   gives each to the one that is least full. Off unless `fp-agent.conf` shares a sign.
@@ -659,3 +659,13 @@ value it takes one from the configuration.
 - **Known limits:** the consequences in ADR 0022, such as a cabinet that cannot set a sign that it has no right to.
 - **Made up:** which signs of the demonstration are on the network.
 - **Read first:** `crates/core/src/holders.rs`, `crates/fp-agent/src/holding.rs`, then `crates/sim/tests/sharing.rs`.
+
+## The alarm page, spec 043
+
+- **Added:** each node works out what is wrong now, and the page "Alarms" shows it with a priority, the place and what to do. An alarm goes when it is
+  over and somebody has acknowledged it. Nodes tell each other what was acknowledged.
+- **Confirm, provisional:** 043 A5, the priority of each kind. It is in `crates/core/src/site/standing.rs`.
+- **Confirm:** 043 A3. Any operator may acknowledge for all, also at a node that is not in control.
+- **Confirm:** 043 A4. If all nodes stop at once, what was acknowledged is new again.
+- **Needs an installation step:** the rights on the bus for `node.NODE.alarms`. `caudalis-node bus-users` writes them.
+- **Read first:** `crates/core/src/alarms.rs`, then `crates/core/src/site/standing.rs`.

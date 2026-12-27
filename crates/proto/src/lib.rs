@@ -70,6 +70,12 @@ pub mod share {
     include!(concat!(env!("OUT_DIR"), "/caudalis.share.v1.rs"));
 }
 
+/// What operators have to know, version 1.
+#[allow(missing_docs, clippy::all)]
+pub mod alarm {
+    include!(concat!(env!("OUT_DIR"), "/caudalis.alarm.v1.rs"));
+}
+
 /// The operator API, version 1.
 #[allow(missing_docs, clippy::all)]
 pub mod api {

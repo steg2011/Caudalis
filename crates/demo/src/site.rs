@@ -9,7 +9,7 @@ use caudalis_host::{Clock, random};
 use caudalis_node::{NodeEvent, Stopped};
 use caudalis_noded::regroup;
 use caudalis_proto::demo::{SignFace, Simulation};
-use caudalis_proto::{DeviceId, FieldProcessorId, Now};
+use caudalis_proto::{DeviceId, FieldProcessorId, Now, Timestamp};
 use caudalis_sim::{
     ADELAIDE_ROAD, Endpoint, Event, LinkProfile, SimLogDisk, World, WorldConfig, busy_hour,
 };
@@ -91,7 +91,10 @@ impl Demo {
         let (ready, started) = channel();
         thread.spawn(move || {
             let mut config = WorldConfig::adelaide(LinkProfile::steady(10));
-            config.start = clock.now().wall;
+            // The time it takes to settle has then passed as well, so that its clocks are right.
+            let settled = clock.now().wall.as_millis();
+            config.start =
+                Timestamp::from_millis(settled.saturating_sub(SETTLE.as_millis() as u64));
             share_with_neighbours(&mut config);
             let version = config.road.version;
             let mut world = World::new(config.clone(), random());
@@ -224,7 +227,11 @@ fn run(
         // Nothing is kept, or a day would fill the memory.
         let node = stage.connect().cloned();
         for entry in stage.world.take_history() {
-            if let Event::Alarm { node: at, alarm } = entry.event
+            if let Event::Alarm { node: at, alarm }
+            | Event::AlarmNews {
+                node: at,
+                news: alarm,
+            } = entry.event
                 && Some(at) == node
             {
                 // Nobody may be listening.

@@ -14,6 +14,7 @@ use caudalis_fp_agent::{
 use caudalis_fp_manager::Manager;
 use caudalis_gateway::{Delivery, Gateway, Routes, SessionId, to_keep};
 use caudalis_lease::{LeaseConfig, LeaseManager, Scope, StoreOutcome, StoreReply, StoreRequest};
+use caudalis_proto::alarm::AlarmNotes;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{Command, CommandAck, OutputValue, StateReport, Telemetry};
 use caudalis_proto::log::peer_message::Body;
@@ -227,6 +228,7 @@ pub(crate) enum Channel {
     HeldToGateway,
     HeldToField,
     Peer,
+    Alarms,
 }
 
 impl Channel {
@@ -243,6 +245,7 @@ impl Channel {
             Self::HoldToGateway | Self::HoldToCore => ".caudalis.share.v1.HoldRequest",
             Self::HeldToGateway | Self::HeldToField => ".caudalis.share.v1.HoldAnswer",
             Self::Peer => ".caudalis.log.v1.PeerMessage",
+            Self::Alarms => ".caudalis.alarm.v1.AlarmNotes",
         }
     }
 }
@@ -1356,6 +1359,10 @@ impl World {
             }
             events.push(Event::Alarm { node, alarm });
         }
+        for news in node.core.take_alarm_news() {
+            let node = name.clone();
+            events.push(Event::AlarmNews { node, news });
+        }
         let replica = node.core.replica();
         for id in replica.extent().to_proto() {
             let from = node.logged.insert(id.epoch, id.index).unwrap_or_default();
@@ -1380,6 +1387,8 @@ impl World {
         let messages = node.core.take_messages();
         let orders = node.core.take_orders();
         let answers = node.core.take_hold_answers();
+        let uptime = node.clock.uptime(self.start, self.now);
+        let notes = node.core.take_alarm_notes(uptime);
         for event in events {
             self.record(event);
         }
@@ -1389,6 +1398,11 @@ impl World {
         }
         for (to, message) in messages {
             self.send(name, &to.as_str().into(), Channel::Peer, &message);
+        }
+        if let Some(notes) = notes {
+            for (other, _) in NODES.iter().filter(|(other, _)| *other != name.as_str()) {
+                self.send(name, &(*other).into(), Channel::Alarms, &notes);
+            }
         }
         for answer in answers {
             for (gateway, _) in NODES {
@@ -1720,6 +1734,12 @@ impl World {
                     self.ask(&to, |core, now| core.on_peer(now.uptime, &message));
                 }
                 Err(error) => self.note(format!("undecodable message: {error}")),
+            },
+            Channel::Alarms => match AlarmNotes::decode(bytes) {
+                Ok(notes) => {
+                    self.ask(&to, |core, now| core.on_alarm_notes(now, &notes));
+                }
+                Err(error) => self.note(format!("undecodable alarms: {error}")),
             },
         }
     }
