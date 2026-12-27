@@ -109,13 +109,14 @@ pub fn read_config(
         return Err(whole(format!("the agent's configuration is of {other}")));
     }
     // A driver missing here could not be restarted, and nobody would know that it is needed.
-    let known: BTreeSet<_> = drivers.keys().collect();
-    let missing = |name: &&String| !known.contains(name);
-    if let Some(name) = agent.drivers.drivers.keys().find(missing) {
+    let known: BTreeSet<_> = drivers.keys().map(String::as_str).collect();
+    let needed = agent.drivers.needed();
+    let mut names = needed.keys();
+    if let Some(name) = names.find(|name| !known.contains(**name)) {
         return Err(whole(format!("the agent's driver {name} has no line here")));
     }
     for service in &mut listed {
-        if let Some(devices) = agent.drivers.drivers.get(&service.name)
+        if let Some(devices) = needed.get(service.name.as_str())
             && drivers.contains_key(&service.name)
         {
             service.devices = devices.iter().map(|d| d.as_str().to_owned()).collect();
@@ -157,6 +158,20 @@ mod tests {
         assert_eq!(of("sample").devices.len(), 4);
         assert!(of("rta").devices.is_empty());
         assert_eq!(program.units["agent"], "caudalis-fp-agent.service");
+    }
+
+    /// Or a driver that only reads road loops would be switched off, because no sign needs it.
+    #[test]
+    fn a_driver_is_needed_for_its_stations_too() {
+        let agent = |line: &str| {
+            let agent = format!("{AGENT}\n{line}\n");
+            read_config(EXAMPLE, move |_| Ok(agent.clone()))
+        };
+        let program = agent("station det1 loops 2").unwrap();
+        let loops = program.listed.iter().find(|s| s.name == "loops").unwrap();
+        assert_eq!(loops.devices, ["det1"]);
+        let error = agent("station det1 unknown 2").unwrap_err().to_string();
+        assert!(error.contains("unknown has no line"), "{error}");
     }
 
     #[test]

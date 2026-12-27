@@ -66,6 +66,7 @@ export function AlarmsPage({ site, onMap, sound, setSound }: Props) {
       what: "show",
       name: titled(alarm),
       places,
+      detector: ["camera_sees", "camera_off", "congestion", "loops_silent"].includes(alarm.kind) ? alarm.deviceIds[0] : undefined,
       sign: alarm.deviceIds.length === 1 ? alarm.deviceIds[0] : undefined,
     });
 

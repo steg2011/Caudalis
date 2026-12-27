@@ -35,7 +35,7 @@ export type Request =
   | { what: "end"; plan: string }
   /** An incident that a detector has told of. */
   | { what: "new"; at: Suspected; why: string }
-  | { what: "show"; name: string; places: Place[]; /** The one that it is about. */ sign?: string };
+  | { what: "show"; name: string; places: Place[]; /** The one that it is about. */ sign?: string; detector?: string };
 
 /** What somebody looks at: a plan in force, or an incident without one. */
 interface Chosen {
@@ -197,6 +197,8 @@ export function Operations({ site, hidden, request }: Props) {
     else if (request.what === "new") report(request.at, request.why);
     else {
       setShown(request);
+      setDetector(request.detector);
+      if (request.detector) setPanel(true);
       const [at] = request.places;
       const gantry = corridors.get(at?.corridor ?? "")?.gantries.find((g) => signsOf(g).includes(request.sign ?? ""));
       if (at && gantry) {

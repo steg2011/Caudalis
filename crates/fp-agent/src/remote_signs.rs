@@ -40,6 +40,18 @@ pub struct DriversConfig {
 }
 
 impl DriversConfig {
+    /// Every driver, with the signs and the stations that need it.
+    pub fn needed(&self) -> BTreeMap<&str, Vec<&DeviceId>> {
+        let mut needed: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        for (driver, signs) in &self.drivers {
+            needed.entry(driver).or_default().extend(signs);
+        }
+        for (id, station) in &self.stations {
+            needed.entry(&station.driver).or_default().push(id);
+        }
+        needed
+    }
+
     /// The drivers that read detectors.
     fn readers(&self) -> BTreeSet<&str> {
         let stations = self.stations.values();

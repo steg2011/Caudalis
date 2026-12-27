@@ -50,7 +50,7 @@ export function DetectorsPage({ site, onMap }: { site: Site; onMap: (request: Re
       .filter((one) => wanted(one.state, one.stationId, names(one.corridor), one.fieldProcessorId)),
   );
   const show = (name: string, { corridor, positionM }: Pick<Place, "corridor" | "positionM">) => (
-    <button type="button" onClick={() => onMap({ what: "show", name, places: [{ corridor, positionM }] })}>
+    <button type="button" onClick={() => onMap({ what: "show", name, detector: name, places: [{ corridor, positionM }] })}>
       Show on the map
     </button>
   );
@@ -79,7 +79,7 @@ export function DetectorsPage({ site, onMap }: { site: Site; onMap: (request: Re
         <Table heads={["Station", "Where", "State", "Speed", "Vehicles in 10 s", "Occupied", "Measured", "Field processor", ""]} none="No road loops are like that.">
           {stations.map((one) => (
             <tr key={one.stationId}>
-              <td>
+              <td className="when">
                 <b>{one.stationId}</b>
               </td>
               <td>
@@ -102,7 +102,7 @@ export function DetectorsPage({ site, onMap }: { site: Site; onMap: (request: Re
         <Table heads={["Camera", "Where", "State", "What it sees", "Read by", ""]} none={detectors.cameras.length === 0 ? "No integration has told of cameras." : "No camera is like that."}>
           {cameras.map((one) => (
             <tr key={`${one.source} ${one.cameraId}`}>
-              <td>
+              <td className="when">
                 <b>{one.cameraId}</b>
               </td>
               <td>
