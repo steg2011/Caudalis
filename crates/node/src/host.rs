@@ -472,6 +472,7 @@ pub async fn start(
                 (name, plugin)
             })
             .collect(),
+        plugin_complaints: plugin_lease::Complaints::default(),
         plugin_answers,
         counts: Counts::default(),
         member: Arc::default(),
@@ -550,6 +551,8 @@ struct Node {
     sessions: BTreeMap<FieldProcessorId, Session>,
     /// The integrations that may ask for a lease.
     plugins: BTreeMap<String, Plugin>,
+    /// What plugins ask for and may not have is logged once in a while.
+    plugin_complaints: plugin_lease::Complaints,
     plugin_answers: mpsc::Sender<PluginAnswer>,
     counts: Counts,
     /// The etcd member to ask for plugins. Moves on when one does not answer.
@@ -593,19 +596,25 @@ impl Node {
     /// Asks the lease store for an integration.
     fn lease_for_plugin(&mut self, plugin: &str, asked: LeaseRequest) {
         let now = self.clock.now().uptime;
+        let complaints = &mut self.plugin_complaints;
+        let mut complain = |problem: &str| {
+            if let Some(left_out) = complaints.due(now) {
+                warn!(plugin, left_out, "{problem}");
+            }
+        };
         let Some(known) = self.plugins.get_mut(plugin) else {
-            return warn!(plugin, "a plugin that is not configured asks for a lease");
+            return complain("a plugin that is not configured asks for a lease");
         };
         let (node, site, sites) = (&self.id, &self.site, &self.sites);
         let request = plugin_lease::to_store(plugin, node, site, sites, &known.seen, &asked);
         let Some(mut request) = request else {
-            return warn!(plugin, "a lease request that makes no sense");
+            return complain("a lease request that makes no sense");
         };
         let Ok(permit) = known.requests.clone().try_acquire_owned() else {
             return debug!(plugin, "too many lease requests at once");
         };
         if !known.writes.allows(now, &request) {
-            return warn!(plugin, "it takes and releases its lease too often");
+            return complain("it takes and releases its lease too often");
         }
         let (store, answers) = (self.store.clone(), self.plugin_answers.clone());
         let (member, plugin) = (self.member.clone(), plugin.to_owned());

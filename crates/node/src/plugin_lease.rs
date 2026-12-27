@@ -41,6 +41,32 @@ fn lease_id(plugin: &str, lease: u64) -> LeaseId {
 const WRITES: u32 = 10;
 const WRITE_EVERY: Duration = Duration::from_secs(1);
 
+/// How often the log says that a plugin asks for something it may not have. Any process on the bus
+/// can ask as often as it likes, and must not be able to fill the log with that.
+const COMPLAIN_EVERY: Duration = Duration::from_secs(10);
+
+/// Limits how often a refusal is logged.
+#[derive(Debug, Default)]
+pub(crate) struct Complaints {
+    last: Option<Uptime>,
+    left_out: u64,
+}
+
+impl Complaints {
+    /// Whether to log this one. If so, how many were left out since the last.
+    pub fn due(&mut self, now: Uptime) -> Option<u64> {
+        if self
+            .last
+            .is_some_and(|last| now.since(last) < COMPLAIN_EVERY)
+        {
+            self.left_out = self.left_out.saturating_add(1);
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.left_out))
+    }
+}
+
 /// Limits how often a plugin has something written.
 #[derive(Debug, Default)]
 pub(crate) struct WriteLimit {
@@ -170,6 +196,16 @@ mod tests {
     use caudalis_proto::plugin::{LeaseAcquire, LeaseRead, LeaseRelease, LeaseRenew};
 
     use super::*;
+
+    #[test]
+    fn a_plugin_cannot_fill_the_log_with_refusals() {
+        let mut complaints = Complaints::default();
+        let at = |ms: u64| Uptime::from_millis(ms);
+        let logged = (0..25_000)
+            .step_by(10)
+            .filter_map(|ms| complaints.due(at(ms)));
+        assert_eq!(logged.collect::<Vec<_>>(), [0, 999, 999]);
+    }
 
     fn asked(plugin: &str, lease: u64, operation: Option<Operation>) -> Option<StoreRequest> {
         asked_after(&SeenEpoch::default(), plugin, lease, operation)
