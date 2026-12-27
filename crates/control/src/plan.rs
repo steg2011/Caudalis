@@ -515,7 +515,11 @@ impl Respond<'_> {
         if !speeds.is_empty() {
             self.speeds(gantry, &speeds, &place, way, draft);
         }
-        way.hidden |= !self.every_lane_sees_a_limit(way.corridor, gantry);
+        // A gantry with nothing that shows a speed, such as a message sign alone, hides no limit. Counted as
+        // one, it would send the plan up the whole road for the limits of plans in force.
+        if gantry.with_speeds().next().is_some() {
+            way.hidden |= !self.every_lane_sees_a_limit(way.corridor, gantry);
+        }
         let Some(sign) = &gantry.message else { return };
         let closure = self.closure.filter(|_| way.seen.len() == 1);
         let exit = closure.and_then(|closure| closure.exit_after(gantry.position_m));

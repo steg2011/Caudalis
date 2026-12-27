@@ -169,8 +169,10 @@ fn big_drops(state: &PlanState, proposal: &Proposal) -> Vec<Warning> {
         let onto = onto.and_then(|join| {
             let (id, onto) = state.road.corridors.get_key_value(&join.corridor)?;
             let mut ahead = in_order(onto).into_iter();
-            // Traffic on a ramp meets this one first after its end.
-            let first = ahead.find(|g| g.position_m >= join.position_m)?;
+            // Traffic on a ramp meets this one first after its end. One with a message sign alone
+            // has no limit to come down to: that is on the next.
+            let limits = |g: &&Gantry| g.with_speeds().next().is_some();
+            let first = ahead.find(|g| g.position_m >= join.position_m && limits(g))?;
             Some((id, onto, first))
         });
         for (from_m, lane) in corridor.ways() {

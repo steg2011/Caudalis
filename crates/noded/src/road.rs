@@ -29,7 +29,11 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
                 let corridor = Corridor {
                     normal_kmh: at_least_one(&line, normal)?,
                     max_step_kmh: at_least_one(&line, step)?,
-                    lanes: line.parse(lanes)?,
+                    // Without a lane every incident would close the whole road: all of none are blocked.
+                    lanes: match line.parse(lanes)? {
+                        0 => return Err(line.wrong("zero makes no sense here")),
+                        lanes => lanes,
+                    },
                     limits: BTreeMap::new(),
                     max_distance_m: None,
                     joins: None,
@@ -332,6 +336,7 @@ mod tests {
             ("version 2", "line 3: version: may be given only once"),
             ("corridor n 100 20 2", "there already"),
             ("corridor m 100 0 2", "zero"),
+            ("corridor m 100 20 0", "zero"),
             ("corridor m 100 20 many", "many"),
             ("gantry s 100", "no corridor s"),
             ("gantry n 100 lane 3 l\nfield-processor f l", "no lane 3"),

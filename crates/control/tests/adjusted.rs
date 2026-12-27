@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use caudalis_control::{
-    Changes, Conflict, Incident, IncidentKind, Join, PlanEvent, PlanState, Proposal, Reason,
-    RoadModel, Warning, fixture, step,
+    Changes, Conflict, Gantry, Incident, IncidentKind, Join, PlanEvent, PlanState, Proposal,
+    Reason, RoadModel, Warning, fixture, step,
 };
 use caudalis_proto::DeviceId;
 use caudalis_proto::field::output_value::Value;
@@ -127,6 +127,56 @@ fn inv_13_a_ramp_follows_a_limit_that_begins_earlier() {
     };
     assert_eq!(limits(0), [kmh(80), None, None]);
     assert_eq!(limits(1_200), [kmh(40), kmh(60), kmh(80)]);
+}
+
+/// The first gantry that traffic from a ramp meets may have nothing but a message sign. The limit that it comes
+/// down to is on the one after it.
+#[test]
+fn inv_13_a_drop_from_a_ramp_is_seen_past_a_message_sign() {
+    let drops = |words: bool| {
+        let mut state = fixture_state();
+        let mut ramp = state.road.corridors[fixture::CORRIDOR].clone();
+        (ramp.lanes, ramp.stations) = (1, BTreeMap::new());
+        ramp.gantries.truncate(3);
+        for gantry in &mut ramp.gantries {
+            let name = format!("r{}", gantry.position_m);
+            gantry.speed = vec![name.as_str().into()];
+            gantry.lanes.clear();
+            gantry.message = None;
+        }
+        ramp.joins = Some(Join {
+            length_m: 1_600,
+            corridor: fixture::CORRIDOR.into(),
+            position_m: 3_200,
+        });
+        state.road.corridors.insert("ramp".into(), ramp);
+        if words {
+            // Between the end of the ramp and gantry 7, which is at 3,500 m.
+            let main = state.road.corridors.get_mut(fixture::CORRIDOR).unwrap();
+            let words = Gantry {
+                position_m: 3_300,
+                message: Some("words".into()),
+                ..Gantry::default()
+            };
+            main.gantries.insert(6, words);
+            assert!(main.gantries.is_sorted_by_key(|gantry| gantry.position_m));
+        }
+        // The plan has 80 on the ramp, before 60 at gantry 7. Somebody takes the 80 away.
+        let plan = on(&state, collision(4_200, &[]), by_hand(&[("r1500", None)]));
+        assert!(!plan.devices.contains_key("r1500"));
+        let drops = plan.warnings.iter().filter_map(|warning| match warning {
+            Warning::BigDrop {
+                sign,
+                kmh,
+                before_kmh,
+                ..
+            } => Some((sign.as_str().to_owned(), *before_kmh, *kmh)),
+            _ => None,
+        });
+        drops.collect::<Vec<_>>()
+    };
+    assert_eq!(drops(false), [("s7".to_owned(), 100, 60)]);
+    assert_eq!(drops(true), drops(false));
 }
 
 /// AC2.

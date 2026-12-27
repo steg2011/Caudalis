@@ -58,7 +58,8 @@ impl Corridor {
         changes.into_iter().fold(lane, |lane, ((had, has), side)| {
             let lane = match side {
                 // Counted from the right, nothing has changed.
-                Side::Left => (lane + has).saturating_sub(had),
+                // A road file may give any number of lanes, and this must not stop a node.
+                Side::Left => lane.saturating_add(has).saturating_sub(had),
                 Side::Right => lane,
             };
             lane.clamp(1, has.max(1))
