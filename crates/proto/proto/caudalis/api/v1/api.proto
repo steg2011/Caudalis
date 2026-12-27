@@ -584,7 +584,7 @@ message RoadChanged {
   uint64 version = 1;
 }
 
-// GET /v1/alarms: what is wrong now, and what was and nobody has acknowledged (spec 043). The most urgent
+// GET /v1/alarms: what is wrong now, and what was and nobody has acknowledged (spec 044). The most urgent
 // first, and of those the newest.
 message StandingAlarms {
   repeated caudalis.alarm.v1.Alarm alarms = 1;

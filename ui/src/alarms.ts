@@ -1,4 +1,4 @@
-// What is wrong now, and what nobody has acknowledged (spec 043).
+// What is wrong now, and what nobody has acknowledged (spec 044).
 
 import type { Place, StandingAlarm } from "./api";
 import type { Sign } from "./signs";

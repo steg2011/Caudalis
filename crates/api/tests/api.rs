@@ -478,7 +478,7 @@ async fn a_node_not_in_control_changes_nothing() {
     assert_eq!(status.site_in_control, "b");
     for (method, path, role) in ROUTES {
         // A group is no command, and a node does not change it in any case.
-        // To have seen an alarm changes nothing on the road (spec 043, A3).
+        // To have seen an alarm changes nothing on the road (spec 044, A3).
         let harmless = path == "/v1/alarms/acknowledge";
         if harmless || [Role::Viewer, Role::Administrator].contains(&role) {
             continue;
@@ -1416,7 +1416,7 @@ async fn an_administrator_orders_a_field_processor() {
     );
 }
 
-/// Spec 043, AC5: everybody sees what is wrong, an operator says that it has been seen, and the history has who did.
+/// Spec 044, AC5: everybody sees what is wrong, an operator says that it has been seen, and the history has who did.
 #[tokio::test]
 async fn an_operator_acknowledges_an_alarm() {
     let server = Server::new();

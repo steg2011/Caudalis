@@ -5,9 +5,9 @@ use std::time::Duration;
 use caudalis_proto::alarm::{Acknowledgement, Alarm, Priority};
 use caudalis_proto::{Now, Timestamp, Uptime};
 
-/// Something must have been right for so long before its alarm ends (spec 043, A7).
+/// Something must have been right for so long before its alarm ends (spec 044, A7).
 const CALM: Duration = Duration::from_secs(3);
-/// How many alarms that have ended wait to be acknowledged (spec 043, A8).
+/// How many alarms that have ended wait to be acknowledged (spec 044, A8).
 const WAITING: usize = 500;
 /// How long an alarm that is over and acknowledged is remembered, so that a node that has not heard of that
 /// does not bring it back.
@@ -81,7 +81,7 @@ impl Entry {
     }
 }
 
-/// What is wrong now, and what was and no operator has acknowledged (spec 043).
+/// What is wrong now, and what was and no operator has acknowledged (spec 044).
 #[derive(Clone, Debug, Default)]
 pub struct AlarmList {
     entries: BTreeMap<String, Entry>,

@@ -159,7 +159,7 @@ pub enum Event {
         /// The alarm.
         alarm: Alarm,
     },
-    /// Something is wrong at last for a node, or not any more (spec 043).
+    /// Something is wrong at last for a node, or not any more (spec 044).
     AlarmNews {
         /// The node.
         node: Endpoint,

@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package caudalis.alarm.v1;
 
-// What operators have to know (spec 043). Each node works it out from what it knows of the road, and
+// What operators have to know (spec 044). Each node works it out from what it knows of the road, and
 // nodes tell each other what has been acknowledged.
 
 enum Priority {

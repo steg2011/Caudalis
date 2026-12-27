@@ -1,4 +1,4 @@
-//! Works out what is wrong now, for the list that operators work from (spec 043).
+//! Works out what is wrong now, for the list that operators work from (spec 044).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -203,7 +203,7 @@ impl<S: LogStore> SiteCore<S> {
         let homes = self.holders.homes();
         let cabinets = self.live.cabinets();
         let on_road: BTreeSet<_> = self.planner.road.signs().collect();
-        // Those that are named with what causes it have no alarm of their own (spec 043, A6).
+        // Those that are named with what causes it have no alarm of their own (spec 044, A6).
         let mut named = BTreeSet::new();
         let mut of_field: BTreeMap<&FieldProcessorId, BTreeSet<&DeviceId>> = BTreeMap::new();
         for (device, home) in homes {

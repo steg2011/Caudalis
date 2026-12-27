@@ -236,7 +236,7 @@ export interface Place {
   lanes: number[];
 }
 
-/** Something that is wrong, or was and that nobody has acknowledged (spec 043). */
+/** Something that is wrong, or was and that nobody has acknowledged (spec 044). */
 export interface StandingAlarm {
   key: string;
   kind: string;

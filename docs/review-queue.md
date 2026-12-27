@@ -660,12 +660,12 @@ value it takes one from the configuration.
 - **Made up:** which signs of the demonstration are on the network.
 - **Read first:** `crates/core/src/holders.rs`, `crates/fp-agent/src/holding.rs`, then `crates/sim/tests/sharing.rs`.
 
-## The alarm page, spec 043
+## The alarm page, spec 044
 
 - **Added:** each node works out what is wrong now, and the page "Alarms" shows it with a priority, the place and what to do. An alarm goes when it is
   over and somebody has acknowledged it. Nodes tell each other what was acknowledged.
-- **Confirm, provisional:** 043 A5, the priority of each kind. It is in `crates/core/src/site/standing.rs`.
-- **Confirm:** 043 A3. Any operator may acknowledge for all, also at a node that is not in control.
-- **Confirm:** 043 A4. If all nodes stop at once, what was acknowledged is new again.
+- **Confirm, provisional:** 044 A5, the priority of each kind. It is in `crates/core/src/site/standing.rs`.
+- **Confirm:** 044 A3. Any operator may acknowledge for all, also at a node that is not in control.
+- **Confirm:** 044 A4. If all nodes stop at once, what was acknowledged is new again.
 - **Needs an installation step:** the rights on the bus for `node.NODE.alarms`. `caudalis-node bus-users` writes them.
 - **Read first:** `crates/core/src/alarms.rs`, then `crates/core/src/site/standing.rs`.

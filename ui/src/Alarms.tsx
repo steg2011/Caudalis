@@ -1,4 +1,4 @@
-// The page from which operators work: what is wrong now, and what nobody has acknowledged (spec 043).
+// The page from which operators work: what is wrong now, and what nobody has acknowledged (spec 044).
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { Site } from "./App";

@@ -1,6 +1,6 @@
 # Alarms
 
-Operators see on the page "Alarms" what is wrong now, and what was wrong and nobody has acknowledged (spec 043).
+Operators see on the page "Alarms" what is wrong now, and what was wrong and nobody has acknowledged (spec 044).
 Every node has that list. An alarm goes when it is over **and** acknowledged. To acknowledge changes nothing
 on the road. If all nodes stop at once, they forget who has acknowledged what.
 

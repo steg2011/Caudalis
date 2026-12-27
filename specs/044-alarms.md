@@ -1,4 +1,4 @@
-# Spec 043: The alarm page
+# Spec 044: The alarm page
 
 - Branch: ui/alarms
 - Status: Done
@@ -11,7 +11,7 @@ pages on which operators spend most of their time. Until now the page was a list
 
 ## Out of scope
 
-- What cameras and loops detect: spec 044 puts it on this page.
+- What cameras and loops detect: spec 045 puts it on this page.
 - Sending alarms elsewhere, by mail or telephone.
 - Hiding an alarm for a while (shelving), and alarms for one operator only.
 
@@ -69,5 +69,5 @@ pages on which operators spend most of their time. Until now the page was a list
   `caudalis-node bus-users`: write them again on every bus when this release is installed. Until then nodes do not tell each other what was acknowledged.
 - **The history** has when an alarm began, ended and was acknowledged. Only the node in control writes the first two. The tab "History" of the
   page has them only since that node started. The database has the rest, and no page reads it yet.
-- **Next:** spec 044 adds what detectors see.
+- **Next:** spec 045 adds what detectors see.
 - **Failing or blocked:** nothing.

@@ -366,7 +366,7 @@ pub enum Alarm {
         /// What they want of it, such as "restart agent".
         what: String,
     },
-    /// Something is wrong (spec 043). Only the node in control says so, or any if there is none.
+    /// Something is wrong (spec 044). Only the node in control says so, or any if there is none.
     Began {
         /// What.
         detail: String,
@@ -384,7 +384,7 @@ pub enum Alarm {
         /// The devices.
         devices: Vec<String>,
     },
-    /// An operator has seen alarms (spec 043). No fault: it goes into the history.
+    /// An operator has seen alarms (spec 044). No fault: it goes into the history.
     Acknowledged {
         /// Who has.
         operator: String,

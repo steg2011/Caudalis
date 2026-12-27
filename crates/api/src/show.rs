@@ -210,7 +210,7 @@ pub(crate) fn cabinets<S: LogStore>(core: &SiteCore<S>, now: Now) -> Cabinets {
     }
 }
 
-/// What is wrong now, and what nobody has acknowledged (spec 043).
+/// What is wrong now, and what nobody has acknowledged (spec 044).
 pub(crate) fn alarms<S: LogStore>(core: &SiteCore<S>, now: Now) -> api::StandingAlarms {
     let alarms = core.alarm_list().shown().into_iter();
     api::StandingAlarms {

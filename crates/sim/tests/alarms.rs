@@ -1,4 +1,4 @@
-//! Spec 043: what is wrong stands while it is so, at every node, and stays until an operator has seen it.
+//! Spec 044: what is wrong stands while it is so, at every node, and stays until an operator has seen it.
 #![allow(clippy::unwrap_used)]
 
 use std::time::Duration;

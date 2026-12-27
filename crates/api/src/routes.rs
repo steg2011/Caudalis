@@ -693,7 +693,7 @@ async fn alarms<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Standin
     Ok(Json(alarms))
 }
 
-/// Any node takes this, because it changes nothing on the road (spec 043, A3).
+/// Any node takes this, because it changes nothing on the road (spec 044, A3).
 async fn acknowledge<S: Site>(
     State(shared): State<Shared<S>>,
     Asked(operator, asked): Asked<api::AcknowledgeAlarms>,
