@@ -10,6 +10,14 @@ use crate::groups::Groups;
 /// Reads the road and the wiring of its devices (spec 009, A3).
 /// `deploy/config/road.conf` explains each line.
 pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
+    read_road_and_notes(text).map(|(road, routes, _)| (road, routes))
+}
+
+/// The same, and what an administrator should look at before the road is used: each place that more than one
+/// `gantry` line names. It is read as one gantry (spec 043, A6).
+pub fn read_road_and_notes(text: &str) -> Result<(RoadModel, Routes, Vec<String>), BadSettings> {
+    // The signs of each place that more than one line names, in the order of the file.
+    let mut shared: BTreeMap<(CorridorId, u32), Vec<DeviceId>> = BTreeMap::new();
     let mut once = Once::default();
     let mut road = RoadModel::default();
     let mut routes = Routes::new();
@@ -137,10 +145,24 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
                 let ([id, position], signs) = line.first()?;
                 let corridor = corridor(&mut road, &line, id)?;
                 let gantry = gantry(&line, position, signs, corridor)?;
-                let signs = gantry.speed.iter().chain(&gantry.message);
-                let signs = signs.chain(gantry.lanes.values()).cloned();
-                placed.extend(signs.map(|sign| (sign, line.clone())));
-                corridor.gantries.push(gantry);
+                let signs = |gantry: &Gantry| {
+                    let signs = gantry.speed.iter().chain(gantry.lanes.values());
+                    signs.chain(&gantry.message).cloned().collect::<Vec<_>>()
+                };
+                let new = signs(&gantry);
+                placed.extend(new.iter().map(|sign| (sign.clone(), line.clone())));
+                // The same drivers read all signs of one place at once, whichever line names them. So they are
+                // one gantry, and one step of a taper (spec 043, A6).
+                let at = gantry.position_m;
+                match corridor.gantries.iter_mut().find(|g| g.position_m == at) {
+                    Some(there) => {
+                        let place = (CorridorId::new(id), at);
+                        let named = shared.entry(place).or_insert_with(|| signs(there));
+                        named.extend(new);
+                        join(there, gantry, &line)?;
+                    }
+                    None => corridor.gantries.push(gantry),
+                }
             }
             "station" => {
                 let [id, position, station] = line.exactly()?;
@@ -201,7 +223,16 @@ pub fn read_road(text: &str) -> Result<(RoadModel, Routes), BadSettings> {
             ),
         });
     }
-    Ok((road, routes))
+    let notes = shared.iter().map(|((corridor, at), signs)| {
+        let signs: Vec<_> = signs.iter().map(DeviceId::as_str).collect();
+        let signs = signs.join(", ");
+        format!(
+            "{corridor} at {at} m: more than one gantry line names this place. Its signs are read as one gantry, \
+             with one limit for all that show a speed: {signs}"
+        )
+    });
+    let notes = notes.collect();
+    Ok((road, routes, notes))
 }
 
 /// Everything on a ramp is before its end, and it does not lead back to itself (spec 031, A8).
@@ -268,6 +299,23 @@ fn corridor<'a>(
 ) -> Result<&'a mut Corridor, BadSettings> {
     let corridor = road.corridors.get_mut(&CorridorId::new(id));
     corridor.ok_or_else(|| line.wrong(format!("no corridor {id} before this line")))
+}
+
+/// Puts the signs of another line on a gantry at the same place.
+fn join(there: &mut Gantry, more: Gantry, line: &Line) -> Result<(), BadSettings> {
+    there.speed.extend(more.speed);
+    for (lane, sign) in more.lanes {
+        if there.lanes.insert(lane, sign).is_some() {
+            let problem = format!("a second lane sign for lane {lane} in one place");
+            return Err(line.wrong(problem));
+        }
+    }
+    if let Some(sign) = more.message
+        && there.message.replace(sign).is_some()
+    {
+        return Err(line.wrong("a second message sign in one place"));
+    }
+    Ok(())
 }
 
 /// `speed ID`, `message ID` and `lane NUMBER ID`, in any order. Several speed signs stand from left to right (spec 035).
@@ -351,6 +399,14 @@ mod tests {
                 "second message",
             ),
             ("gantry n 100 door d", "door"),
+            (
+                "gantry n 100 lane 1 a\ngantry n 100 lane 1 b\nfield-processor f a b",
+                "line 4: gantry: a second lane sign for lane 1 in one place",
+            ),
+            (
+                "gantry n 100 message a\ngantry n 100 message b\nfield-processor f a b",
+                "line 4: gantry: a second message sign in one place",
+            ),
             ("gantry n 100 speed s", "line 3: gantry: s is not wired"),
             ("field-processor f s", "s is wired, but"),
             (
@@ -456,6 +512,36 @@ mod tests {
         assert_eq!((north.normal_at(1_200), north.static_signs.len()), (80, 2));
         assert_eq!(north.max_distance_m, Some(5_000));
         assert!(road.corridors["north-ramp"].joins.is_some());
+    }
+
+    /// Spec 043, A6: the same drivers read all signs of one place at once, whichever line names them.
+    #[test]
+    fn inv_13_gantry_lines_at_one_place_are_one_gantry() {
+        let text = "version 1\ncorridor n 100 20 2\ngantry n 500 speed s\ngantry n 700 speed left\n\
+                    gantry n 700 speed right\ngantry n 700 message m\ngantry n 900 lane 1 a\n\
+                    gantry n 900 lane 2 b\nfield-processor f s left right m a b\n";
+        let (road, _, places) = read_road_and_notes(text).unwrap();
+        let gantries = &road.corridors["n"].gantries;
+        let signs = |at: u32| {
+            let mut here = gantries.iter().filter(|g| g.position_m == at);
+            let gantry = here.next().unwrap();
+            assert!(here.next().is_none(), "{at}");
+            let signs = gantry.speed.iter().chain(gantry.lanes.values());
+            let signs = signs.chain(&gantry.message).map(DeviceId::as_str);
+            signs.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(signs(500), "s");
+        assert_eq!(signs(700), "left right m");
+        assert_eq!(signs(900), "a b");
+        // An administrator is told of each such place when the road is checked.
+        assert_eq!(places.len(), 2, "{places:?}");
+        assert!(places[0].contains("n at 700 m") && places[0].contains("left, right, m"));
+        assert!(places[1].contains("n at 900 m"), "{places:?}");
+        // The rule of spec 036 makes the same of speed signs that stand alone.
+        let alone = "version 1\ncorridor n 100 20 2\ngantry n 500 speed s\ngantry n 700 speed left\n\
+                     gantry n 700 speed right\nfield-processor f s left right\n";
+        let grouped = format!("{alone}group-within 0\n");
+        assert_eq!(read_road(&grouped).unwrap().0, read_road(alone).unwrap().0);
     }
 
     /// Spec 031, AC6.

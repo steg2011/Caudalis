@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use caudalis_db::{Session, Standing, finish, revert, stage};
 use caudalis_gateway::Routes;
-use caudalis_noded::{moved, read_road, regroup};
+use caudalis_noded::{moved, read_road, read_road_and_notes, regroup};
 use caudalis_proto::{DeviceId, SiteId};
 
 use crate::look::Look;
@@ -29,9 +29,12 @@ pub async fn run(settings: &Settings, author: &str, arguments: &[&str]) -> Resul
         ["add", file, note] => {
             let text = std::fs::read_to_string(file).map_err(|error| format!("{file}: {error}"))?;
             // A version is never changed, so a mistake in it would stay for ever.
-            read_road(&text).map_err(|error| format!("{file}: {error}"))?;
+            let read = read_road_and_notes(&text).map_err(|error| format!("{file}: {error}"))?;
             let number = open().await?.add(author, note, &text).await?;
-            Ok(format!("version {number}"))
+            // What an administrator should look at before the version is used.
+            let (.., notes) = read;
+            let notes: String = notes.iter().map(|note| format!("\nnote: {note}")).collect();
+            Ok(format!("version {number}{notes}"))
         }
         // From the version of the site in control, which the other one is to get next (spec 036, A8).
         [which @ ("group" | "ungroup"), signs @ ..] if !signs.is_empty() => {
