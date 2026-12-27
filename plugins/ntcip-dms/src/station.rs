@@ -12,7 +12,7 @@ use caudalis_proto::{DeviceId, Uptime};
 use tracing::{info, warn};
 
 use crate::checksum::checksum;
-use crate::codes::{self, PIXELS, readable};
+use crate::codes::{self, PIXELS, faults};
 use crate::face::{Graphic as Drawn, Kind, Picture, Scheme, in_multi};
 use crate::line::Line;
 use crate::objects::{self, BLANK, CURRENT, Graphic, Message, graphic_status, status};
@@ -146,7 +146,8 @@ struct Heard {
     /// The message on it, in MULTI. `None` if it cannot be read.
     shown: Option<String>,
     local: bool,
-    readable: bool,
+    /// What is wrong with it, if it is faulty (A10 of spec 040).
+    fault: Option<String>,
 }
 
 /// Something that takes many exchanges. It goes on where it stopped, however often it is interrupted.
@@ -197,6 +198,8 @@ pub struct Station<L> {
     /// What it was last asked to show, and in which words. Two texts may look the same.
     asked: Option<(String, OutputValue)>,
     trouble: Option<Trouble>,
+    /// How many requests in a row the sign has left without an answer, each for all the time it has for one.
+    unanswered: usize,
 }
 
 impl<L: Line> Station<L> {
@@ -220,6 +223,7 @@ impl<L: Line> Station<L> {
             heard: None,
             asked: None,
             trouble: None,
+            unanswered: 0,
         }
     }
 
@@ -232,7 +236,9 @@ impl<L: Line> Station<L> {
         until.since(self.clock.now().uptime)
     }
 
-    /// Sends a request until its answer comes.
+    /// Sends a request until its answer comes. The sign is silent once it has left [`TRIES`] requests in a row
+    /// without an answer, also if they were not all of one call. If the time is up before that, nothing is known of
+    /// the sign, and nothing is forgotten.
     fn exchange(
         &mut self,
         request: impl Fn(&str, i32) -> Vec<u8>,
@@ -244,11 +250,12 @@ impl<L: Line> Station<L> {
         }
         self.request = self.request.wrapping_add(1) & i32::MAX;
         let datagram = request(&self.config.community, self.request);
-        for _ in 0..TRIES {
+        while self.unanswered < TRIES {
             if self.left(until).is_zero() {
-                break;
+                return Err(Trouble::Late);
             }
             if self.line.send(&datagram).is_err() {
+                self.unanswered += 1;
                 continue;
             }
             let wait = self.config.answer_within.min(self.left(until));
@@ -261,10 +268,17 @@ impl<L: Line> Station<L> {
                 };
                 let answer = snmp::answer(&bytes, &self.config.community);
                 if let Some(answer) = answer.filter(|answer| answer.id == self.request) {
+                    self.unanswered = 0;
                     return Ok(answer.values);
                 }
             }
+            // The answer to a request that was cut short may be on its way.
+            if wait < self.config.answer_within {
+                return Err(Trouble::Late);
+            }
+            self.unanswered += 1;
         }
+        self.unanswered = 0;
         // It may have been off, and may be another sign when it comes back.
         self.heard = None;
         self.facts = None;
@@ -375,7 +389,9 @@ impl<L: Line> Station<L> {
     fn ask(&mut self, until: Uptime) -> Result<(), Trouble> {
         let result = self.look(until);
         if result == Err(Trouble::Late) {
-            return result;
+            // Of a sign that was silent when it was last asked, that is still what there is to say.
+            let silent = self.trouble.clone().filter(|was| *was == Trouble::Silent);
+            return Err(silent.unwrap_or(Trouble::Late));
         }
         let trouble = result.clone().err();
         if trouble != self.trouble {
@@ -413,11 +429,15 @@ impl<L: Line> Station<L> {
             } else {
                 self.number(objects::failed_pixels(), until)?
             };
+            let mut faults = faults(errors);
+            if failed.saturating_mul(100) > facts.pixels {
+                faults.push("failed pixels");
+            }
             Ok(Heard {
                 at: self.clock.now().uptime,
                 shown: String::from_utf8(shown.to_vec()).ok(),
                 local: mode == LOCAL,
-                readable: readable(errors) && failed.saturating_mul(100) <= facts.pixels,
+                fault: (!faults.is_empty()).then(|| faults.join(", ")),
             })
         });
         match result {
@@ -867,7 +887,14 @@ impl<L: Line> Controller for Station<L> {
             return Err(Refused("there is no such sign".to_owned()));
         }
         let picture = self.config.kind.draw(value)?;
+        // What the sign says now counts, so a fault that has just gone refuses nothing.
         self.ask(until)?;
+        // A10 of spec 040. Nothing is sent that changes the display: whoever is refused takes it that the sign keeps
+        // what it showed. Blank is what the platform asks of a sign that it cannot rely on.
+        let fault = self.heard.as_ref().and_then(|heard| heard.fault.as_ref());
+        if let Some(fault) = fault.filter(|_| picture != Picture::Blank) {
+            return Err(Refused(format!("the sign has a fault: {fault}")));
+        }
         let facts = self.learn(until)?;
         let words = self.words(&picture, facts)?;
         let face = self.face_of(&picture);
@@ -905,25 +932,22 @@ impl<L: Line> Controller for Station<L> {
         let Some(task) = self.missing() else {
             return false;
         };
-        while !self.left(until).is_zero() {
-            match self.go_on(&task, until) {
-                Ok(false) => {}
-                Ok(true) => return true,
-                Err(Trouble::Late) => return true,
-                Err(Trouble::Silent) => return false,
-                Err(trouble) => {
-                    // The operator has heard of a text that the sign does not take.
-                    if !matches!(&task, Task::Write(_, message) if !message.starts_with("[g")) {
-                        let device = self.config.device.as_str();
-                        let Refused(reason) = trouble.into();
-                        warn!(device, reason, "the sign does not take its faces");
-                        self.faces_refused = true;
-                    }
-                    return false;
+        // One exchange and no more, however much time there is: a value that is to be shown now waits behind this
+        // (A15 of spec 040). Whoever calls comes back for the rest.
+        match self.go_on(&task, until) {
+            Ok(_) | Err(Trouble::Late) => true,
+            Err(Trouble::Silent) => false,
+            Err(trouble) => {
+                // The operator has heard of a text that the sign does not take.
+                if !matches!(&task, Task::Write(_, message) if !message.starts_with("[g")) {
+                    let device = self.config.device.as_str();
+                    let Refused(reason) = trouble.into();
+                    warn!(device, reason, "the sign does not take its faces");
+                    self.faces_refused = true;
                 }
+                false
             }
         }
-        true
     }
 
     fn signs(&self) -> Vec<Sign> {
@@ -946,7 +970,7 @@ impl<L: Line> Controller for Station<L> {
         vec![Sign {
             device: self.config.device.clone(),
             shows,
-            healthy: heard.is_some_and(|heard| heard.readable && !heard.local),
+            healthy: heard.is_some_and(|heard| heard.fault.is_none() && !heard.local),
         }]
     }
 }

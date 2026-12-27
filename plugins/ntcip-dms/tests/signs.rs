@@ -13,7 +13,7 @@ use bench::{
 };
 use caudalis_host::{Clock, Incoming, SystemClock};
 use caudalis_ntcip_controller::Colours;
-use caudalis_ntcip_dms::{Kind, Station, UdpLine};
+use caudalis_ntcip_dms::{Kind, Station, UdpLine, describe};
 use caudalis_plugin_sdk::{Controller as _, Controllers, Wire, check_driver, serve_driver};
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{LaneState, OutputValue};
@@ -315,6 +315,152 @@ fn faults_of_a_sign() {
         bench.poll().unwrap();
         assert_eq!(bench.said().1, works, "{failed} pixels");
     }
+}
+
+/// How many of the datagrams that the driver has sent since then would change something on the sign.
+fn commands_since(bench: &mut Bench, sent: usize) -> usize {
+    let is_set =
+        |datagram: &&Vec<u8>| describe(datagram).is_some_and(|words| words.starts_with("Set"));
+    bench.station.line().sent[sent..]
+        .iter()
+        .filter(is_set)
+        .count()
+}
+
+/// A10: a sign with a fault is not told to show something new, and the refusal names the fault. Blank it still takes.
+#[test]
+fn inv_14_a_faulty_sign_takes_no_new_value_but_blank() {
+    for sign in SIGNS {
+        let [first, second] = [1, 2].map(|n: usize| values(sign)[n].clone());
+        let mut bench = Bench::new(sign);
+        bench.show(&first).unwrap();
+        let before = bench.face();
+        // None of these leaves the sign dark, so that its face can be compared.
+        for (bit, fault) in [
+            (4, "lamps"),
+            (8, "controller"),
+            (12, "rotor"),
+            (5, "pixels"),
+        ] {
+            bench.controller().set_error(bit, true);
+            if bit == 5 {
+                bench.controller().set_failed_pixels(1_000);
+            }
+            let sent = bench.sent();
+            // Nor is it said to show what it showed before the fault (A15 of spec 007).
+            for value in [&second, &first] {
+                let refused = bench.show(value).unwrap_err();
+                assert!(refused.contains("fault"), "{refused}");
+                assert!(refused.contains(fault), "{refused}");
+            }
+            assert_eq!(commands_since(&mut bench, sent), 0, "{fault}");
+            assert!(bench.face() == before, "{fault}");
+            assert_eq!(bench.said(), (Some(first.clone()), false));
+            // The fault has just gone, and nobody has asked the sign since. That is no reason to refuse.
+            bench.controller().set_error(bit, false);
+            bench.show(&first).unwrap();
+            assert_eq!(bench.said(), (Some(first.clone()), true));
+        }
+        // Blank is the last resort for a sign of which nothing is known, so the sign is told.
+        bench.controller().set_error(2, true);
+        let refused = bench.show(&second).unwrap_err();
+        assert!(refused.contains("power"), "{refused}");
+        let sent = bench.sent();
+        bench.show(&OutputValue::blank()).unwrap();
+        assert_eq!(commands_since(&mut bench, sent), 1);
+        assert_eq!(bench.said(), (Some(OutputValue::blank()), false));
+        bench.controller().set_error(2, false);
+        assert!(bench.face().blank());
+        bench.show(&second).unwrap();
+        assert_eq!(bench.said(), (Some(second), true));
+    }
+}
+
+/// A15: faces are stored a step at a time, so a value that is to be shown now waits for one exchange and no longer.
+#[test]
+fn preparation_holds_up_a_value_for_one_exchange_only() {
+    for sign in ["lane1", "speed1"] {
+        let config = sign_config(sign);
+        let answer_within = config.answer_within;
+        let empty = controller(sign, Colours::Classic, Duration::ZERO);
+        let mut bench = Bench::with(sign, empty, config);
+        bench.station.line().takes = Duration::from_millis(10);
+        // As the thread of a controller does while nobody asks for anything. It looks for a request after each round.
+        let mut rounds = 0;
+        loop {
+            bench.station.poll(bench.until()).unwrap();
+            let (began, sent) = (bench.clock.now().uptime, bench.sent());
+            let more = bench.station.prepare(began + Duration::from_millis(400));
+            assert!(bench.sent() <= sent + 1, "more than one request");
+            assert!(bench.clock.now().uptime.since(began) <= answer_within);
+            if !more {
+                break;
+            }
+            rounds += 1;
+            assert!(rounds < 2_000, "the driver is never ready");
+        }
+        // And it gets there: a question, a command and a question.
+        let sent = bench.sent();
+        bench.show(&values(sign)[3]).unwrap();
+        assert_eq!(bench.sent(), sent + 3);
+    }
+}
+
+/// A16: answers that did not come before the time was up say nothing about the sign, and the driver forgets nothing.
+#[test]
+fn one_missed_answer_is_not_a_silent_sign() {
+    for sign in SIGNS {
+        let [first, second] = [1, 2].map(|n: usize| values(sign)[n].clone());
+        let mut config = sign_config(sign);
+        config.answer_within = Duration::from_millis(100);
+        let empty = controller(sign, Colours::Classic, Duration::ZERO);
+        let mut bench = Bench::with(sign, empty, config);
+        bench.prepare();
+        bench.show(&second).unwrap();
+        bench.show(&first).unwrap();
+        // There is time for two requests, and both are lost.
+        bench.station.line().harm = vec![Harm::Lost; 2];
+        assert_eq!(
+            bench.show(&second),
+            Err("the sign needs more time".to_owned())
+        );
+        assert_eq!(bench.said(), (Some(first.clone()), true));
+        // What is stored on the sign is still known: a question, a command and a question.
+        let sent = bench.sent();
+        bench.show(&second).unwrap();
+        assert_eq!(bench.sent(), sent + 3);
+        assert_eq!(bench.said(), (Some(second), true));
+    }
+}
+
+/// A16: a sign that is gone is found silent by the regular questions, also if it is given a long time for each answer.
+#[test]
+fn a_sign_that_is_gone_is_silent_after_two_questions() {
+    let mut config = sign_config("speed1");
+    config.answer_within = Duration::from_millis(150);
+    let empty = controller("speed1", Colours::Classic, Duration::ZERO);
+    let mut bench = Bench::with("speed1", empty, config);
+    bench.prepare();
+    bench.show(&speed(60)).unwrap();
+    // It takes what it is sent, and says nothing.
+    bench.station.line().harm = vec![Harm::Lost; 100];
+    let poll = |bench: &mut Bench| {
+        let until = bench.clock.now().uptime + Duration::from_millis(400);
+        let answer = bench.station.poll(until).map_err(|refused| refused.0);
+        bench.clock.pass(Duration::from_millis(500));
+        answer
+    };
+    // Two requests and a part of the third have room in the time for one question.
+    assert_eq!(poll(&mut bench), Err("the sign needs more time".to_owned()));
+    assert_eq!(poll(&mut bench), Err("the sign does not answer".to_owned()));
+    assert_eq!(bench.said(), (None, false));
+    // The operator is told so, though one request is all that the time for a value has room for.
+    let refused = bench.show(&speed(80));
+    assert_eq!(refused, Err("the sign does not answer".to_owned()));
+    bench.station.line().harm.clear();
+    bench.prepare();
+    bench.show(&speed(80)).unwrap();
+    assert_eq!(bench.said(), (Some(speed(80)), true));
 }
 
 /// A message sign has no fixed faces, so its rows are used again and again.
