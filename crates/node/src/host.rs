@@ -29,7 +29,7 @@ use tracing::{debug, error, info, warn};
 use crate::LogFile;
 use crate::members::Members;
 use crate::metrics::{Counts, page};
-use crate::plugin_lease::{self, SeenEpoch, WriteLimit};
+use crate::plugin_lease::{self, PLUGIN_SCOPE, SeenEpoch, WriteLimit};
 
 /// The core of a node that keeps its log in a file.
 pub type Core = SiteCore<LogFile>;
@@ -185,6 +185,9 @@ pub enum StartError {
     /// An address of an etcd member is wrong.
     #[error(transparent)]
     Etcd(#[from] EtcdError),
+    /// The lease of the network would be kept where a plugin keeps its own.
+    #[error("the network {0} is named like the lease of a plugin")]
+    Network(String),
 }
 
 /// Something that people or other services may want to know at once.
@@ -379,6 +382,9 @@ pub async fn start(
     }
     for plugin in &config.plugins {
         token(plugin)?;
+    }
+    if config.scope.0.starts_with(PLUGIN_SCOPE) {
+        return Err(StartError::Network(config.scope.0.clone()));
     }
     let now = clock.now();
     let installation = Installation {

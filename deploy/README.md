@@ -34,7 +34,9 @@ which nobody has chosen (spec 011, A3).
 
 Nothing starts without them (spec 010). Each identity is a directory in `/etc/caudalis/tls` with
 `ca.pem` (all authorities that it trusts), `certificate.pem` and `key.pem`. Only the user who
-runs the program may read it.
+runs the program may read it. `caudalis.tmpfiles` makes the directories so. On a field processor,
+`caudalis-fp-manager` is in the group `caudalis`: keep `key.pem` in `field` and `agent` at mode 0600
+of `caudalis`, never readable by the group, or the manager could speak for the agent.
 
 | Directory | Where | DNS name in the certificate |
 | --- | --- | --- |
@@ -186,7 +188,8 @@ is "the canary did not carry it out".
 
 Each site has a database with what happened: operator events, an audit log, what every sign showed
 and what the detectors counted. It is outside the control path. Without the lines `history` and
-`audit-log` in `node.conf` a node records nothing.
+`audit-log` in `node.conf` a node records nothing, and only a node of a lab starts without them
+(ADR 0015: nothing overrides the gate unaudited).
 
 1. Install TimescaleDB, set `shared_preload_libraries = 'timescaledb'` and
    `timescaledb.telemetry_level = off`, and run `config/database/history.sql` once at each site as

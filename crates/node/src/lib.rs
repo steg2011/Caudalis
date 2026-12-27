@@ -17,3 +17,4 @@ pub use host::{
     check, start,
 };
 pub use log_file::LogFile;
+pub use plugin_lease::PLUGIN_SCOPE;

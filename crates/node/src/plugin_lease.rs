@@ -17,6 +17,11 @@ const TTL_MS: std::ops::RangeInclusive<u32> = 1_000..=10_000;
 /// is all it takes to keep a lease alive, so a plugin must not be able to name one of a node.
 pub(crate) const PLUGIN_LEASES: u64 = 1 << 62;
 
+/// The lease of a plugin is kept in the store under this and its name. The lease of a network is kept
+/// under the name of the network, so no network may begin like this: a plugin of that name would
+/// compete for control.
+pub const PLUGIN_SCOPE: &str = "plugin-";
+
 /// The etcd lease that stands for a tenure of a plugin.
 fn lease_id(plugin: &str, lease: u64) -> LeaseId {
     // Nobody can find a number that leads to the lease of another plugin.
@@ -121,7 +126,7 @@ pub(crate) fn to_store(
     Some(StoreRequest {
         id: request.request,
         endpoint: 0,
-        scope: Scope(format!("plugin-{plugin}")),
+        scope: Scope(format!("{PLUGIN_SCOPE}{plugin}")),
         op,
     })
 }
