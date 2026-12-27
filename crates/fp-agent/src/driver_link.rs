@@ -159,7 +159,8 @@ impl DriverLink {
         if self.silent {
             return DriverStep::Unreachable("the driver does not answer");
         }
-        if sign.shows.as_ref() == Some(value) {
+        // One that has failed is asked all the same, so that the driver answers for it.
+        if sign.healthy && sign.shows.as_ref() == Some(value) {
             sign.due = Some(value.clone());
             sign.try_soon();
             return DriverStep::Shown;

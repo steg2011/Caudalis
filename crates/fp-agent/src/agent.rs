@@ -442,9 +442,12 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         // as pending, because the controller may yet refuse it. A release is not: it
         // stands whatever the controller says. Neither is blank, which is for a sign that
         // may be dark, and has to be there when it lights up again (INV-33).
-        // Nor is one that somebody at the cabinet outranks. The controller is not asked for its
-        // value, so what the controller says of the other one is not about this command.
-        let outranked = slots.local_maintenance.is_some();
+        // Nor is one that somebody at the cabinet outranks, or another claim. The controller is
+        // not asked for its value, so what the controller says of the other one is not about
+        // this command.
+        let asked = self.wanted(&id, &slots);
+        let outranked = slots.local_maintenance.is_some()
+            || matches!(&header.instruction, Instruction::Set(value) if *value != asked);
         let stands = outranked
             || match &header.instruction {
                 Instruction::Set(value) => value.is_blank(),
@@ -480,7 +483,7 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         }
         self.unfinished.insert(id.clone(), applied);
         self.changed.insert(id.clone());
-        let value = self.wanted(&id, &slots);
+        let value = asked;
         let shown = if stands {
             self.drive(&id, &value)
         } else if self.driver.healthy(&id) {

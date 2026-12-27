@@ -553,3 +553,27 @@ fn a_faulty_sign_is_not_healthy() {
     rig.link.on_status(rig.now, &status(true));
     assert!(rig.healthy()[0]);
 }
+
+/// Spec 007, A15: a sign that has failed is asked, though it is said to show the value already, so
+/// that nothing is acknowledged for it that the driver does not answer for.
+#[test]
+fn inv_12_a_sign_that_is_not_healthy_is_asked_for_what_it_shows() {
+    let mut rig = Rig::new();
+    rig.status();
+    rig.show(0, 60);
+    let status = |healthy| DriverStatus {
+        agent: 9,
+        request: 1,
+        signs: vec![SignStatus {
+            device_id: "s1".into(),
+            shows: Some(speed(60)),
+            healthy,
+        }],
+    };
+    rig.link.on_status(rig.now, &status(true));
+    let step = rig.link.show(rig.now, &"s1".into(), &speed(60));
+    assert!(matches!(step, DriverStep::Shown));
+    rig.link.on_status(rig.now, &status(false));
+    let step = rig.link.show(rig.now, &"s1".into(), &speed(60));
+    assert!(matches!(step, DriverStep::Ask(..)));
+}

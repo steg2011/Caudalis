@@ -82,6 +82,39 @@ fn inv_14_a_refused_override_is_an_alarm() {
     assert_eq!(world.showing("speed1"), Some(Value::SpeedKmh(70).into()));
 }
 
+/// The panel has no face for 55, which an operator asked for while somebody at the cabinet held the
+/// sign. What the algorithm wants meanwhile is not what the sign refuses, so it is taken, and is
+/// on the sign once the operator has let go.
+#[test]
+fn inv_12_14_a_command_is_not_blamed_for_the_value_of_another_claim() {
+    let mut world = quiet_world();
+    let speed1 = "speed1".into();
+    world.set_maintenance(&speed1, Some(Value::SpeedKmh(80).into()));
+    world.operator_command(&speed1, Value::SpeedKmh(55).into());
+    world.run_for(seconds(1));
+    world.set_maintenance(&speed1, None);
+    world.run_for(seconds(1));
+    assert_eq!(world.showing("speed1"), Some(Value::SpeedKmh(80).into()));
+    world.algorithm_command(&speed1, Some(Value::SpeedKmh(70).into()));
+    world.run_for(seconds(1));
+    let decided = world
+        .history()
+        .entries
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::Decided {
+                command, result, ..
+            } if command.source_class() == SourceClass::Algorithm => Some(*result),
+            _ => None,
+        });
+    let decided: Vec<_> = decided.collect();
+    assert_eq!(decided.first(), Some(&AckResult::Applied));
+    assert!(!decided.contains(&AckResult::ControllerRejected));
+    world.operator_release(&speed1);
+    world.run_for(seconds(1));
+    assert_eq!(world.showing("speed1"), Some(Value::SpeedKmh(70).into()));
+}
+
 /// AC1: the gateway stops an incomplete command.
 #[test]
 fn inv_03_incomplete_command_never_reaches_a_field_processor() {
