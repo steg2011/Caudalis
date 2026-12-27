@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { Device, OutputValue, Road, Slots } from "./api";
 import { gantryKey } from "./RoadMap";
-import { around, catalog, health, requested } from "./signs";
+import { around, catalog, health, requested, without } from "./signs";
 
 const road: Road = {
   version: "1",
@@ -71,6 +71,15 @@ test("an operator outranks every plan, and somebody at the cabinet outranks an o
   expect(by({ plans, operator })).toEqual({ value: operator, by: "operator" });
   expect(by({ plans, operator, localMaintenance: { speedKmh: 40 } }).by).toBe("cabinet");
   expect(by({})).toEqual({ value: { speedKmh: 80 }, by: "nobody" });
+});
+
+test("a sign that a plan lets go shows what the algorithm wants, and its usual value only then", () => {
+  const sign = signs.get("l1");
+  const plans = [plan("p", { speedKmh: 40 })];
+  expect(without(device({ plans, algorithm: { speedKmh: 60 } }, {}), sign)).toEqual({ speedKmh: 60 });
+  expect(without(device({ plans, localFallback: { speedKmh: 70 } }, {}), sign)).toEqual({ speedKmh: 70 });
+  expect(without(device({ plans }, {}), sign)).toEqual({ speedKmh: 80 });
+  expect(without(undefined, signs.get("m"))).toEqual({ text: "" });
 });
 
 test("closed beats an arrow, which beats the lowest speed", () => {

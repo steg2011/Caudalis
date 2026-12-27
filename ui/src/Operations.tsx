@@ -10,7 +10,7 @@ import { useKept } from "./kept";
 import { type Place, RoadMap, gantryKey } from "./RoadMap";
 import { Strip } from "./Strip";
 import { laneAlong, lanesAt } from "./road";
-import { type Sign, same, usual } from "./signs";
+import { type Sign, same, without } from "./signs";
 import { ValuePicker } from "./ValuePicker";
 import { KINDS, conflictText, distance, kindName, lanesBlocked, named, said, sentence, signsOf } from "./words";
 
@@ -184,7 +184,13 @@ export function Operations({ site, hidden, request }: Props) {
     if (!request || hidden || done.current === request) return;
     done.current = request;
     setShown(undefined);
-    if (request.what === "change") void edit(request.plan);
+    if (request.what === "change") {
+      // A plan that somebody is working on is not lost for another.
+      if (draft) {
+        setPanel(true);
+        setNote("You are working on another plan. Confirm it or drop it first.");
+      } else void edit(request.plan);
+    }
     else if (request.what === "end") lookAt({ plan: request.plan, ending: true });
     else {
       setShown(request);
@@ -276,14 +282,14 @@ export function Operations({ site, hidden, request }: Props) {
 
   const proposed = useMemo(() => {
     const signs = new Map(fresh?.proposal.signs.map((s) => [s.deviceId, s.value]));
-    // What only the plan before it uses goes back to its usual value.
+    // What only the plan before it uses goes back to what the algorithm wants, or to its usual value.
     const before = view.plans.find((p) => fresh?.draft.replaces && p.plan?.planId === fresh.draft.replaces)?.plan;
     const others = view.plans.filter((p) => p.plan !== before).flatMap((p) => p.plan?.signs.map((s) => s.deviceId) ?? []);
     for (const { deviceId } of before?.signs ?? []) {
-      if (!signs.has(deviceId) && !others.includes(deviceId)) signs.set(deviceId, usual(known.get(deviceId)));
+      if (!signs.has(deviceId) && !others.includes(deviceId)) signs.set(deviceId, without(devices.get(deviceId), known.get(deviceId)));
     }
     return signs;
-  }, [fresh, view, known]);
+  }, [fresh, view, known, devices]);
   const looked = chosen?.plan ? view.plans.find((p) => p.plan?.planId === chosen.plan)?.plan : undefined;
   const lookedIncident = looked?.incidentId ?? chosen?.incident;
   // Somebody else may have ended it.
@@ -649,6 +655,7 @@ function EndPanel({ site, plan, now, busy, end, keep }: EndProps) {
   const corridor = road.corridors.find((c) => c.id === found?.corridor);
   const others = view.plans.filter((p) => p.plan?.planId !== plan.planId);
   const usedBy = (id: string) => others.find((p) => p.plan?.signs.some((sign) => sign.deviceId === id))?.plan?.planId;
+  const devices = new Map(view.devices.map((device) => [device.report?.deviceId ?? "", device]));
   const rows = plan.signs.flatMap(({ deviceId }) => signs.get(deviceId) ?? []);
   rows.sort((a, b) => a.corridor.id.localeCompare(b.corridor.id) || a.positionM - b.positionM || (a.lane ?? 0) - (b.lane ?? 0));
   return (
@@ -682,7 +689,7 @@ function EndPanel({ site, plan, now, busy, end, keep }: EndProps) {
                 ) : other ? (
                   <small>as plan {other} wants</small>
                 ) : (
-                  <Face id={sign.id} kind={sign.kind} shown={{ value: usual(sign), dark: shown.dark }} />
+                  <Face id={sign.id} kind={sign.kind} shown={{ value: without(devices.get(sign.id), sign), dark: shown.dark }} />
                 )}
               </span>
             </li>
