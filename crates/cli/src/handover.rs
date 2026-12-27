@@ -20,6 +20,8 @@ const PATIENCE: Duration = Duration::from_secs(15);
 const CALLED_OFF: Duration = Duration::from_secs(3);
 /// How often to ask whether control has come.
 const LOOK: Duration = Duration::from_millis(50);
+/// The status with which a node says that it does not know how a request ended.
+const GATEWAY_TIMEOUT: u16 = 504;
 
 /// With a reason, control goes there even if other results have been worked out there (ADR 0015).
 pub async fn run(
@@ -82,6 +84,11 @@ pub async fn run(
     let client = nodes.client(address);
     let asked = client.post::<Done>("/v1/handover", &ask).await;
     match &asked {
+        // The node answered that it does not know how it ended: it "may still be carried out". To say that
+        // control stays would send an administrator to the wrong site.
+        Err(ClientError::Refused(GATEWAY_TIMEOUT, error)) => {
+            text += &format!("note: {}: {}\n", error.code, error.message);
+        }
         Err(ClientError::Refused(..)) => {
             let error = asked
                 .err()
@@ -207,6 +214,15 @@ mod tests {
     /// Four nodes that say what they are told to. `asked` is called when the handover is, and says
     /// whether that gets an answer.
     fn nodes(look: Look, asked: impl Fn(&mut Look) -> bool + Clone + Send + 'static) -> Settings {
+        let done = move |look: &mut Look| asked(look).then_some("200 OK");
+        nodes_that_answer(look, done)
+    }
+
+    /// The same, with the status of the answer to the handover. Anything but 200 is a refusal.
+    fn nodes_that_answer(
+        look: Look,
+        asked: impl Fn(&mut Look) -> Option<&'static str> + Clone + Send + 'static,
+    ) -> Settings {
         let state = Arc::new(Mutex::new(look.clone()));
         let mut settings = Settings {
             nodes: Nodes::default(),
@@ -226,11 +242,22 @@ mod tests {
                     let mut question = [0; 4_096];
                     let length = stream.read(&mut question).unwrap();
                     let mut state = state.lock().unwrap();
+                    let mut status = "200 OK";
                     let answer = if question[..length].starts_with(b"POST") {
-                        if !asked(&mut state) {
+                        let Some(with) = asked(&mut state) else {
                             continue;
+                        };
+                        status = with;
+                        if status.starts_with("200") {
+                            to_json(&Done::default()).unwrap()
+                        } else {
+                            let error = caudalis_proto::api::Error {
+                                code: "timeout".into(),
+                                message: "no answer in time".into(),
+                                ..Default::default()
+                            };
+                            to_json(&error).unwrap()
                         }
-                        to_json(&Done::default()).unwrap()
                     } else {
                         let Ok(said) = &state.nodes[&id].1 else {
                             continue;
@@ -238,7 +265,7 @@ mod tests {
                         to_json(said).unwrap()
                     };
                     let length = answer.len();
-                    let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n");
+                    let head = format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\n\r\n");
                     let _ = stream.write_all((head + &answer).as_bytes());
                 }
             });
@@ -284,6 +311,14 @@ mod tests {
         });
         let text = hand_over(&lost).unwrap();
         assert!(text.contains("note: no answer"), "{text}");
+        assert!(text.contains("site b is in control, "), "{text}");
+        // It was done, and the node said only that it does not know: "it may still be carried out".
+        let late = nodes_that_answer(look("1.0"), |look| {
+            goes(look);
+            Some("504 Gateway Timeout")
+        });
+        let text = hand_over(&late).unwrap();
+        assert!(text.contains("note: timeout: no answer in time"), "{text}");
         assert!(text.contains("site b is in control, "), "{text}");
         // Another program than the one that was looked at.
         let other = nodes(look("1.0"), |look| {
