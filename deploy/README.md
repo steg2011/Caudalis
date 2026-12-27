@@ -100,7 +100,8 @@ database is outside the control path: without it only this section stops working
 
 1. For a new database, run `config/database/init.sql` as the user `postgres`, and use `pg_hba.conf`
    and `pg_ident.conf`. Then `caudalis config migrate`, and again before each new release.
-2. `caudalis config add road.conf "what is new"` checks the file and gives it a number.
+2. `caudalis config add road.conf "what is new"` checks the file and gives it a number. It lists each place that
+   more than one `gantry` line names: the signs there are read as one gantry. Look at the list before the next step.
 3. `caudalis config stage 7` gives version 7 to the site that is not in control.
 4. `caudalis status` shows whether its nodes run it, and how they compare.
 5. `caudalis handover b` gives control to site b. The new version now drives the road. If the nodes

@@ -83,7 +83,9 @@ answer that could be read in another way.
 - [x] AC5 (INV-30): a corridor that agrees does not stand in for another. Test:
   `inv_30_a_corridor_that_agrees_does_not_stand_in_for_another`.
 - [x] AC6 (INV-13): gantry lines at one place are one gantry, and the administrator is told. Test:
-  `inv_13_gantry_lines_at_one_place_are_one_gantry`, and two rows of `mistakes_are_refused`.
+  `inv_13_gantry_lines_at_one_place_are_one_gantry`, and two rows of `mistakes_are_refused`. In the lab,
+  `inv_15_18_the_road_changes_one_site_after_the_other` reads the list for the freeway. The road files of the
+  repository have such places, all pairs of speed signs that `group-within` put together before, so no plan changed.
 - [x] AC7: the NTCIP driver. Tests: `preparation_holds_up_a_value_for_one_exchange_only`,
   `one_missed_answer_is_not_a_silent_sign`, `a_sign_that_is_gone_is_silent_after_two_questions`.
 - [x] AC8: the RTA driver. Tests: `after_a_lost_session_the_frames_count_as_forgotten`,
