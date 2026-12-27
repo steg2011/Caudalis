@@ -125,6 +125,7 @@ th.end, td.actions { text-align: right; white-space: nowrap; }
 td.actions > * + * { margin-left: 0.4rem; }
 td .face.lane { width: 30px; height: 30px; }
 td .face.lane .kmh { border-width: 3px; font-size: 11px; }
+td.place { min-width: 13rem; }
 td.when { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 tr.road-row td { background: var(--tint); }

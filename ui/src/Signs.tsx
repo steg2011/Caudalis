@@ -170,7 +170,7 @@ export function SignsPage({ site, find: first, show: start, onMap }: Props) {
                   {sign.lane && <small> lane {sign.lane}</small>}
                   {info?.link && <small className="told">{info.link.protocol}{info.shared ? "" : ", serial"}</small>}
                 </td>
-                <td>
+                <td className="place">
                   {distance(sign.positionM)} <small>{site.names(sign.corridor.id)}</small>
                 </td>
                 <td>
