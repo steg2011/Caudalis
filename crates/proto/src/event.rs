@@ -73,6 +73,7 @@ impl Event {
                     need(has_value(claim.and_then(|c| c.value.as_ref())), "value")
                 })
             }
+            Some(Change::Placement(placement)) => need(!placement.device_id.is_empty(), "device"),
             Some(Change::Override(set)) => {
                 need(!set.device_id.is_empty(), "device")?;
                 need(has_value(set.value.as_ref()), "value")
@@ -102,7 +103,7 @@ impl LogRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log::{Deletion, Incident, Override, Plan, PlanSign};
+    use crate::log::{Deletion, Incident, Override, Placement, Plan, PlanSign};
 
     fn event(change: Option<Change>) -> Event {
         Event {
@@ -127,6 +128,7 @@ mod tests {
                 device_id: "s1".into(),
                 value: None,
             }),
+            Change::Placement(Placement::default()),
         ] {
             assert!(event(Some(change)).check().is_err());
         }

@@ -1,7 +1,7 @@
 // What signs look like.
 
 import type { Gantry, LaneState, OutputValue } from "./api";
-import type { Kind } from "./signs";
+import { type Kind, same } from "./signs";
 import { said } from "./words";
 
 /** What there is to know about each sign. */
@@ -9,13 +9,49 @@ export interface Shown {
   value?: OutputValue | null;
   /** It does not work, or nothing is heard of it. */
   dark: boolean;
-  /** `proposed` if it would show this, `plan` if a plan makes it show this, `hand` if a person does. */
-  by?: "proposed" | "plan" | "hand";
+  /** `proposed` if it would show this, `plan` if a plan makes it show this, `hand` if an operator does, `cabinet` if somebody at
+   * the roadside does. */
+  by?: "proposed" | "plan" | "hand" | "cabinet";
+  /** An operator has set it by hand. A plan cannot change that. */
+  held?: boolean;
   /** It belongs to the plan that somebody looks at, or is about to end. */
   marked?: "chosen" | "ending";
 }
 
 export type Signs = (id: string) => Shown;
+
+/** The one mark of whatever an operator has set by hand (spec 046, A9). */
+export function Hand() {
+  return (
+    <svg viewBox="0 0 24 24" className="hand-mark" aria-hidden="true">
+      <path d="M8.5 13V5.8a1.4 1.4 0 0 1 2.8 0V11M11.3 11V4.4a1.4 1.4 0 0 1 2.8 0V11M14.1 11V5.8a1.4 1.4 0 0 1 2.8 0V15c0 3.8-2.2 6-5.4 6-2.6 0-4-1.2-5.2-3.3L4 13.6c-.8-1.500.9-2.700 2.100-1.500L8.500 14.500" />
+    </svg>
+  );
+}
+
+/** Signs that act together, as the one that they are to a driver: the most urgent, and whether the others differ (A7). */
+export function oneOf(ids: string[], signs: Signs): { id: string; shown: Shown; differ: boolean } {
+  const all = ids.map(signs);
+  const urgent = (shown: Shown) => [shown.dark, shown.held, shown.by !== undefined].findIndex(Boolean) >>> 0;
+  const shown = [...all].sort((a, b) => urgent(a) - urgent(b))[0]!;
+  const differ = all.some((one) => one.dark !== shown.dark || Boolean(one.held) !== Boolean(shown.held) || !same(one.value, shown.value));
+  return { id: ids.join(" + "), shown, differ };
+}
+
+/** The face of signs that act together, marked if they differ. */
+export function Together({ ids, signs }: { ids: string[]; signs: Signs }) {
+  const { id, shown, differ } = oneOf(ids, signs);
+  return (
+    <span className="together">
+      <Face id={id} kind="speed" shown={shown} />
+      {differ && (
+        <b className="differ" title="These signs act together, and show different things">
+          ≠
+        </b>
+      )}
+    </span>
+  );
+}
 
 function Lane({ state }: { state?: LaneState }) {
   const draw = {
@@ -67,11 +103,7 @@ export function GantryFace({ gantry, signs }: { gantry: Gantry; signs: Signs }) 
         </span>
       )}
       {gantry.speeds.length > 0 && (
-        <span className="pair">
-          {gantry.speeds.map(({ deviceId }) => (
-            <Face key={deviceId} id={deviceId} kind="speed" shown={signs(deviceId)} />
-          ))}
-        </span>
+        <Together ids={gantry.speeds.map((sign) => sign.deviceId)} signs={signs} />
       )}
       {gantry.message && <Face id={gantry.message} kind="message" shown={signs(gantry.message)} />}
     </span>

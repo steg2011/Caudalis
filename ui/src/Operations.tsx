@@ -4,10 +4,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Site } from "./App";
 import { type Adjusted, type Gantry, type IncidentKind, type OutputValue, type PlanSigns, type Proposal, Refused, type Working } from "./api";
 import type { Suspected } from "./detectors";
-import { Face, type Shown } from "./faces";
+import { Face, Hand, type Shown, Together } from "./faces";
 import { type Line, type LngLat, at as pointAt, exitAfter, goals, nearest } from "./geometry";
 import { Override, Whom } from "./Override";
-import { useKept } from "./kept";
+import { useKept, useLayers } from "./kept";
+import { LAYER_NAMES, isFiltered } from "./layers";
 import { type Place, RoadMap, gantryKey } from "./RoadMap";
 import { Strip } from "./Strip";
 import { laneAlong, lanesAt } from "./road";
@@ -62,6 +63,7 @@ export function Operations({ site, hidden, request }: Props) {
   const [panel, setPanel] = useKept("panel", true);
   const [strip, setStrip] = useKept("strip", true);
   const [streets, setStreets] = useState(true);
+  const [layers, setLayers] = useLayers();
   const [whole, setWhole] = useState(0);
   /** What a detector said of the incident that is being planned. */
   const [from, setFrom] = useState("");
@@ -332,7 +334,8 @@ export function Operations({ site, hidden, request }: Props) {
     return {
       value: device?.report?.output,
       dark: !device || device.silent || device.report?.faulty === true,
-      by: slots?.operator || slots?.localMaintenance ? "hand" : planned.has(id) ? "plan" : undefined,
+      by: slots?.localMaintenance ? "cabinet" : slots?.operator ? "hand" : planned.has(id) ? "plan" : undefined,
+      held: Boolean(slots?.operator),
     };
   };
   const ofLooked = new Set(looked?.signs.map((sign) => sign.deviceId));
@@ -362,6 +365,15 @@ export function Operations({ site, hidden, request }: Props) {
   const places = useMemo(() => goals(map.values()), [map]);
   const exits = useMemo(() => exitsOf(map, fresh?.working), [map, fresh]);
   const open = view.incidents.filter((i) => i.incident && i.incident.incidentId !== draft?.incident.incidentId);
+  const held = [...known.values()].filter((sign) => devices.get(sign.id)?.report?.slots?.operator);
+  const showSign = ({ id, corridor, positionM }: Sign) => {
+    const stands = corridor.gantries.find((g) => signsOf(g).includes(id));
+    if (stands) setSelected(gantryKey(corridor.id, stands));
+    if (draft) return;
+    setChosen(undefined);
+    setShown({ what: "show", name: id, sign: id, places: [{ corridor: corridor.id, positionM }] });
+    setWhole((n) => n + 1);
+  };
   const gantry = road.corridors
     .flatMap((c) => c.gantries.map((g) => ({ corridor: c, gantry: g })))
     .find((g) => gantryKey(g.corridor.id, g.gantry) === selected);
@@ -379,6 +391,7 @@ export function Operations({ site, hidden, request }: Props) {
           focus={focus}
           selected={selected}
           streets={streets}
+          layers={layers}
           whole={whole}
           onPick={pick}
           onSelect={select}
@@ -398,6 +411,21 @@ export function Operations({ site, hidden, request }: Props) {
           <label>
             <input type="checkbox" checked={streets} onChange={(event) => setStreets(event.target.checked)} /> Street map
           </label>
+          <details className="layers">
+            <summary>
+              Filter{isFiltered(layers) && <b> on</b>}
+            </summary>
+            {LAYER_NAMES.map(([layer, name]) => (
+              <label key={layer}>
+                <input type="checkbox" checked={layers[layer]} onChange={(event) => setLayers({ ...layers, [layer]: event.target.checked })} /> {name}
+              </label>
+            ))}
+            <label className="busy">
+              <input type="checkbox" checked={layers.busy} onChange={(event) => setLayers({ ...layers, busy: event.target.checked })} /> Only those in use or
+              with a fault
+            </label>
+            <small>Incidents, the plan you look at, and signs set by an operator are always shown.</small>
+          </details>
           {!draft && (
             <select
               aria-label="Go to"
@@ -492,15 +520,12 @@ export function Operations({ site, hidden, request }: Props) {
                 <details key={`${ids.join()} ${draft !== undefined}`} open={ids.length === signsOf(gantry.gantry).length}>
                   <summary>
                     <span>{sign.kind === "lane" ? `Lane ${sign.lane}` : sign.kind === "speed" ? "Speed" : "Message"}</span>
-                    {ids.map((id) => (
-                      <Face key={id} id={id} kind={sign.kind} shown={now(id)} />
-                    ))}
+                    {ids.length > 1 ? <Together ids={ids} signs={now} /> : <Face id={sign.id} kind={sign.kind} shown={now(sign.id)} />}
+                    {ids.some((id) => now(id).held) && <Hand />}
                     {ids.some((id) => proposed.has(id)) && (
                       <>
                         →{" "}
-                        {ids.map((id) => (
-                          <Face key={id} id={id} kind={sign.kind} shown={signs(id)} />
-                        ))}
+                        {ids.length > 1 ? <Together ids={ids} signs={signs} /> : <Face id={sign.id} kind={sign.kind} shown={signs(sign.id)} />}
                       </>
                     )}
                     <small>{ids.join(" + ")}</small>
@@ -580,6 +605,32 @@ export function Operations({ site, hidden, request }: Props) {
           )
         )}
 
+        {held.length > 0 && (
+          <section className="held-signs">
+            <h3>
+              <span>
+                <Hand /> Set by an operator
+              </span>
+              <a href="#/signs?show=hand">All details</a>
+            </h3>
+            <p>These go before every plan until somebody releases them.</p>
+            <ul className="changes back">
+              {held.map((sign) => (
+                <li key={sign.id}>
+                  <button type="button" className="link" onClick={() => showSign(sign)}>
+                    {sign.id}
+                  </button>
+                  <span className="turns">
+                    <Face id={sign.id} kind={sign.kind} shown={{ ...now(sign.id), by: undefined }} />
+                    <button type="button" disabled={busy} onClick={() => void act(() => api.releaseSign(sign.id))}>
+                      Release
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         <section>
           <h3>In force</h3>
           {view.plans.length === 0 && <p>No plan. The signs show their usual values.</p>}
@@ -730,7 +781,7 @@ function EndPanel({ site, plan, now, busy, end, keep }: EndProps) {
               <span>{sign.id}</span>
               <span className="turns">
                 <Face id={sign.id} kind={sign.kind} shown={{ ...shown, by: undefined }} />→
-                {shown.by === "hand" ? (
+                {shown.by === "hand" || shown.by === "cabinet" ? (
                   <small>stays, set by hand</small>
                 ) : other ? (
                   <small>as plan {other} wants</small>

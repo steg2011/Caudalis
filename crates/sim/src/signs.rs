@@ -8,6 +8,7 @@ use caudalis_fp_agent::{
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AgentState, DeviceState, OutputValue, Slots};
+use caudalis_proto::sign::SignLink;
 use caudalis_proto::{Bytes, DeviceId, Message};
 
 /// Simulated sign controllers. They keep their frame when the agent stops, as real ones do.
@@ -34,6 +35,8 @@ struct SignState {
     changes: Vec<SignChange>,
     /// The signs that this field processor has asked for something, whether that changed them or not.
     touched: BTreeSet<DeviceId>,
+    /// The signs to which this field processor has no way.
+    cut_off: BTreeSet<DeviceId>,
     crash: Crash,
     /// What else has to show it, such as a real driver with a simulated controller behind it.
     through: Through,
@@ -84,6 +87,16 @@ impl SimSigns {
     /// What a sign shows. `None` if it has never been told to show anything.
     pub fn showing(&self, device: &str) -> Option<OutputValue> {
         self.1.borrow().showing.get(device).cloned()
+    }
+
+    /// Takes away the way of this field processor to a sign, or gives it back. Others may have one.
+    pub fn cut_off(&self, device: &DeviceId, cut: bool) {
+        let signs = &mut self.0.borrow_mut().cut_off;
+        if cut {
+            signs.insert(device.clone());
+        } else {
+            signs.remove(device);
+        }
     }
 
     /// Has a driver show everything from now on, beginning with what the signs show now. What it refuses is refused.
@@ -203,6 +216,10 @@ impl SignDriver for SimSigns {
                 "the agent has crashed".into(),
             ));
         }
+        if signs.cut_off.contains(device) {
+            let nobody = "there is no way to the controller".to_owned();
+            return Err(ControllerRejection::Unreachable(nobody));
+        }
         signs.touched.insert(device.clone());
         let refusal = match &value.value {
             _ if road.showing.get(device) == Some(value) => None,
@@ -248,10 +265,27 @@ impl SignDriver for SimSigns {
         }
     }
 
+    fn link(&self, device: &DeviceId) -> Option<SignLink> {
+        let signs = self.0.borrow();
+        let driver = signs.through.0.as_ref();
+        let mut link = match driver {
+            Some(driver) => driver.link(device)?,
+            None => SignLink {
+                device_id: device.as_str().to_owned(),
+                protocol: "simulated".to_owned(),
+                answers: true,
+                ..SignLink::default()
+            },
+        };
+        link.answers &= !signs.cut_off.contains(device);
+        Some(link)
+    }
+
     fn healthy(&self, device: &DeviceId) -> bool {
         let signs = self.0.borrow();
         let driver = signs.through.0.as_ref();
-        !self.1.borrow().dark.contains(device) && driver.is_none_or(|driver| driver.healthy(device))
+        let there = !signs.cut_off.contains(device) && !self.1.borrow().dark.contains(device);
+        there && driver.is_none_or(|driver| driver.healthy(device))
     }
 }
 

@@ -172,6 +172,18 @@ fn routes<S: Site>() -> Vec<(Method, &'static str, Role, Handler<S>)> {
             on(MethodFilter::GET, sharing),
         ),
         (
+            Method::GET,
+            "/v1/signs",
+            Viewer,
+            on(MethodFilter::GET, signs),
+        ),
+        (
+            Method::PUT,
+            "/v1/signs/placement",
+            Administrator,
+            on(MethodFilter::PUT, place_signs),
+        ),
+        (
             Method::POST,
             "/v1/cabinets/{field}/orders",
             Administrator,
@@ -727,6 +739,53 @@ async fn machines<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Machi
 async fn sharing<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Sharing> {
     let sharing = look(&shared, show::sharing).await?;
     Ok(Json(sharing))
+}
+
+async fn signs<S: Site>(State(shared): State<Shared<S>>) -> Answer<api::Signs> {
+    let signs = look(&shared, show::signs).await?;
+    Ok(Json(signs))
+}
+
+/// Moves signs to another field processor (ADR 0024). Those that cannot go there stay, and the others move.
+async fn place_signs<S: Site>(
+    State(shared): State<Shared<S>>,
+    Asked(operator, asked): Asked<api::PlaceSigns>,
+) -> Answer<api::SignsPlaced> {
+    let devices = asked.device_ids;
+    if devices.is_empty() || !devices.iter().all(|id| is_id(id)) {
+        return Err(Failure::invalid("device_ids: which signs?"));
+    }
+    let field = Some(asked.field_processor_id).filter(|field| !field.is_empty());
+    let field = field.map(|field| token(&field).map(FieldProcessorId::new));
+    let field = field.transpose().map_err(Failure::invalid)?;
+    let devices: BTreeSet<_> = devices.into_iter().map(DeviceId::new).collect();
+    info!(
+        operator = operator.name,
+        ?devices,
+        ?field,
+        "a move of signs asked for"
+    );
+    let placed = act(&shared, &operator, move |core, now| {
+        let placed = core.place_devices(now, &devices, field.as_ref());
+        let placed = placed.map_err(|_| Failure::not_in_control(core))?;
+        let placed = api::SignsPlaced {
+            device_ids: placed
+                .moved
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect(),
+            refused: placed
+                .refused
+                .iter()
+                .map(|(id, why)| api::NotPlaced {
+                    device_id: id.as_str().to_owned(),
+                    reason: why.to_string(),
+                })
+                .collect(),
+        };
+        Ok((placed, Vec::new()))
+    });
+    Ok(Json(placed.await?))
 }
 
 async fn order_field<S: Site>(

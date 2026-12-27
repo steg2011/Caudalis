@@ -81,6 +81,21 @@ pub mod subject {
         format!("field.{field}.hold")
     }
 
+    /// Field processor to gateway: what its signs are (ADR 0024). `*` for any of them.
+    pub fn signs(field: impl Display) -> String {
+        format!("field.{field}.signs")
+    }
+
+    /// Gateway to a node's core: what the signs of a field processor are.
+    pub fn node_signs(node: impl Display) -> String {
+        format!("node.{node}.signs")
+    }
+
+    /// Driver to field processor: what its signs are, and whether they answer.
+    pub fn driver_signs(driver: impl Display) -> String {
+        format!("driver.{driver}.signs")
+    }
+
     /// Gateway to field processor: the answer.
     pub fn held(field: impl Display) -> String {
         format!("field.{field}.held")

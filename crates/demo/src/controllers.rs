@@ -18,7 +18,8 @@ use caudalis_ntcip_dms as ntcip_dms;
 use caudalis_plugin_sdk as plugin_sdk;
 use caudalis_proto::demo::{Packet, SignFace};
 use caudalis_proto::field::OutputValue;
-use caudalis_proto::{DeviceId, Uptime};
+use caudalis_proto::sign::SignLink;
+use caudalis_proto::{DeviceId, FieldProcessorId, Uptime};
 use caudalis_rta_controller::{Annulus, Controller, ControllerConfig, Model};
 use caudalis_rta_sign::{Kind, Line, SignConfig, Station, StationConfig};
 use caudalis_sim::World;
@@ -118,6 +119,7 @@ struct Wire {
     cabinet: Rc<RefCell<Cabinet>>,
     clock: Arc<dyn Clock>,
     inbox: Vec<u8>,
+    place: String,
 }
 
 impl Line for Wire {
@@ -140,6 +142,10 @@ impl Line for Wire {
     fn reset(&mut self) {
         self.inbox.clear();
     }
+
+    fn place(&self) -> String {
+        self.place.clone()
+    }
 }
 
 /// The line from the driver to a sign that speaks NTCIP.
@@ -147,6 +153,7 @@ struct Datagrams {
     cabinet: Rc<RefCell<Cabinet>>,
     clock: Arc<dyn Clock>,
     inbox: VecDeque<Vec<u8>>,
+    place: String,
 }
 
 impl ntcip_dms::Line for Datagrams {
@@ -171,6 +178,10 @@ impl ntcip_dms::Line for Datagrams {
     fn address(&self) -> Ipv4Addr {
         Ipv4Addr::LOCALHOST
     }
+
+    fn place(&self) -> String {
+        self.place.clone()
+    }
 }
 
 /// A sign at its controller.
@@ -194,12 +205,37 @@ pub(crate) struct Controllers {
 /// A controller at the road, and how a driver talks to it.
 #[derive(Clone)]
 enum Rig {
-    Rta(Rc<RefCell<Cabinet>>, StationConfig),
-    Ntcip(Rc<RefCell<Cabinet>>, ntcip_dms::SignConfig),
+    Rta(Rc<RefCell<Cabinet>>, StationConfig, Way),
+    Ntcip(Rc<RefCell<Cabinet>>, ntcip_dms::SignConfig, Way),
+}
+
+/// Where a controller is connected. The addresses are made up.
+#[derive(Clone)]
+struct Way {
+    place: String,
+    /// Of the controller, among those of its field processor.
+    number: u8,
+    serial: bool,
+}
+
+impl Way {
+    /// The way to the controller with this number, of the field processor with that one.
+    fn new(field: usize, controller: u8, port: u16, serial: bool) -> Self {
+        let place = if serial {
+            format!("serial line {controller}")
+        } else {
+            format!("10.20.{field}.{}:{port}", u16::from(controller) + 10)
+        };
+        Self {
+            place,
+            number: controller,
+            serial,
+        }
+    }
 }
 
 /// The signs over the lanes at one place share a controller. Every other sign has its own.
-fn controller_of(device: &DeviceId, kind: DeviceKind) -> &str {
+pub(crate) fn controller_of(device: &DeviceId, kind: DeviceKind) -> &str {
     let name = device.as_str();
     match name.rsplit_once('-') {
         Some((place, _)) if kind == DeviceKind::Lane => place,
@@ -209,7 +245,26 @@ fn controller_of(device: &DeviceId, kind: DeviceKind) -> &str {
 
 impl Controllers {
     /// Puts a controller behind every sign.
-    pub fn connect(world: &mut World, clock: &Arc<dyn Clock>, protocol: Protocol) -> Self {
+    pub fn connect(
+        world: &mut World,
+        clock: &Arc<dyn Clock>,
+        protocol: Protocol,
+        serial: &BTreeSet<DeviceId>,
+    ) -> Self {
+        let homes = world.homes().clone();
+        let mut numbers: BTreeMap<FieldProcessorId, u8> = BTreeMap::new();
+        // The next free address of the field processor that a sign belongs to.
+        let mut way = |sign: &DeviceId, port| {
+            let home = homes.get(sign).cloned();
+            let home = home.unwrap_or_else(|| FieldProcessorId::new("fp0"));
+            let digits = home
+                .as_str()
+                .trim_start_matches(|c: char| !c.is_ascii_digit());
+            let field = digits.parse().unwrap_or_default();
+            let number = numbers.entry(home).or_default();
+            *number += 1;
+            Way::new(field, *number, port, serial.contains(sign))
+        };
         let mut places = BTreeMap::new();
         // Several field processors may have a way to the same controller (ADR 0022).
         let mut rigs: BTreeMap<String, Rig> = BTreeMap::new();
@@ -228,7 +283,7 @@ impl Controllers {
                         let (place, config) = ntcip_sign(device, config.kind);
                         let cabinet = place.cabinet.clone();
                         places.insert(device.clone(), place);
-                        Rig::Ntcip(cabinet, config)
+                        Rig::Ntcip(cabinet, config, way(device, 161))
                     });
                     driver.connect(rig);
                     continue;
@@ -238,11 +293,13 @@ impl Controllers {
                     .or_default();
                 group.push((device, config.kind));
             }
-            for (address, (name, signs)) in (1..).zip(groups) {
+            for (name, signs) in groups {
                 if let Some(rig) = rigs.get(name) {
                     driver.connect(rig);
                     continue;
                 }
+                let way = way(signs[0].0, 4001);
+                let address = way.number;
                 let (mut models, mut configs) = (Vec::new(), BTreeMap::new());
                 for (number, (device, kind)) in (1..).zip(&signs) {
                     let (rows, columns) = (PIXELS, PIXELS);
@@ -294,7 +351,7 @@ impl Controllers {
                     answer_within: Duration::from_millis(1),
                     signs: configs,
                 };
-                let rig = Rig::Rta(cabinet, config);
+                let rig = Rig::Rta(cabinet, config, way);
                 driver.connect(&rig);
                 rigs.insert(name.to_owned(), rig);
             }
@@ -411,6 +468,8 @@ struct Driven {
     station: RefCell<Box<dyn plugin_sdk::Controller>>,
     /// When its controller was last asked how it is.
     asked: Cell<Option<Uptime>>,
+    /// It is on a serial line.
+    serial: bool,
 }
 
 /// The driver of one field processor, in the same thread as the simulation.
@@ -428,19 +487,24 @@ impl Driver {
     /// Adds a controller, with a line of its own to it.
     fn connect(&mut self, rig: &Rig) {
         let clock = self.clock.clone();
+        let serial;
         let station: Box<dyn plugin_sdk::Controller> = match rig.clone() {
-            Rig::Rta(cabinet, config) => {
+            Rig::Rta(cabinet, config, way) => {
+                serial = way.serial;
                 let inbox = Vec::new();
                 let line = Wire {
+                    place: way.place,
                     cabinet,
                     clock: clock.clone(),
                     inbox,
                 };
                 Box::new(Station::new(config, line, clock))
             }
-            Rig::Ntcip(cabinet, config) => {
+            Rig::Ntcip(cabinet, config, way) => {
+                serial = way.serial;
                 let inbox = VecDeque::new();
                 let line = Datagrams {
+                    place: way.place,
                     cabinet,
                     clock: clock.clone(),
                     inbox,
@@ -454,6 +518,7 @@ impl Driver {
         self.stations.push(Driven {
             station: RefCell::new(station),
             asked: Cell::new(None),
+            serial,
         });
     }
 }
@@ -543,6 +608,26 @@ impl SignDriver for Driver {
         {
             station.leave();
         }
+    }
+
+    fn link(&self, device: &DeviceId) -> Option<SignLink> {
+        let driven = self
+            .signs
+            .get(device)
+            .and_then(|at| self.stations.get(*at))?;
+        let links = driven.station.borrow().links();
+        let mut link = links
+            .into_iter()
+            .find(|link| link.device_id == device.as_str())?;
+        link.serial = driven.serial;
+        // The services of a field processor are called like this (spec 041).
+        link.driver = if link.protocol == "RTA" {
+            "rta"
+        } else {
+            "ntcip"
+        }
+        .to_owned();
+        Some(link)
     }
 
     fn healthy(&self, device: &DeviceId) -> bool {

@@ -87,12 +87,17 @@ meanwhile what it did. Signs that are wired to a cabinet cannot, and nothing is 
 1. Put this release on every site node, and write `users.conf` of their buses again as above.
 2. Put it on the field processors. Write `users.conf` of their buses again too.
 3. On each field processor that may take over a sign, add its `device` line, give it to a driver, configure that driver for its controller
-   with the same passwords, and add the sign to `shared` in `fp-agent.conf`. Leave the firewall open from there to the controller.
+   with the same passwords and the same address, and add the sign to `shared` in `fp-agent.conf`. Leave the firewall open from there to the controller.
 4. Last, add it to `shared` at its own field processor. From then on it needs a right to drive the sign.
 
 To end it, go the other way round: first take the sign out of the others, and at its own field processor last.
 
 The page "Field processors" shows how full each is, and whether the others have room for its signs.
+
+Do that for every sign on the network at every field processor, and each sign can be on any of them (ADR 0024). The others then need room for all
+signs of the largest. An administrator moves signs on the page "Signs". A sign that its field processor cannot reach goes to another one
+after 30 s, and signs with the same address of the controller go together. A driver has a thread for each controller, and `TasksMax` in its
+unit allows for about 600.
 
 ## Detectors
 

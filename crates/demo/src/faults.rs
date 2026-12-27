@@ -72,7 +72,25 @@ impl Faults {
         faults.add(WITNESS, "server", "Witness".to_owned(), witness);
         for field in config.fields.keys() {
             let (off, disk) = (node(field.as_str()), node(field.as_str()));
+            let (way, guests) = (node(field.as_str()), config.guests.get(field));
+            let own = config.fields.get(field).into_iter().flatten();
+            let networked = own.map(|(sign, _)| sign).filter(|sign| {
+                let mut others = config.guests.values();
+                others.any(|guests| guests.contains(*sign))
+            });
+            let networked: Vec<_> = networked
+                .chain(guests.into_iter().flatten())
+                .cloned()
+                .collect();
             let switches: Vec<(_, Switch)> = vec![
+                (
+                    "network",
+                    Box::new(move |world, on| {
+                        for sign in &networked {
+                            world.cut_off_sign(&way, sign, on);
+                        }
+                    }),
+                ),
                 (
                     "off",
                     Box::new(move |world, broken| match broken {

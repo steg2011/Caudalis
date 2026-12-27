@@ -7,6 +7,7 @@ use caudalis_proto::field::{
     SourceClass, StateReport,
 };
 use caudalis_proto::share::{HoldAnswer, HoldRequest};
+use caudalis_proto::sign::{FieldSigns, SignLink};
 use caudalis_proto::{
     CommandHeader, DecodeError, DeviceId, FieldProcessorId, Instruction, Message, Now, PlanId,
     SiteId, Timestamp, Uptime,
@@ -28,6 +29,10 @@ const RESTART: Duration = Duration::from_secs(1);
 /// The time without a site is saved after 1 s, 2 s, 4 s and so on, up to this or a twentieth of the
 /// hold time.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
+/// How often to look what the signs are and whether they answer, and how often to tell although nothing has changed
+/// (spec 046, A5).
+const LINKS_LOOK: Duration = Duration::from_secs(1);
+const LINKS_TELL: Duration = Duration::from_secs(20);
 
 /// What a device can display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +234,10 @@ pub struct Agent<D, S> {
     /// How many reports this process has made.
     reports: u64,
     rights: Rights,
+    /// What the sites were last told of the signs, when to look again, and when to tell it again in any case.
+    links: Vec<SignLink>,
+    links_look_at: Uptime,
+    links_tell_at: Uptime,
 }
 
 impl<D: SignDriver, S: StateStore> Agent<D, S> {
@@ -273,6 +282,9 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
             snapshot_at: now,
             changed: BTreeSet::new(),
             reports: 0,
+            links: Vec::new(),
+            links_look_at: now,
+            links_tell_at: now,
         };
         let mut saved_devices = BTreeMap::new();
         for device in saved.devices {
@@ -803,6 +815,26 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
     pub fn look(&self) -> impl Iterator<Item = DeviceReport> {
         let here = self.devices.iter().filter(|(id, _)| !self.rights.away(id));
         here.map(|(id, device)| device.report(id))
+    }
+
+    /// What the signs that it drives are, for the sites, if that has changed or was told a while ago (ADR 0024). It
+    /// goes through every site.
+    pub fn take_signs(&mut self, now: Uptime) -> Option<FieldSigns> {
+        if self.connected.is_empty() || now < self.links_look_at {
+            return None;
+        }
+        self.links_look_at = now + LINKS_LOOK;
+        let here = self.devices.keys().filter(|id| !self.rights.away(id));
+        let links: Vec<_> = here.filter_map(|id| self.driver.link(id)).collect();
+        if links.is_empty() || (links == self.links && now < self.links_tell_at) {
+            return None;
+        }
+        self.links_tell_at = now + LINKS_TELL;
+        self.links.clone_from(&links);
+        Some(FieldSigns {
+            field_processor_id: self.config.id.as_str().to_owned(),
+            signs: links,
+        })
     }
 
     /// The question to the node in control whether it may go on driving what others could drive too, if

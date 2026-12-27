@@ -12,6 +12,11 @@ pub trait Line {
 
     /// The driver's own address, which a sign keeps with the message that it shows.
     fn address(&self) -> Ipv4Addr;
+
+    /// Where the other end is, for people. Empty if there is nothing to say.
+    fn place(&self) -> String {
+        String::new()
+    }
 }
 
 /// A sign on the network of the cabinet.
@@ -52,6 +57,10 @@ impl UdpLine {
 }
 
 impl Line for UdpLine {
+    fn place(&self) -> String {
+        self.sign.to_string()
+    }
+
     fn send(&mut self, datagram: &[u8]) -> io::Result<()> {
         let sent = self.socket()?.send(datagram);
         if sent.is_err() {

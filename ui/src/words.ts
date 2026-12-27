@@ -1,6 +1,6 @@
 // What the platform says, in words for an operator.
 
-import type { Corridor, Gantry, IncidentKind, OutputValue, WorkedSign } from "./api";
+import type { Corridor, Gantry, IncidentKind, OutputValue, SignInfo, SignsPlaced, WorkedSign } from "./api";
 
 export const KINDS: [IncidentKind, string][] = [
   ["INCIDENT_KIND_ACCIDENT", "Collision"],
@@ -135,4 +135,20 @@ export function span(ms: number): string {
   if (s < 5_400) return `${Math.round(s / 60)} min`;
   if (s < 172_800) return `${Math.round(s / 3_600)} h`;
   return `${Math.round(s / 86_400)} days`;
+}
+
+/** How big a sign is, as its driver says. */
+export function linkSize({ rows, columns, characters }: NonNullable<SignInfo["link"]>): string {
+  if (!rows || !columns) return "";
+  return characters ? `${rows} lines of ${columns} characters` : `${columns} × ${rows} pixels`;
+}
+
+/** What came of moving signs. The signs that were refused for the same reason are told together. */
+export function placed({ deviceIds, refused }: SignsPlaced): string {
+  const reasons = new Map<string, string[]>();
+  for (const { deviceId, reason } of refused) reasons.set(reason, [...(reasons.get(reason) ?? []), deviceId]);
+  const count = deviceIds.length;
+  const moves = count === 0 ? "" : count === 1 ? `${deviceIds[0]} moves.` : `${count} signs move.`;
+  const stays = [...reasons].map(([reason, ids]) => `Not moved: ${ids.join(", ")}: ${reason}.`);
+  return [moves, ...stays].filter(Boolean).join(" ");
 }

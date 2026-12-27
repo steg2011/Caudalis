@@ -92,7 +92,11 @@ Kept by the session that works on ADR 0017.
   have **never been tried with a product**. FLIR and Excel Technology have not published their formats, so the names of the OPC UA nodes and the
   lines of the loops are our own. The demonstration runs a real OPC UA server and client on this machine.
 - **Signs on the network fail over** to other field processors, if the configuration shares them: `specs/042-shared-devices.md`, pull request 55, and ADR 0022, which
-  is Proposed. `crates/core/src/holders.rs` decides who drives what. The demonstration shares the speed signs and message signs.
+  is Proposed. `crates/core/src/holders.rs` decides who drives what. The demonstration
+  shares all but one sign in ten, which is on a serial line.
+- **A sign on the network can be on any field processor**, and an administrator can move it: `specs/046-any-field-processor.md` and ADR 0024, which is
+  Proposed. The page of signs shows what each is, every table can be sorted, and the map has a filter. No driver has a serial line yet: a serial sign is
+  one that is not `shared`.
 - **Field processors are managed from the interface**: `specs/041-field-processor-management.md`, pull request 54, and ADR 0021, which is Proposed. The program is
   `caudalis-fp-manager`, apart from the agent.
 - **The road model** has limits by place, a largest distance for speed signs, ramps and static signs:

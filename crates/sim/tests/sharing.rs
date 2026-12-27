@@ -8,7 +8,7 @@ use caudalis_control::{Incident, IncidentKind, fixture};
 use caudalis_core::Alarm;
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
-use caudalis_proto::{DeviceId, PlanId};
+use caudalis_proto::{DeviceId, FieldProcessorId, PlanId};
 use caudalis_sim::{Endpoint, Event, LinkProfile, World, WorldConfig, check, run_sharing_seed};
 
 const SITES: [&str; 4] = ["a1", "a2", "b1", "b2"];
@@ -368,4 +368,111 @@ fn inv_05_06_nobody_shares_a_sign_whatever_breaks() {
         let report = run_sharing_seed(seed);
         assert_eq!(report.violations, [], "seed {seed}");
     }
+}
+
+/// Has an administrator move devices. Returns those that were refused.
+fn place(world: &mut World, devices: &[DeviceId], to: Option<&Endpoint>) -> BTreeSet<DeviceId> {
+    let node = world.controller().unwrap();
+    let to = to.map(|to| FieldProcessorId::new(to.as_str()));
+    let devices: BTreeSet<_> = devices.iter().cloned().collect();
+    let placed = world.act(&node, |core, now| {
+        (core.place_devices(now, &devices, to.as_ref()), Vec::new())
+    });
+    placed.unwrap().unwrap().refused.into_keys().collect()
+}
+
+/// Spec 046, AC2.
+#[test]
+fn inv_18_an_administrator_moves_signs_with_a_plan_on_them() {
+    let mut world = settled(config());
+    let (_, field) = plan(&mut world);
+    let devices = of(&world, &field);
+    let other = world
+        .field_names()
+        .into_iter()
+        .find(|f| *f != field)
+        .unwrap();
+    let before = shown(&world, &devices);
+    let changes = world.history().entries.len();
+    let wired: Vec<_> = world
+        .homes()
+        .keys()
+        .filter(|id| id.as_str().starts_with('l'))
+        .cloned()
+        .collect();
+    assert_eq!(
+        place(&mut world, &wired[..1], Some(&other)),
+        wired[..1].iter().cloned().collect()
+    );
+    assert_eq!(place(&mut world, &devices, Some(&other)), [].into());
+    world.run_for(seconds(15));
+    assert_eq!(holders(&world, &devices), [other.clone()].into());
+    // Another site has control now. It knows what was chosen from the log.
+    let site = if world.controller().unwrap().as_str().starts_with('a') {
+        "b"
+    } else {
+        "a"
+    };
+    world.hand_over(site).unwrap();
+    world.run_for(seconds(400));
+    assert_eq!(holders(&world, &devices), [other.clone()].into());
+    // They leave it when it fails, and come back to it, and not to the one of the installation.
+    world.stop_field(&other);
+    world.run_for(seconds(100));
+    let guests = holders(&world, &devices);
+    assert!(!guests.is_empty() && !guests.contains(&other));
+    assert_eq!(shown(&world, &devices), before);
+    let showed = world.history().entries[changes..].iter().filter(
+        |entry| matches!(&entry.event, Event::Showed { device, .. } if devices.contains(device)),
+    );
+    assert_eq!(showed.count(), 0, "a sign changed");
+    let plan = world.active_plans(&world.controller().unwrap())[0].clone();
+    world.start_field(&other);
+    world.run_for(seconds(10));
+    world.clear_plan(&plan).unwrap();
+    world.run_for(seconds(330));
+    assert_eq!(holders(&world, &devices), [other].into());
+    // Back to where the installation has them.
+    assert_eq!(place(&mut world, &devices, None), [].into());
+    world.run_for(seconds(15));
+    assert_eq!(holders(&world, &devices), [field].into());
+    world.record_knowledge();
+    finish(world);
+}
+
+/// Spec 046, AC4.
+#[test]
+fn inv_08_a_sign_goes_to_a_field_processor_that_can_reach_it() {
+    let mut world = settled(config());
+    let field = world.field_names()[0].clone();
+    let mut devices = of(&world, &field).into_iter();
+    let device = devices.find(|id| id.as_str().starts_with('s')).unwrap();
+    let one = std::slice::from_ref(&device);
+    world.cut_off_sign(&field, &device, true);
+    world.run_for(seconds(60));
+    let now = holders(&world, one);
+    assert!(now.len() == 1 && !now.contains(&field), "{now:?}");
+    // It takes commands there, and does not go back to be lost again.
+    assert!(world.operator_command(&device, speed(30)));
+    world.run_for(seconds(2));
+    assert_eq!(world.showing(device.as_str()), Some(speed(30)));
+    world.operator_release(&device);
+    world.run_for(seconds(600));
+    assert_eq!(holders(&world, one), now);
+    // Unless an administrator says so.
+    world.cut_off_sign(&field, &device, false);
+    assert_eq!(place(&mut world, one, None), [].into());
+    world.run_for(seconds(15));
+    assert_eq!(holders(&world, one), [field].into());
+
+    // One that nobody can reach stays with its own.
+    for other in world.field_names() {
+        world.cut_off_sign(&other, &device, true);
+    }
+    world.run_for(seconds(300));
+    let there = home(&world, &device);
+    let last = holders(&world, one);
+    assert_eq!(last, [there].into());
+    world.run_for(seconds(300));
+    assert_eq!(holders(&world, one), last);
 }

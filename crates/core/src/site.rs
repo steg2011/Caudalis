@@ -24,12 +24,14 @@ use caudalis_proto::log::{
 use caudalis_proto::manage::field_order::What;
 use caudalis_proto::manage::{FieldOrder, FieldOrderAnswer, MachineReport};
 use caudalis_proto::share::HoldAnswer;
+use caudalis_proto::sign::SignLink;
 use caudalis_proto::{
     CorridorId, DeviceId, EventId, FieldProcessorId, IncidentId, NodeId, Now, PlanId, SiteId,
     Uptime,
 };
 use tracing::{error, info, warn};
 
+pub use hold::Placed;
 pub use told::Told;
 
 use crate::journal::{corridor_of, incident_event, plan_event, sign};
@@ -543,6 +545,8 @@ pub struct SiteCore<S> {
     road_source: RoadSource,
     machines: Machines,
     holders: Holders,
+    /// What each sign is, and who said so last.
+    links: BTreeMap<DeviceId, (FieldProcessorId, SignLink)>,
     /// What field processors may drive, not sent yet.
     answers: Vec<HoldAnswer>,
     /// When to look for devices without a holder next.
@@ -561,6 +565,7 @@ impl<S: LogStore> SiteCore<S> {
     ) -> Self {
         let mut core = Self {
             holders: Holders::new(config.hold),
+            links: BTreeMap::new(),
             answers: Vec::new(),
             unplaced_at: Uptime::default(),
             noticed: standing::Noticed::default(),

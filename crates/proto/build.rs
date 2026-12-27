@@ -14,6 +14,7 @@ const CABINET: &str = "caudalis/cabinet/v1/cabinet.proto";
 const MANAGE: &str = "caudalis/manage/v1/manage.proto";
 const SHARE: &str = "caudalis/share/v1/share.proto";
 const ALARM: &str = "caudalis/alarm/v1/alarm.proto";
+const SIGN: &str = "caudalis/sign/v1/sign.proto";
 const DEMO: &str = "caudalis/demo/v1/demo.proto";
 const PLUGIN: &str = "caudalis/plugin/v1/plugin.proto";
 
@@ -41,6 +42,9 @@ fn main() -> std::io::Result<()> {
         .compile_protos(&[ALARM], &["proto"])?;
     prost_build::Config::new()
         .bytes(["."])
+        .compile_protos(&[SIGN], &["proto"])?;
+    prost_build::Config::new()
+        .bytes(["."])
         .extern_path(".caudalis.field.v1", "crate::field")
         .compile_protos(&[SHARE], &["proto"])?;
     prost_build::Config::new()
@@ -57,6 +61,7 @@ fn main() -> std::io::Result<()> {
         .extern_path(".caudalis.share.v1", "crate::share")
         .extern_path(".caudalis.alarm.v1", "crate::alarm")
         .extern_path(".caudalis.plugin.v1", "crate::plugin")
+        .extern_path(".caudalis.sign.v1", "crate::sign")
         .enable_type_names()
         .file_descriptor_set_path(out.join("current.bin"))
         .compile_protos(&[API, LEASE, CABINET, DEMO], &["proto"])?;

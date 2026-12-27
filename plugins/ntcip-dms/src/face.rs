@@ -70,6 +70,16 @@ const MIDDLE: &str = "[jp3][jl3]";
 const NEW_LINE: &str = "[nl]";
 
 impl Kind {
+    /// Rows and columns, and whether these are characters.
+    pub(crate) fn extent(self) -> (u32, u32, bool) {
+        match self {
+            Kind::Speed { rows, columns } | Kind::Lane { rows, columns } => {
+                (rows.into(), columns.into(), false)
+            }
+            Kind::Message { lines, columns } => (lines.into(), columns.into(), true),
+        }
+    }
+
     /// The size in pixels, of a sign whose pixels the driver draws.
     pub(crate) fn size(self) -> Option<(u16, u16)> {
         match self {

@@ -270,7 +270,8 @@ impl<S: LogStore> SiteCore<S> {
                 continue;
             };
             found.extend(sign_alarm(device, report).map(|one| wrong(SIGN_AFTER, one)));
-            if let (Some(home), Some(at)) = (homes.get(device), self.live.reporter(device))
+            if let (Some(home), Some(at)) =
+                (self.holders.preferred(device), self.live.reporter(device))
                 && home != at
                 && self.holders.is_shared(device)
             {

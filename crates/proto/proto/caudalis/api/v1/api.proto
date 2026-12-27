@@ -10,6 +10,7 @@ import "caudalis/field/v1/field.proto";
 import "caudalis/log/v1/log.proto";
 import "caudalis/manage/v1/manage.proto";
 import "caudalis/plugin/v1/plugin.proto";
+import "caudalis/sign/v1/sign.proto";
 
 // Why a request was not carried out. Comes with every status from 400.
 message Error {
@@ -479,6 +480,50 @@ message SharedDevice {
   string home = 2;
   // The one that drives it now. Empty if none does.
   string holder = 3;
+}
+
+// GET /v1/signs: what every sign of the road is, and which field processors could drive it (spec 046). What it shows is
+// in the `View`.
+message Signs {
+  repeated SignInfo signs = 1;
+}
+
+message SignInfo {
+  string device_id = 1;
+  // As the field processor that drives it, or drove it last, has told. Absent if this node has not heard since it started.
+  caudalis.sign.v1.SignLink link = 2;
+  // The field processor that drives it now. Empty if none does.
+  string field_processor_id = 3;
+  // The one that gets it whenever it can.
+  string preferred = 4;
+  // The one that the installation gives it. An administrator has chosen another if `preferred` is not the same.
+  string installed = 5;
+  // It can be on others too. If not, it is wired to a cabinet.
+  bool shared = 6;
+  // It is about to go to another one.
+  bool moving = 7;
+  // Nothing has been heard of it for so long. Absent if nothing was since this node started.
+  optional uint64 heard_ms_ago = 8;
+}
+
+// PUT /v1/signs/placement: these signs are to be on this field processor from now on, whenever it can drive them. They
+// move there now. Answers with `SignsPlaced`.
+message PlaceSigns {
+  repeated string device_ids = 1;
+  // Empty for the one that the installation gives each.
+  string field_processor_id = 2;
+}
+
+message SignsPlaced {
+  // They are there already, or go there within about ten seconds.
+  repeated string device_ids = 1;
+  repeated NotPlaced refused = 2;
+}
+
+message NotPlaced {
+  string device_id = 1;
+  // For people.
+  string reason = 2;
 }
 
 message FieldOrderState {

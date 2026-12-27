@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use caudalis_proto::log::event::Change;
 use caudalis_proto::log::{Event, Incident, LogRecord, Override, Plan};
-use caudalis_proto::{BadEvent, DeviceId, EventId, FNV_OFFSET, IncidentId, PlanId, fnv};
+use caudalis_proto::{
+    BadEvent, DeviceId, EventId, FNV_OFFSET, FieldProcessorId, IncidentId, PlanId, fnv,
+};
 
 /// One thing that operators deal with, as its deciding event left it.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +53,11 @@ pub(crate) fn plan_entity(id: &PlanId) -> String {
 /// cannot be used again after a deletion.
 pub(crate) fn override_entity(device: &DeviceId, event: EventId) -> String {
     format!("override/{device}/{event}")
+}
+
+/// The entity ID of the choice of a field processor for a device. There is one, which is changed and never deleted.
+pub(crate) fn placement_entity(device: &DeviceId) -> String {
+    format!("placement/{device}")
 }
 
 impl Projection {
@@ -121,6 +128,18 @@ impl Projection {
             (device, sets.collect())
         });
         sorted.collect()
+    }
+
+    /// The field processors that administrators chose for devices.
+    pub fn placements(&self) -> BTreeMap<DeviceId, FieldProcessorId> {
+        let chosen = self.changes().filter_map(|(_, change)| match change {
+            Change::Placement(to) if !to.field_processor_id.is_empty() => Some((
+                DeviceId::new(&to.device_id),
+                FieldProcessorId::new(&to.field_processor_id),
+            )),
+            _ => None,
+        });
+        chosen.collect()
     }
 
     /// The incidents that are open, each with its corridor.
