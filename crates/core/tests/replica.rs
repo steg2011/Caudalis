@@ -235,6 +235,34 @@ fn inv_24_a_node_waits_for_events_it_was_told_of() {
     assert_eq!(net.live("b1"), ["e"]);
 }
 
+/// A site that is alone must be able to start (A9), and to stay so. What only a lost node had cannot
+/// come any more, and a node that waits for it is in nobody's way but its own.
+#[test]
+fn inv_24_26_a_node_does_not_wait_for_what_only_a_lost_node_had() {
+    let disks = disks();
+    disks["a1"].append(&[record(1, 1, "e", Some(60))]).unwrap();
+    let mut net = Net::new(&disks);
+    // b1 hears how far the others are, and its disk takes nothing.
+    *disks["b1"].full.borrow_mut() = true;
+    net.run(3_000);
+    assert!(!net.node("b1").ready());
+    // Then the other site is lost, with the event.
+    net.cut.insert("b1".into());
+    *disks["b1"].full.borrow_mut() = false;
+    net.run(11_000);
+    assert!(net.node("b1").ready());
+    // It stays ready, and does not start over every ten seconds.
+    for _ in 0..300 {
+        net.run(100);
+        assert!(net.node("b1").ready(), "at {} ms", net.now);
+    }
+    // The others come back, and b1 gets what it lacked.
+    net.cut.clear();
+    net.run(15_000);
+    assert!(net.node("b1").ready());
+    assert_eq!(net.live("b1"), ["e"]);
+}
+
 /// AC6: nonsense from an earlier holder.
 #[test]
 fn inv_25_a_malformed_event_is_set_aside_everywhere() {

@@ -465,6 +465,43 @@ fn inv_24_a_node_that_cannot_save_does_not_take_over() {
     finish(world);
 }
 
+/// A site is lost with an event of which the other has only heard. The other one waits its ten seconds
+/// (A9), takes control and keeps it: it does not start over for what nobody can send any more.
+#[test]
+fn inv_24_26_a_site_goes_on_without_what_only_the_lost_site_had() {
+    let mut world = world();
+    for node in site("b") {
+        world.set_log_disk_full(&node, true);
+    }
+    respond(&mut world, "i1");
+    world.run_for(seconds(4));
+    assert!(!ready(&world, "b1") && !ready(&world, "b2"));
+    for node in site("a") {
+        world.crash_node(&node);
+    }
+    for node in site("b") {
+        world.set_log_disk_full(&node, false);
+    }
+    world.run_for(seconds(13));
+    let holder = world.controller().expect("site b is in control");
+    assert!(holder.as_str().starts_with('b'), "{holder}");
+    for second in 0..30 {
+        world.run_for(seconds(1));
+        assert!(
+            ready(&world, "b1") && ready(&world, "b2"),
+            "after {second} s"
+        );
+        assert_eq!(world.controller(), Some(holder.clone()));
+    }
+    // Operators are served.
+    assert!(world.propose(&holder, collision("i2", 2)).is_ok());
+    for node in site("a") {
+        world.start_node(&node);
+    }
+    world.run_for(seconds(25));
+    finish(world);
+}
+
 /// AC11: the fast tier. `just sim` runs many more.
 #[test]
 fn inv_29_every_mix_of_releases_works_together() {

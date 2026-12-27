@@ -602,12 +602,22 @@ impl<S: LogStore> Replica<S> {
         self.disk_failed = failing;
         let ours = self.log.extent();
         let there = |goal: &Extent| self.queue.is_empty() && ours.covers(goal);
+        // A node that has been silent for so long is not waited for (spec 004, A9), and neither is what
+        // only it had: nobody can send that. A node that went on waiting would start over each time it
+        // was ready, and a site that has lost the other could not take control, or keep its operators.
+        let silent = self.config.join_timeout;
+        let heard = |peer: &&Peer| peer.heard_at.is_some_and(|at| now.since(at) < silent);
+        let can_come = |goal: &Extent| {
+            let has = |peer: &Peer| peer.extent.covers(goal);
+            !self.queue.is_empty() || self.peers.values().filter(heard).any(has)
+        };
+        let lacks = |goal: &Extent| !there(goal) && can_come(goal);
         let mut too_long = false;
-        if let Some((since, goal)) = self.behind.take_if(|(_, goal)| !there(goal)) {
+        if let Some((since, goal)) = self.behind.take_if(|(_, goal)| lacks(goal)) {
             too_long = self.ready && now.since(since) >= MAX_LAG;
             self.behind = Some((since, goal));
         } else {
-            let extents = self.peers.values().map(|peer| &peer.extent);
+            let extents = self.peers.values().filter(heard).map(|peer| &peer.extent);
             let goal = extents.chain([ours]).find(|goal| !there(goal));
             // What it lacked before is here now, if it has not just started over.
             let same = self.lacking_since.filter(|_| self.behind.is_none());
