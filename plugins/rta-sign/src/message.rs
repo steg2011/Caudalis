@@ -39,8 +39,10 @@ impl Picture {
     /// The revision that the driver gives a frame: a different one for different pictures, nearly always. So a
     /// status tells that somebody else has changed the frame.
     pub fn revision(&self) -> u8 {
-        let [_, low] = crc(&set_frame(0, 0, self)).to_be_bytes();
-        low
+        // The message ends with its own checksum, and that is the number: taken over the message and the
+        // checksum together it is 0 for every picture. Never 0, which a frame has that nobody has set.
+        let message = set_frame(0, 0, self);
+        message.last().copied().unwrap_or(0).max(1)
     }
 }
 
@@ -192,4 +194,26 @@ pub(crate) fn password(seed: u8, seed_offset: u8, password_offset: u16) -> u16 {
         word << 1 | bit
     });
     mixed.wrapping_add(password_offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The revision tells one picture from another, so that a status shows when somebody else has changed a frame.
+    #[test]
+    fn different_pictures_have_different_revisions() {
+        let text = |text: &[u8]| Picture::Text {
+            font: 1,
+            colour: 2,
+            lanterns: 0,
+            text: text.to_vec(),
+        };
+        let revisions =
+            [&b"60"[..], b"80", b"100", b"QUEUE AHEAD"].map(|words| text(words).revision());
+        let different: std::collections::BTreeSet<_> = revisions.iter().collect();
+        assert_eq!(different.len(), revisions.len(), "{revisions:?}");
+        assert!(!revisions.contains(&0));
+        assert_eq!(text(b"60").revision(), text(b"60").revision());
+    }
 }

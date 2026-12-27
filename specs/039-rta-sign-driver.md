@@ -116,9 +116,10 @@ simulated controller of each kind to try it on. The demonstration drives all its
   - A13: after a lost session a sign is reported without a value until the next status in a new session, about half a
     second. Before, the last value was reported for up to 2.5 s more.
   - A14: a session counts as one that worked once a status has come in it.
-  - Not repaired: the revision that the driver gives a frame is always 0, because `Picture::revision` takes the checksum of
-    a message that ends with its own checksum. So a status does not tell the driver that somebody else has changed a
-    frame in a session. With A13 it no longer matters after a lost session.
+  - Repaired after that: the revision that the driver gives a frame was always 0, because `Picture::revision` took the
+    checksum of a message that ends with its own checksum. So a status did not tell the driver that somebody else had
+    changed a frame in a session. It is the last byte of that checksum now, and never 0. Test:
+    `different_pictures_have_different_revisions`.
 - **Failing:** nothing.
 - **Blocked:** the extensions of VicRoads, because TCS 060 could not be had.
 
