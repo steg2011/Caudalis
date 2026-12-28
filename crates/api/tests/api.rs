@@ -1525,6 +1525,7 @@ async fn an_operator_acknowledges_an_alarm() {
     let (kim, lee) = (server.client("administrator"), server.client("viewer"));
     // The field processor says nothing for a while.
     server.node.with(|node| node.bench.wait(20_000));
+    server.settle().await;
     let StandingAlarms { alarms, .. } = lee.get("/v1/alarms").await.unwrap();
     let silent = alarms.iter().find(|alarm| alarm.kind == "sign_silent");
     let key = silent.unwrap().key.clone();
