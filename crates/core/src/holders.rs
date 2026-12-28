@@ -143,6 +143,8 @@ pub struct Holders {
     reach: BTreeMap<DeviceId, Reach>,
     /// The controller of each sign of which a driver has told it.
     controllers: BTreeMap<DeviceId, String>,
+    /// The signs on each of these.
+    on_controller: BTreeMap<String, BTreeSet<DeviceId>>,
     asked: BTreeMap<FieldProcessorId, Asked>,
     held: BTreeMap<DeviceId, Held>,
     /// The epoch of this tenure, and when it began.
@@ -207,21 +209,28 @@ impl Holders {
 
     /// Which controller a sign is on. Those on the same one move together.
     pub(crate) fn set_controller(&mut self, device: &DeviceId, controller: &str) {
-        if controller.is_empty() {
-            self.controllers.remove(device);
-        } else if self.controllers.get(device).map(String::as_str) != Some(controller) {
+        if self.controllers.get(device).map_or("", String::as_str) == controller {
+            return;
+        }
+        if let Some(before) = self.controllers.remove(device)
+            && let Some(signs) = self.on_controller.get_mut(&before)
+        {
+            signs.remove(device);
+        }
+        if !controller.is_empty() {
             self.controllers
                 .insert(device.clone(), controller.to_owned());
+            let signs = self.on_controller.entry(controller.to_owned());
+            signs.or_default().insert(device.clone());
         }
     }
 
     /// The shared devices on the controller of this one, with itself.
     pub(crate) fn unit(&self, device: &DeviceId) -> BTreeSet<DeviceId> {
         let mut unit = BTreeSet::from([device.clone()]);
-        if let Some(controller) = self.controllers.get(device) {
-            let others = self.controllers.iter().filter(|(_, on)| *on == controller);
-            let shared = others.map(|(id, _)| id).filter(|id| self.is_shared(id));
-            unit.extend(shared.cloned());
+        let controller = self.controllers.get(device);
+        if let Some(others) = controller.and_then(|on| self.on_controller.get(on)) {
+            unit.extend(others.iter().filter(|id| self.is_shared(id)).cloned());
         }
         unit
     }

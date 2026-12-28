@@ -987,6 +987,11 @@ impl<D: SignDriver, S: StateStore> Agent<D, S> {
         self.devices.contains_key(device) && !self.rights.away(device)
     }
 
+    /// The devices that others could drive too, and that this one has a right to now.
+    pub fn held(&self) -> &BTreeSet<DeviceId> {
+        self.rights.held()
+    }
+
     /// What every device shows now and why, for history (spec 012, A7). Neither counted nor
     /// timed yet.
     pub fn showing(&self) -> impl Iterator<Item = field::Shown> {

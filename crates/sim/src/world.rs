@@ -1866,14 +1866,18 @@ impl World {
             return;
         };
         let agent = node.agent.as_ref();
-        let shared = node.config.shared.iter();
-        let now: BTreeSet<_> = shared
-            .filter(|device| agent.is_some_and(|agent| agent.holds(device)))
-            .cloned()
-            .collect();
+        let epoch = agent.map_or(0, Agent::highest_epoch);
+        let none = BTreeSet::new();
+        let now = agent.map_or(&none, Agent::held);
+        // Taken every time: what is touched now is judged by the rights of now.
+        let touched = node.signs.take_touched();
+        // This comes after everything that an agent does, and hardly ever is there news.
+        if epoch == node.epoch && *now == node.held && touched.is_empty() {
+            return;
+        }
+        let now = now.clone();
         let before = std::mem::replace(&mut node.held, now.clone());
         let mut events = Vec::new();
-        let epoch = agent.map_or(0, Agent::highest_epoch);
         if answer.is_some() && epoch > node.epoch {
             let field = field.clone();
             events.push(Event::HeardEpoch { field, epoch });
@@ -1896,8 +1900,9 @@ impl World {
                 slots: grant.and_then(|grant| grant.slots.clone()),
             });
         }
-        let touched = node.signs.take_touched().into_iter();
-        let strange = touched.filter(|d| node.config.shared.contains(d) && !now.contains(d));
+        let strange = touched
+            .into_iter()
+            .filter(|d| node.config.shared.contains(d) && !now.contains(d));
         for device in strange.collect::<Vec<_>>() {
             let field = field.clone();
             events.push(Event::Trespassed { field, device });
