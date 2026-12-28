@@ -522,9 +522,22 @@ fn catches_plan_commands_that_nobody_confirmed() {
         node: "b1".into(),
         plan: "p1".into(),
     };
+    let heard = logged("a1", 1, 2, delete("plan/p1"));
+    let drop_it = send(release(plan_command(3, "p1", 60, 0)));
+    // Once it has heard, it may tell a sign again to drop its part (spec 047).
+    let again = [
+        (5, confirmed.clone()),
+        (6, cleared.clone()),
+        (7, heard.clone()),
+        (30, drop_it.clone()),
+    ];
+    assert_eq!(
+        rules_at(start().into_iter().chain(again)),
+        Vec::<&str>::new()
+    );
     let unheard = [
         (5, confirmed.clone()),
-        (6, cleared),
+        (6, cleared.clone()),
         (7, send(blank.clone())),
     ];
     assert_eq!(
@@ -539,6 +552,20 @@ fn catches_plan_commands_that_nobody_confirmed() {
             (5, confirmed.clone()),
             (6, logged("a1", 1, 2, delete("plan/p1"))),
             (7, send(blank)),
+        ],
+        // It has not heard of the end, or no operator ended it.
+        vec![
+            (5, confirmed.clone()),
+            (6, cleared.clone()),
+            (7, drop_it.clone()),
+        ],
+        vec![(5, confirmed.clone()), (6, heard.clone()), (7, drop_it)],
+        // Only to drop it, never to show it.
+        vec![
+            (5, confirmed.clone()),
+            (6, cleared),
+            (7, heard),
+            (8, sent.clone()),
         ],
         // Later than the confirmation: not one dispatch.
         vec![(5, confirmed.clone()), (6, sent)],

@@ -700,3 +700,10 @@ value it takes one from the configuration.
 - **Needs an installation step:** the rights on the buses for `node.NODE.signs`, `field.FP.signs` and `driver.DRIVER.signs`. `caudalis-node bus-users` and
   `caudalis-fp-agent bus-users` write them.
 - **Read first:** `crates/core/src/holders.rs`, `crates/core/src/site/hold.rs`, then `crates/sim/tests/sharing.rs`.
+
+## A sign that missed the end of a plan is told again, spec 047
+
+- **Added:** a node in control tells a sign again to drop a plan that has ended, if the sign was out of reach at the time. Found by the owner.
+- **Accept or change:** the checker for INV-32 in `crates/sim/src/checks.rs` allows this one order without an operator at that moment (047 A4). The
+  invariant itself is as it was.
+- **Read first:** `needed` in `crates/core/src/site/blank.rs`.

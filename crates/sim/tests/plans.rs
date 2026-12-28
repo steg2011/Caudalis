@@ -579,6 +579,64 @@ fn inv_16_33_a_cabinet_that_was_alone_for_too_long_is_blank_until_the_plan_ends(
     assert_eq!(check(&world.finish()), []);
 }
 
+/// Spec 047: a plan is ended while a cabinet is off or out of reach, for less time than it holds on to what it was told. It
+/// still has its part when it is back.
+#[test]
+fn inv_10_12_a_cabinet_that_missed_the_end_of_a_plan_is_told_again() {
+    for (off, takeover) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut world = corridor();
+        let field = Endpoint::new("fp4");
+        let (proposal, plan) = respond(&mut world);
+        world.run_for(seconds(2));
+        assert!(shows_plan(&world, &proposal));
+        if off {
+            world.stop_field(&field);
+        } else {
+            world.set_cut(&all_nodes(), std::slice::from_ref(&field), true);
+        }
+        world.run_for(seconds(1));
+        world.clear_plan(&plan).unwrap();
+        world.run_for(seconds(15));
+        if takeover {
+            let holder = world.controller().unwrap();
+            world.crash_node(&holder);
+            world.run_for(seconds(10));
+            assert_ne!(world.controller(), Some(holder));
+        }
+        // What it was told before is what it shows, and nobody can know better yet (INV-15).
+        assert_eq!(world.showing("s8"), Some(kmh(40)));
+        let from = world.history().entries.len();
+        if off {
+            world.start_field(&field);
+        } else {
+            world.set_cut(&all_nodes(), &[field], false);
+        }
+        world.run_for(seconds(30));
+        for sign in ["s7", "s8"] {
+            assert_eq!(
+                world.showing(sign),
+                Some(kmh(100)),
+                "{sign} {off} {takeover}"
+            );
+        }
+        let node = world.controller().unwrap();
+        assert_eq!(world.active_plans(&node), []);
+        // Each is told once, and nobody else is.
+        let told = world.history().entries[from..].iter();
+        let told = told.filter_map(|entry| match &entry.event {
+            Event::Issued { command, .. } => Some(command.device_id.as_str()),
+            _ => None,
+        });
+        let mut told: Vec<_> = told.collect();
+        told.sort_unstable();
+        let of_it = |device: &&str| world.field_of(&DeviceId::new(*device)) == Some("fp4".into());
+        assert!(told.iter().all(of_it), "{told:?}");
+        let once: BTreeSet<_> = told.iter().collect();
+        assert_eq!(once.len(), told.len(), "{told:?}");
+        assert_eq!(check(&world.finish()), []);
+    }
+}
+
 /// ADR 0013, case 3.
 #[test]
 fn inv_33_new_cabinets_are_blank_until_a_site_is_in_control() {

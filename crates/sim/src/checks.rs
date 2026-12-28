@@ -299,10 +299,14 @@ fn decisions(history: &History, found: &mut Vec<Violation>) {
 ///
 /// Blank for a sign that the plan does not know may come later (INV-33), and may go later. It
 /// comes from any node that is not yet told that the plan was cleared.
+///
+/// Once an operator has cleared a plan, a node that knows it may tell a sign to drop its part again (spec 047). That never
+/// puts anything on the road.
 fn plans(history: &History, found: &mut Vec<Violation>) {
     let mut confirmed = None;
     let mut cleared = None;
     let mut ever = BTreeSet::new();
+    let mut ended = BTreeSet::new();
     let mut over = BTreeSet::new();
     let mut blank = BTreeSet::new();
     for Entry { at, event } in &history.entries {
@@ -313,6 +317,7 @@ fn plans(history: &History, found: &mut Vec<Violation>) {
             }
             Event::Cleared { node, plan } => {
                 cleared = Some((*at, node, plan.as_str()));
+                ended.insert(plan.as_str());
                 over.insert((node, plan.to_string()));
             }
             Event::Logged { node, record } => {
@@ -335,7 +340,9 @@ fn plans(history: &History, found: &mut Vec<Violation>) {
                 } else {
                     release && blank.contains(&part)
                 };
-                if decision != Some((*at, node, part.0)) && !of_blank {
+                let known = over.contains(&(node, plan.plan_id.clone()));
+                let again = release && known && ended.contains(part.0);
+                if decision != Some((*at, node, part.0)) && !of_blank && !again {
                     found.push(Violation {
                         rule: "INV-32",
                         at: *at,

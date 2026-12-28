@@ -1,4 +1,5 @@
-//! Keeps signs blank while nobody knows what they should show, and no longer (ADR 0013).
+//! Keeps signs blank while nobody knows what they should show, and no longer (ADR 0013). Tells a sign again that a plan has
+//! ended, if it was out of reach when it was told (spec 047).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -24,7 +25,7 @@ const ASK_AGAIN_REFUSED: Duration = FORGET_AFTER;
 pub(super) enum Fix {
     /// This plan does not know the device: show blank, unless another plan knows it.
     Blank(PlanId),
-    /// The plan that did not know the device is over.
+    /// The plan is over, and the device still has its part of it.
     Forget(PlanId),
     /// Nothing is missing.
     ShowDefault,
@@ -102,9 +103,15 @@ impl<S: LogStore> SiteCore<S> {
                 let Some(claim) = &plan.claim else { continue };
                 let id = PlanId::new(&claim.plan_id);
                 let blank = plan.value.as_ref().is_some_and(OutputValue::is_blank);
-                let over = logged.is_deleted(&plan_entity(&id))
-                    || (checked && !plans.contains_key(&id) && !self.plans.contains_key(&id));
-                if blank && over {
+                let ended = logged.is_deleted(&plan_entity(&id));
+                let over = if blank {
+                    ended || (checked && !plans.contains_key(&id) && !self.plans.contains_key(&id))
+                } else {
+                    // One that nobody ended is in force, even if the log does not know it (ADR 0005). And the
+                    // first word that it has ended may still be on its way.
+                    ended && self.is_settled(now, device, &id)
+                };
+                if over {
                     needed.push((device.clone(), Fix::Forget(id.clone())));
                 }
                 claimed.insert(id);
