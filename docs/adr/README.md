@@ -32,3 +32,4 @@ supersedes part of an earlier one, the later one wins.
 | 0021 | Field processors are managed from the operator interface, by a program of their own. Extends 0009 and 0010 | Proposed |
 | 0022 | A device on the network can go to another field processor when its own fails. Extends 0003, 0004, 0005 and 0010 | Proposed |
 | 0023 | Cameras and road loops tell operators, and change no sign. Extends 0010, 0016 and 0017 | Proposed |
+| 0024 | A device on the network can be on any field processor that reaches it, and an administrator can move it. Extends 0022 | Proposed |

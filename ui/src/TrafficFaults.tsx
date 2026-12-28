@@ -1,6 +1,7 @@
 // The simulated cameras and road loops of the demonstration: what they are to see, and what fails.
 
 import { useState } from "react";
+import { Table } from "./Table";
 import { type Traffic, setTraffic } from "./api";
 import { distance } from "./words";
 
@@ -72,19 +73,8 @@ export function TrafficFaults({ now, act }: { now: Traffic; act: (action: () => 
             Camera server off
           </button>
         </div>
-        <div className="scroll tall">
-          <table>
-            <thead>
-              <tr>
-                <th>Camera</th>
-                <th>Where</th>
-                <th>Sees</th>
-                <th className="end">Change it</th>
-              </tr>
-            </thead>
-            <tbody>
-              {now.cameras.filter(matches).map(({ name, corridor, positionM, off, sees }) => (
-                <tr key={name}>
+        <Table tall heads={["Camera", "Where", "Sees", "Change it"]} none="None is like that." rows={now.cameras.filter(matches).map(({ name, corridor, positionM, off, sees }) => ({ key: name, by: [name, `${corridor} ${positionM}`, sees.map((one) => SIGHTS[one.what] ?? one.what).join(" ")], row: (
+                <tr>
                   <td>
                     <b>{name}</b>
                   </td>
@@ -101,26 +91,13 @@ export function TrafficFaults({ now, act }: { now: Traffic; act: (action: () => 
                     </button>
                   </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              ) }))} />
       </section>
       <section className="card">
         <h3>Road loops {search}</h3>
         <p>Each station has loops in every lane. Congestion takes about 20 seconds to be sure of.</p>
-        <div className="scroll tall">
-          <table>
-            <thead>
-              <tr>
-                <th>Station</th>
-                <th>Where</th>
-                <th className="end">Change it</th>
-              </tr>
-            </thead>
-            <tbody>
-              {now.loops.filter(matches).map(({ name, corridor, positionM, faults }) => (
-                <tr key={name}>
+        <Table tall heads={["Station", "Where", "Change it"]} none="None is like that." rows={now.loops.filter(matches).map(({ name, corridor, positionM, faults }) => ({ key: name, by: [name, `${corridor} ${positionM}`], row: (
+                <tr>
                   <td>
                     <b>{name}</b>
                   </td>
@@ -135,10 +112,7 @@ export function TrafficFaults({ now, act }: { now: Traffic; act: (action: () => 
                     ))}
                   </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              ) }))} />
       </section>
     </>
   );

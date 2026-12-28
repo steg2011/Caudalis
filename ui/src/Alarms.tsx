@@ -1,6 +1,6 @@
 // The page from which operators work: what is wrong now, and what nobody has acknowledged (spec 044).
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Site } from "./App";
 import {
   PRIORITIES,
@@ -21,7 +21,8 @@ import {
 import type { StandingAlarm } from "./api";
 import type { Request } from "./Operations";
 import { suspected } from "./detectors";
-import { Table, useAction } from "./pages";
+import { useAction } from "./pages";
+import { Table } from "./Table";
 import { lasting, named, sentence } from "./words";
 
 /** So many keys go into one request. */
@@ -122,15 +123,16 @@ export function AlarmsPage({ site, onMap, sound, setSound }: Props) {
       <Table
         heads={["Priority", "Since", "What", "Where", "State", ""]}
         none={rows.length === 0 ? "Nothing is wrong, and nothing waits to be acknowledged." : "No alarm is like that."}
-      >
-        {seen.map(({ alarm, places, at, text }) => {
+        rows={seen.map(({ alarm, places, at, text }) => {
           const priority = priorityOf(alarm);
           const plan = site.view.plans.find((p) => p.plan?.planId === alarm.planId && alarm.planId !== "");
           const opened = open === alarm.key;
           const page = pageOf(alarm.kind);
           const suspect = stands(alarm) ? suspected(alarm) : undefined;
-          return (
-            <Fragment key={alarm.key}>
+          const state = stands(alarm) ? "Stands" : onlyHappened(alarm) ? "Happened once" : "Over";
+          const by = [PRIORITIES.indexOf(priority), site.nowMs - Number(alarm.sinceMs), titled(alarm), at, `${state} ${isNew(alarm) ? "New" : "Seen"}`];
+          return { key: alarm.key, by, row: (
+            <>
               <tr className={`alarm ${isNew(alarm) ? "new" : ""} ${opened ? "open" : ""}`}>
                 <td>
                   <span className={`chip level ${priority.toLowerCase()}`}>{PRIORITY_NAMES[priority]}</span>
@@ -148,7 +150,7 @@ export function AlarmsPage({ site, onMap, sound, setSound }: Props) {
                 </td>
                 <td>{at || "–"}</td>
                 <td>
-                  {stands(alarm) ? "Stands" : onlyHappened(alarm) ? "Happened once" : "Over"}
+                  {state}
                   <small className="told">{alarm.acknowledged ? `Seen by ${alarm.acknowledged.operator}` : "New"}</small>
                 </td>
                 <td className="actions">
@@ -220,10 +222,10 @@ export function AlarmsPage({ site, onMap, sound, setSound }: Props) {
                   </td>
                 </tr>
               )}
-            </Fragment>
-          );
+            </>
+          ) };
         })}
-      </Table>
+      />
     </div>
   );
 }
@@ -246,9 +248,8 @@ function History({ site, roads, words, tabs, search }: HistoryProps) {
         {search}
         <p>What the server that answers has told since it started, the newest first.</p>
       </div>
-      <Table heads={["Time", "Kind", "What happened", "Signs", "Plan"]} none="Nothing yet.">
-        {found.slice(0, 200).map((alarm) => (
-          <tr key={alarm.number}>
+      <Table heads={["Time", "Kind", "What happened", "Signs", "Plan"]} none="Nothing yet." rows={found.slice(0, 200).map((alarm) => ({ key: String(alarm.number), by: [Number(alarm.atMs), called(alarm.kind), alarm.text, alarm.devices[0], alarm.planId], row: (
+          <tr>
             <td className="when">{clock(alarm.atMs)}</td>
             <td>
               <span className="chip">{called(alarm.kind)}</span>
@@ -260,8 +261,7 @@ function History({ site, roads, words, tabs, search }: HistoryProps) {
             </td>
             <td>{alarm.planId || "–"}</td>
           </tr>
-        ))}
-      </Table>
+        ) }))} />
     </div>
   );
 }

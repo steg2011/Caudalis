@@ -1,10 +1,10 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use caudalis_api::{GroupChange, Site};
 use caudalis_core::{Dispatch, SiteCore};
-use caudalis_fp_agent::DeviceKind;
 use caudalis_host::{Clock, random};
 use caudalis_node::{NodeEvent, Stopped};
 use caudalis_noded::regroup;
@@ -14,7 +14,7 @@ use caudalis_sim::{ADELAIDE_ROAD, Endpoint, Event, LinkProfile, SimLogDisk, Worl
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::cameras::{PLUGIN, Wish};
-use crate::controllers::{Controllers, Protocol};
+use crate::controllers::{Controllers, Protocol, controller_of};
 use crate::faults::{Faults, NotDone};
 use crate::loops::Units;
 
@@ -27,8 +27,8 @@ const BEHIND: Duration = Duration::from_secs(5);
 /// How long the platform takes to choose who has control, to hear of every sign, and to say who drives those that
 /// several field processors could drive (ADR 0022).
 const SETTLE: Duration = Duration::from_secs(110);
-/// How many field processors on each side could take over the signs of one.
-const NEIGHBOURS: usize = 2;
+/// One sign in so many is on a serial line of its cabinet (spec 046, A1).
+const SERIAL: usize = 10;
 
 type Action = Box<dyn FnOnce(&mut Stage) + Send>;
 
@@ -99,10 +99,13 @@ impl Demo {
             let settled = clock.now().wall.as_millis();
             config.start =
                 Timestamp::from_millis(settled.saturating_sub(SETTLE.as_millis() as u64));
-            share_with_neighbours(&mut config);
+            let serial = serial(&config);
+            let canary = config.road.canary.clone();
+            config = config
+                .on_the_network(|sign| !serial.contains(sign) && Some(sign) != canary.as_ref());
             let version = config.road.version;
             let mut world = World::new(config.clone(), random());
-            let controllers = Controllers::connect(&mut world, &clock, protocol);
+            let controllers = Controllers::connect(&mut world, &clock, protocol, &serial);
             let units = Units::connect(&mut world, &config.road);
             for (field, signs) in &config.fields {
                 let guests = config.guests.get(field).into_iter().flatten();
@@ -239,32 +242,38 @@ impl Demo {
     }
 }
 
-/// Puts the speed signs and the message signs on the network, where the next field processors along the road
-/// can drive them too. Lane signs stay wired, and so do detectors. Nobody has published how the real ones are connected.
-fn share_with_neighbours(config: &mut WorldConfig) {
+/// The signs that are on a serial line, about one in ten, spread over the road. All others are on the network, where any field
+/// processor can drive them. The owner gave the share. Which ones they are is made up.
+fn serial(config: &WorldConfig) -> BTreeSet<DeviceId> {
     let number = |field: &FieldProcessorId| {
         let digits = field
             .as_str()
             .trim_start_matches(|c: char| !c.is_ascii_digit());
         digits.parse::<u32>().unwrap_or(u32::MAX)
     };
-    let mut fields: Vec<_> = config.fields.keys().cloned().collect();
-    fields.sort_by_key(number);
-    let canary = config.road.canary.clone();
-    for (at, field) in fields.iter().enumerate() {
-        let near = at.saturating_sub(NEIGHBOURS)..(at + NEIGHBOURS + 1).min(fields.len());
-        let others = near
-            .filter(|other| *other != at)
-            .filter_map(|other| fields.get(other));
-        let signs = others
-            .filter_map(|other| config.fields.get(other))
-            .flatten();
-        let networked = signs.filter(|(sign, device)| {
-            device.kind != DeviceKind::Lane && Some(*sign) != canary.as_ref()
-        });
-        let guests = networked.map(|(sign, _)| sign.clone()).collect();
-        config.guests.insert(field.clone(), guests);
+    let mut fields: Vec<_> = config.fields.iter().collect();
+    fields.sort_by_key(|(field, _)| number(field));
+    let (mut serial, mut seen) = (BTreeSet::new(), 0);
+    for (_, signs) in fields {
+        let mut controllers: BTreeMap<&str, Vec<&DeviceId>> = BTreeMap::new();
+        let signs = signs
+            .iter()
+            .filter(|(sign, _)| config.road.canary.as_ref() != Some(*sign));
+        for (sign, device) in signs {
+            let of = controllers
+                .entry(controller_of(sign, device.kind))
+                .or_default();
+            of.push(sign);
+        }
+        // A controller has one line, whatever is on it.
+        for signs in controllers.into_values() {
+            seen += signs.len();
+            if (serial.len() + signs.len()) * SERIAL <= seen {
+                serial.extend(signs.into_iter().cloned());
+            }
+        }
     }
+    serial
 }
 
 /// Keeps the simulation at the time of the clock, until nobody can ask for anything any more.
@@ -345,5 +354,56 @@ impl Site for Demo {
     ) -> Result<GroupChange, Stopped> {
         self.on(move |stage| stage.change_group(&signs, by_distance))
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// Spec 046, AC6.
+    #[test]
+    fn inv_08_every_sign_on_the_network_finds_another_field_processor() {
+        let config = WorldConfig::adelaide(LinkProfile::steady(10));
+        let serial = serial(&config);
+        let signs: Vec<_> = config.fields.values().flat_map(BTreeMap::keys).collect();
+        let share = serial.len() * 100 / (signs.len() - 1);
+        assert!((8..=10).contains(&share), "{share} %");
+        let canary = config.road.canary.clone();
+        let config =
+            config.on_the_network(|sign| !serial.contains(sign) && Some(sign) != canary.as_ref());
+        // Whichever is off, the others have room.
+        let most = config.most as usize;
+        for off in config.fields.keys() {
+            let others = config.fields.iter().filter(|(field, _)| *field != off);
+            let room = others.map(|(_, signs)| most.saturating_sub(signs.len()));
+            assert!(room.sum::<usize>() >= config.fields[off].len(), "{off}");
+        }
+        let first = FieldProcessorId::new("fp1");
+        let own: Vec<_> = config.fields[&first].keys().cloned().collect();
+        let clock: Arc<dyn Clock> = Arc::new(caudalis_host::SystemClock::new().unwrap());
+        let mut world = World::new(config.clone(), 1);
+        let _rigs = Controllers::connect(&mut world, &clock, Protocol::Rta, &serial);
+        world.run_for(SETTLE);
+        world.stop_field(&Endpoint::new("fp1"));
+        world.run_for(Duration::from_secs(110));
+        let fields = world.field_names();
+        // The signs over the lanes at one place have one controller, and that one field processor (A10).
+        let mut drivers: BTreeMap<&str, BTreeSet<&Endpoint>> = BTreeMap::new();
+        for (sign, device) in &config.fields[&first] {
+            let by = fields.iter().filter(|field| world.drives(field, sign));
+            let controller = controller_of(sign, device.kind);
+            drivers.entry(controller).or_default().extend(by);
+        }
+        for (controller, by) in drivers {
+            assert!(by.len() <= 1, "{controller}: {by:?}");
+        }
+        for sign in own {
+            let driven = fields.iter().any(|field| world.drives(field, &sign));
+            let stays = serial.contains(&sign) || Some(&sign) == canary.as_ref();
+            assert_eq!(driven, !stays, "{sign}");
+        }
     }
 }

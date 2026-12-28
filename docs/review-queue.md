@@ -685,3 +685,18 @@ value it takes one from the configuration.
 - **Needs an installation step:** the rights on the buses for `plugin.PLUGIN.seen` and `driver.DRIVER.measured`. `caudalis-node bus-users` and
   `caudalis-fp-agent bus-users` write them.
 - **Read first:** `crates/core/src/detectors.rs`, `crates/core/src/site/detected.rs`, then `plugins/cascade/src/watch.rs`.
+
+## Signs on any field processor, and pages that show it, spec 046 and ADR 0024
+
+- **Added:** each sign on the network can go to any field processor that has room, prefers the one that an administrator chose, and is tried elsewhere if its
+  controller does not answer. The page of signs shows details of each. Tables are sorted by a click on a heading. The map has a filter, shows signs that act together
+  as one, and marks what an operator has set.
+- **Accept or change:** ADR 0024 is Proposed.
+- **Approved** by the owner on 28 December 2026: the new kind of entry `Placement` in the event log.
+- **Confirm, provisional:** 046 A4. A controller is tried elsewhere after 30 s without an answer, by three field processors at most.
+- **Confirm:** 046 A3. An order by an administrator moves a sign at once, also with a plan on it.
+- **Made up:** which signs of the demonstration are on a serial line, and all addresses.
+- **Not there yet:** a serial line in a driver, and the maker, model and firmware of a sign.
+- **Needs an installation step:** the rights on the buses for `node.NODE.signs`, `field.FP.signs` and `driver.DRIVER.signs`. `caudalis-node bus-users` and
+  `caudalis-fp-agent bus-users` write them.
+- **Read first:** `crates/core/src/holders.rs`, `crates/core/src/site/hold.rs`, then `crates/sim/tests/sharing.rs`.

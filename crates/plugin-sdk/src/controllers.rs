@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use caudalis_host::Clock;
 use caudalis_proto::field::OutputValue;
+use caudalis_proto::sign::SignLink;
 use caudalis_proto::{DeviceId, Uptime};
 
 use crate::{Driver, Refused, Sign};
@@ -52,13 +53,18 @@ pub trait Controller {
     /// Every sign, as the controller last said.
     fn signs(&self) -> Vec<Sign>;
 
+    /// How it talks to each sign, and whether the controller answers (ADR 0024).
+    fn links(&self) -> Vec<SignLink> {
+        Vec::new()
+    }
+
     /// Gives up the connection and forgets everything about the controller, because the driver of another
     /// field processor may talk to it from now on. A later call begins anew.
     fn leave(&mut self);
 }
 
-/// The signs of one controller, as its thread last knew them.
-type View = Arc<Mutex<Vec<Sign>>>;
+/// The signs of one controller and the way to them, as its thread last knew them.
+type View = Arc<Mutex<(Vec<Sign>, Vec<SignLink>)>>;
 
 /// Drives many controllers, each on a thread of its own, so that one that hangs holds up no other.
 pub struct Controllers {
@@ -85,7 +91,7 @@ impl Controllers {
             driver
                 .signs
                 .extend(devices.map(|device| (device, requests.clone())));
-            let view = View::new(Mutex::new(signs));
+            let view = View::new(Mutex::new((signs, controller.links())));
             driver.views.push(view.clone());
             let clock = clock.clone();
             std::thread::Builder::new()
@@ -136,7 +142,8 @@ fn run<C: Controller>(mut controller: C, inbox: &Receiver<Told>, view: &View, cl
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        *view.lock().unwrap_or_else(PoisonError::into_inner) = controller.signs();
+        let known = (controller.signs(), controller.links());
+        *view.lock().unwrap_or_else(PoisonError::into_inner) = known;
         if let Some((reply, result)) = reply {
             // It may have given up.
             let _ = reply.send(result);
@@ -163,7 +170,7 @@ impl Driver for Controllers {
     fn attend(&mut self, devices: &BTreeSet<DeviceId>) {
         // A controller with several signs is needed as long as one of them is.
         for view in &self.views {
-            let signs = view.lock().unwrap_or_else(PoisonError::into_inner);
+            let (signs, _) = &*view.lock().unwrap_or_else(PoisonError::into_inner);
             let needed = signs.iter().any(|sign| devices.contains(&sign.device));
             if let Some(to) = signs.first().and_then(|sign| self.signs.get(&sign.device)) {
                 // It is gone only if the driver is.
@@ -175,7 +182,20 @@ impl Driver for Controllers {
     fn signs(&mut self) -> Vec<Sign> {
         let views = self.views.iter();
         views
-            .flat_map(|view| view.lock().unwrap_or_else(PoisonError::into_inner).clone())
+            .flat_map(|view| {
+                let known = view.lock().unwrap_or_else(PoisonError::into_inner);
+                known.0.clone()
+            })
+            .collect()
+    }
+
+    fn links(&mut self) -> Vec<SignLink> {
+        let views = self.views.iter();
+        views
+            .flat_map(|view| {
+                let known = view.lock().unwrap_or_else(PoisonError::into_inner);
+                known.1.clone()
+            })
             .collect()
     }
 }

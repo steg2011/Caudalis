@@ -2,7 +2,7 @@
 
 import type { Corridor, Proposal, WorkedSign, Working } from "./api";
 import { gantryKey } from "./RoadMap";
-import { Face, type Signs } from "./faces";
+import { Face, Together, type Signs } from "./faces";
 import { type Line, exitAfter } from "./geometry";
 import { distance, normalAt, signsOf, why, worthShowing } from "./words";
 
@@ -72,13 +72,9 @@ export function Strip({ working, proposal, corridors, map, names, at, signs, sel
                             ))}
                           </span>
                         )}
-                        <span className="pair">
-                          {gantry.speeds
-                            .filter(({ deviceId }) => has(deviceId))
-                            .map(({ deviceId }) => (
-                              <Face key={deviceId} id={deviceId} kind="speed" shown={signs(deviceId)} />
-                            ))}
-                        </span>
+                        {gantry.speeds.some(({ deviceId }) => has(deviceId)) && (
+                          <Together ids={gantry.speeds.map((sign) => sign.deviceId).filter(has)} signs={signs} />
+                        )}
                         {gantry.message && has(gantry.message) && (
                           <Face id={gantry.message} kind="message" shown={signs(gantry.message)} />
                         )}

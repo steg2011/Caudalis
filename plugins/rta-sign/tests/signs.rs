@@ -245,6 +245,32 @@ fn a_controller_that_restarts() {
     bench.show("speed1", &speed(60)).unwrap();
 }
 
+/// Spec 046, AC5.
+#[test]
+fn what_the_signs_are() {
+    let mut bench = Bench::new();
+    bench.poll().unwrap();
+    let links = bench.station.links();
+    let ids: BTreeSet<_> = links.iter().map(|link| link.device_id.as_str()).collect();
+    assert_eq!(ids, SIGNS.into());
+    let message = links.iter().find(|link| link.device_id == "message1");
+    let speed = links.iter().find(|link| link.device_id == "speed1");
+    let (message, speed) = (message.unwrap(), speed.unwrap());
+    assert!(message.characters && !speed.characters);
+    assert!(speed.rows > 0 && speed.columns > 0);
+    assert!(speed.address.contains(", sign 3"), "{}", speed.address);
+    assert!(
+        links
+            .iter()
+            .all(|link| link.protocol == "RTA" && link.answers)
+    );
+
+    bench.station.line().gone = true;
+    assert!(bench.poll().is_err());
+    bench.clock.pass(Duration::from_secs(3));
+    assert!(bench.station.links().iter().all(|link| !link.answers));
+}
+
 /// Spec 039, A8.
 #[test]
 fn faults_of_a_sign() {

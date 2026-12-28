@@ -5,7 +5,7 @@ import type { Site } from "./App";
 import type { Place } from "./api";
 import { CAMERA_STATES, type CameraState, LOOPS_STATES, type LoopsState, cameraState, loopsState, sight } from "./detectors";
 import type { Request } from "./Operations";
-import { Table } from "./pages";
+import { Table } from "./Table";
 import { distance, lasting, percent } from "./words";
 
 const LOOKS: Record<CameraState | LoopsState, string> = {
@@ -76,9 +76,17 @@ export function DetectorsPage({ site, onMap }: { site: Site; onMap: (request: Re
           </p>
         ))}
       {loops ? (
-        <Table heads={["Station", "Where", "State", "Speed", "Vehicles in 10 s", "Occupied", "Measured", "Field processor", ""]} none="No road loops are like that.">
-          {stations.map((one) => (
-            <tr key={one.stationId}>
+        <Table heads={["Station", "Where", "State", "Speed", "Vehicles in 10 s", "Occupied", "Measured", "Field processor", ""]} none="No road loops are like that." rows={stations.map((one) => ({ key: one.stationId, by: [
+            one.stationId,
+            `${names(one.corridor)} ${one.positionM}`,
+            LOOPS_STATES[one.state],
+            one.last && one.last.vehicles > 0 ? one.last.speedKmh : undefined,
+            one.last?.vehicles,
+            one.last?.occupancyPermille,
+            one.last ? Number(one.heardMsAgo) : undefined,
+            one.fieldProcessorId,
+          ], row: (
+            <tr>
               <td className="when">
                 <b>{one.stationId}</b>
               </td>
@@ -96,12 +104,16 @@ export function DetectorsPage({ site, onMap }: { site: Site; onMap: (request: Re
               <td>{one.fieldProcessorId || "–"}</td>
               <td className="actions">{show(one.stationId, one)}</td>
             </tr>
-          ))}
-        </Table>
+          ) }))} />
       ) : (
-        <Table heads={["Camera", "Where", "State", "What it sees", "Read by", ""]} none={detectors.cameras.length === 0 ? "No integration has told of cameras." : "No camera is like that."}>
-          {cameras.map((one) => (
-            <tr key={`${one.source} ${one.cameraId}`}>
+        <Table heads={["Camera", "Where", "State", "What it sees", "Read by", ""]} none={detectors.cameras.length === 0 ? "No integration has told of cameras." : "No camera is like that."} rows={cameras.map((one) => ({ key: `${one.source} ${one.cameraId}`, by: [
+            one.cameraId,
+            `${names(one.corridor)} ${one.positionM}`,
+            CAMERA_STATES[one.state],
+            one.state === "unknown" ? undefined : one.detections.map(sight).join(", "),
+            one.source,
+          ], row: (
+            <tr>
               <td className="when">
                 <b>{one.cameraId}</b>
               </td>
@@ -115,8 +127,7 @@ export function DetectorsPage({ site, onMap }: { site: Site; onMap: (request: Re
               <td>{one.source}</td>
               <td className="actions">{show(one.cameraId, one)}</td>
             </tr>
-          ))}
-        </Table>
+          ) }))} />
       )}
     </div>
   );

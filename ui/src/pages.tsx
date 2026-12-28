@@ -1,42 +1,13 @@
 // The pages with tables.
 
-import { Fragment, type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 import { type Site, useEvery } from "./App";
 import type { Corridor, SiteNode } from "./api";
-import { Face } from "./faces";
-import { type Line, METRES_NEAR, along } from "./geometry";
+import { type Line, along } from "./geometry";
 import { type Request, progressText } from "./Operations";
-import { Override } from "./Override";
 import { lanesAt, stretches } from "./road";
-import { BY_NAMES, HEALTH_NAMES, KIND_NAMES, type Kind, type Sign, around, health, requested } from "./signs";
-import { distance, kindName, lanesBlocked, lasting, normalAt, said, sentence } from "./words";
-
-export function Table({ heads, children, none }: { heads: string[]; children: ReactNode[]; none: string }) {
-  return (
-    <div className="scroll">
-      <table>
-        <thead>
-          <tr>
-            {heads.map((head) => (
-              <th key={head}>{head}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {children.length > 0 ? (
-            children
-          ) : (
-            <tr>
-              <td colSpan={heads.length} className="empty">
-                {none}
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
-}
+import { type Row, Table } from "./Table";
+import { distance, kindName, lanesBlocked, lasting, normalAt, sentence } from "./words";
 
 /** Runs what somebody asked for, and tells what came of it. */
 export function useAction(site: Site) {
@@ -46,8 +17,8 @@ export function useAction(site: Site) {
     setBusy(true);
     setNote("");
     try {
-      await action();
-      setNote(done);
+      const told = await action();
+      setNote(typeof told === "string" ? told : done);
     } catch (error) {
       setNote(`Not done: ${(error as Error).message}`);
     }
@@ -60,190 +31,6 @@ export function useAction(site: Site) {
     </p>
   );
   return { busy, act, note: shown };
-}
-
-type Show = "all" | "problems" | "hand" | "plan";
-
-export function SignsPage({ site, find: first }: { site: Site; find: string }) {
-  const [find, setFind] = useState(first);
-  const [kind, setKind] = useState<Kind | "">("");
-  const [show, setShow] = useState<Show>("all");
-  const [open, setOpen] = useState<{ id: string; what: "hand" | "group" }>();
-  const toggle = (id: string, what: "hand" | "group") =>
-    setOpen(open?.id === id && open.what === what ? undefined : { id, what });
-  const devices = new Map(site.view.devices.map((d) => [d.report?.deviceId ?? "", d]));
-  const cabinetOf = new Map(site.cabinets.flatMap((c) => c.devices.map((id) => [id, c.fieldProcessorId])));
-  const rows = [...site.signs.values()].map((sign) => {
-    const device = devices.get(sign.id);
-    return { sign, device, cabinet: cabinetOf.get(sign.id) ?? "–", wants: requested(device, sign), state: health(device, sign) };
-  });
-  const shows: Record<Show, (row: (typeof rows)[number]) => boolean> = {
-    all: () => true,
-    problems: (row) => row.state !== "ok",
-    hand: (row) => row.wants.by === "operator" || row.wants.by === "cabinet",
-    plan: (row) => row.wants.by === "plan",
-  };
-  const words = find.trim().toLowerCase();
-  const seen = rows.filter(
-    (row) =>
-      shows[show](row) &&
-      (kind === "" || row.sign.kind === kind) &&
-      `${row.sign.id} ${row.cabinet} ${site.names(row.sign.corridor.id)}`.toLowerCase().includes(words),
-  );
-  const tab = (id: Show, name: string) => (
-    <button key={id} type="button" aria-pressed={show === id} onClick={() => setShow(id)}>
-      {name} <small>{rows.filter(shows[id]).length}</small>
-    </button>
-  );
-  return (
-    <div className="content">
-      <div className="filters">
-        {tab("all", "All")}
-        {tab("problems", "Problems")}
-        {tab("hand", "Set by hand")}
-        {tab("plan", "In a plan")}
-        <select aria-label="Type" value={kind} onChange={(event) => setKind(event.target.value as Kind | "")}>
-          <option value="">Every type</option>
-          {Object.entries(KIND_NAMES).map(([id, name]) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </select>
-        <input
-          type="search"
-          placeholder="Find a sign, road or field processor"
-          aria-label="Find"
-          value={find}
-          onChange={(event) => setFind(event.target.value)}
-        />
-      </div>
-      <Table
-        heads={["Sign", "Type", "Place", "Acts together with", "Field processor", "Requested", "By", "Shows now", "State", ""]}
-        none="No sign is like that."
-      >
-        {seen.map(({ sign, device, cabinet, wants, state }) => (
-          <Fragment key={sign.id}>
-            <tr className={open?.id === sign.id ? "open" : ""}>
-              <td>
-                <b>{sign.id}</b>
-              </td>
-              <td>
-                {KIND_NAMES[sign.kind]}
-                {sign.lane && <small> lane {sign.lane}</small>}
-              </td>
-              <td>
-                {distance(sign.positionM)} <small>{site.names(sign.corridor.id)}</small>
-              </td>
-              <td>
-                {sign.group.filter((id) => id !== sign.id).join(", ") || "–"}
-                {sign.byHand && <small> set by hand</small>}
-              </td>
-              <td>{cabinet}</td>
-              <td>{said(wants.value)}</td>
-              <td>
-                <span className={`chip ${wants.by}`}>{BY_NAMES[wants.by]}</span>
-              </td>
-              <td>
-                <Face
-                  id={sign.id}
-                  kind={sign.kind}
-                  shown={{ value: device?.report?.output, dark: state === "fault" || state === "silent" }}
-                />
-              </td>
-              <td>
-                <span className={`chip ${state === "ok" ? "ok" : state === "changing" ? "wait" : "bad"}`} title={device?.report?.refusal?.reason}>
-                  {HEALTH_NAMES[state]}
-                </span>
-              </td>
-              <td className="actions">
-                {sign.kind === "speed" && (
-                  <button type="button" aria-expanded={open?.id === sign.id && open.what === "group"} onClick={() => toggle(sign.id, "group")}>
-                    Group
-                  </button>
-                )}
-                <button type="button" aria-expanded={open?.id === sign.id && open.what === "hand"} onClick={() => toggle(sign.id, "hand")}>
-                  Set by hand
-                </button>
-              </td>
-            </tr>
-            {open?.id === sign.id && (
-              <tr className="open">
-                <td colSpan={10}>
-                  {open.what === "group" ? (
-                    <GroupEditor key={sign.group.join()} site={site} sign={sign} />
-                  ) : (
-                    <Override site={site} sign={sign} />
-                  )}
-                </td>
-              </tr>
-            )}
-          </Fragment>
-        ))}
-      </Table>
-    </div>
-  );
-}
-
-/** Which speed signs act together with this one (spec 036). */
-function GroupEditor({ site, sign }: { site: Site; sign: Sign }) {
-  const [together, setTogether] = useState(sign.group);
-  const { busy, act, note } = useAction(site);
-  const near = around(site.signs, sign).filter(
-    (other, i) => together.includes(other.id) || (i < 8 && Math.abs(other.positionM - sign.positionM) <= METRES_NEAR),
-  );
-  const chosen = [sign, ...near].filter((other) => together.includes(other.id)).sort((a, b) => a.positionM - b.positionM);
-  const ids = chosen.map((other) => other.id);
-  const changed = ids.length !== sign.group.length || ids.some((id) => !sign.group.includes(id));
-  if (!site.road.canChangeGroups) {
-    return (
-      <div className="override">
-        <p>
-          The servers of this installation cannot write a version of the road themselves. An administrator changes a group
-          with this command, which makes a new version. <code>ungroup</code> goes back to the distance.
-        </p>
-        <code>caudalis config group {sign.group.join(" ")}</code>
-      </div>
-    );
-  }
-  return (
-    <div className="override">
-      <p>
-        Signs that act together are given the same limit by every plan. Each is still a device of its own. These are the
-        nearest on {site.names(sign.corridor.id)}. Only an administrator can change this, and plans in force stay as they are.
-      </p>
-      <div className="picker" role="group" aria-label={`Signs that act together with ${sign.id}`}>
-        {near.map((other) => {
-          const away = other.positionM - sign.positionM;
-          return (
-            <label key={other.id} className="check">
-              <input
-                type="checkbox"
-                checked={together.includes(other.id)}
-                onChange={(event) =>
-                  setTogether(event.target.checked ? [...together, other.id] : together.filter((id) => id !== other.id))
-                }
-              />{" "}
-              {other.id}{" "}
-              <small>
-                {away === 0 ? "at the same place" : `${distance(Math.abs(away))} ${away < 0 ? "before" : "after"}`}
-              </small>
-            </label>
-          );
-        })}
-        {near.length === 0 && <span>No other speed sign is within {distance(METRES_NEAR)}.</span>}
-      </div>
-      <div className="do">
-        <button type="button" className="main" disabled={busy || !changed} onClick={() => void act(() => site.api.setGroup(ids))}>
-          {ids.length > 1 ? `Group ${ids.join(" + ")}` : `${sign.id} acts alone`}
-        </button>
-        <button type="button" disabled={busy || !sign.byHand} onClick={() => void act(() => site.api.setGroup([sign.id], true))}>
-          Go back to the distance
-        </button>
-      </div>
-      {note}
-    </div>
-  );
 }
 
 export function ServersPage({ site }: { site: Site }) {
@@ -323,32 +110,35 @@ export function ServersPage({ site }: { site: Site }) {
         </section>
       )}
       {note}
-      <Table heads={["Server", "Site", "Role", "Last heard", "Event log", "Release", "Road version", "State"]} none="Loading…">
-        {nodes.map((node) => {
+      <Table heads={["Server", "Site", "Role", "Last heard", "Event log", "Release", "Road version", "State"]} none="Loading…" rows={nodes.map((node) => {
           const here = node.answers || heard(node);
           const controls = node.answers && status?.inControl;
-          return (
-            <tr key={node.nodeId}>
+          const role = !here ? "–" : controls ? "In control" : "Standby";
+          const log = !here ? "–" : node.complete ? "Complete" : "Catching up";
+          const state = !here ? "Not heard" : node.ready ? "Ready" : "Not ready";
+          const ago = node.heardMsAgo === undefined ? undefined : Number(node.heardMsAgo);
+          const by = [node.nodeId, node.siteId, role, ago, log, node.release, node.roadVersion, state];
+          return { key: node.nodeId, by, row: (
+            <tr>
               <td>
                 <b>{node.nodeId}</b> {node.answers && <small>answers you</small>}
               </td>
               <td>{node.siteId.toUpperCase()}</td>
-              <td>{!here ? "–" : controls ? "In control" : "Standby"}</td>
+              <td>{role}</td>
               <td>{node.heardMsAgo === undefined ? "Never" : lasting(Number(node.heardMsAgo))}</td>
-              <td>{!here ? "–" : node.complete ? "Complete" : "Catching up"}</td>
+              <td>{log}</td>
               <td>{node.release || "–"}</td>
               <td>
                 {node.roadVersion} {node.roadProblem && <span className="error">{node.roadProblem}</span>}
               </td>
               <td>
                 <span className={!here ? "chip bad" : node.ready ? "chip ok" : "chip wait"}>
-                  {!here ? "Not heard" : node.ready ? "Ready" : "Not ready"}
+                  {state}
                 </span>
               </td>
             </tr>
-          );
-        })}
-      </Table>
+          ) };
+        })} />
     </div>
   );
 }
@@ -374,10 +164,16 @@ export function IncidentsPage({ site, onMap }: { site: Site; onMap: (request: Re
         A new incident begins with a click on the <a href="#/operations">map</a>.
       </p>
       {note}
-      <Table heads={["Incident", "Place", "Lanes", "Plan", "Signs", "Progress", ""]} none="Nothing has happened.">
-        {[
-          ...rows.map(({ corridor, incident, entry }) => (
-            <tr key={`${incident.incidentId} ${entry?.plan?.planId}`}>
+      <Table heads={["Incident", "Place", "Lanes", "Plan", "Signs", "Progress", ""]} none="Nothing has happened." rows={[
+          ...rows.map(({ corridor, incident, entry }): Row => ({ key: `${incident.incidentId} ${entry?.plan?.planId}`, by: [
+            kindName(incident.kind),
+            `${names(corridor)} ${incident.positionM}`,
+            incident.blockedLanes.length,
+            entry?.plan?.planId,
+            entry?.plan?.signs.length ?? 0,
+            entry ? progressText(entry) : "No sign shows it.",
+          ], row: (
+            <tr>
               <td>
                 <b>{kindName(incident.kind)}</b>
               </td>
@@ -407,9 +203,9 @@ export function IncidentsPage({ site, onMap }: { site: Site; onMap: (request: Re
                 )}
               </td>
             </tr>
-          )),
-          ...lonely.map((entry) => (
-            <tr key={entry.plan?.planId}>
+          ) })),
+          ...lonely.map((entry): Row => ({ key: entry.plan?.planId ?? "", by: [undefined, undefined, undefined, entry.plan?.planId, entry.plan?.signs.length, progressText(entry)], row: (
+            <tr>
               <td colSpan={3}>Nobody knows any more what this plan was made for.</td>
               <td>{entry.plan?.planId}</td>
               <td>{entry.plan?.signs.length}</td>
@@ -420,9 +216,8 @@ export function IncidentsPage({ site, onMap }: { site: Site; onMap: (request: Re
                 </button>
               </td>
             </tr>
-          )),
-        ]}
-      </Table>
+          ) })),
+        ]} />
     </div>
   );
 }
@@ -591,27 +386,31 @@ export function RoadPage({ site, onMap }: { site: Site; onMap: (request: Request
       <Table
         heads={["Road", "From and to", "Length", "Lanes", "Usual limits", "Speed signs", "Lane signs", "Message signs", ""]}
         none="There is no road."
-      >
-        {inOrder.flatMap(([name, corridors]) => {
+        rows={inOrder.map(([name, corridors]) => {
           const ids = new Set(corridors.map(({ corridor }) => corridor.id));
           const isRamp = (corridor: Corridor) => ids.has(touches(corridor)?.corridor ?? "");
           const ways = corridors.filter(({ corridor }) => !isRamp(corridor));
           const rampsOf = (id: string) =>
             corridors.map(({ corridor }) => corridor).filter((ramp) => isRamp(ramp) && wayOf(ramp) === id);
           const wholes = ways.map(({ corridor }) => wholeOf(corridor));
-          return [
+          const lengthM = Math.max(...wholes.map(({ fromM, toM }) => toM - fromM));
+          const parts = corridors.map(({ corridor }) => wholeOf(corridor));
+          const most = (values: number[]) => Math.max(...values);
+          const lanes = most(parts.flatMap(({ corridor, fromM, toM }) => stretches(corridor, fromM, toM).map((part) => part.lanes)));
+          const limit = most(corridors.flatMap(({ corridor }) => [corridor.normalKmh, ...corridor.limits.map((one) => one.kmh)]));
+          const gantries = corridors.flatMap(({ corridor }) => corridor.gantries);
+          const count = (of: (gantry: Corridor["gantries"][number]) => number) => gantries.reduce((all, one) => all + of(one), 0);
+          const by = [name, undefined, lengthM, lanes, limit, count((g) => g.speeds.length), count((g) => g.lanes.length), count((g) => (g.message ? 1 : 0))];
+          return { key: name, by, row: [
             <tr key={name} className="road-row">
               <td>{folder(name, name, ways.length === 2 ? "both carriageways" : `${ways.length} carriageways`)}</td>
-              <PartCells
-                parts={corridors.map(({ corridor }) => wholeOf(corridor))}
-                longM={Math.max(...wholes.map(({ fromM, toM }) => toM - fromM))}
-              />
+              <PartCells parts={parts} longM={lengthM} />
               {show(name, wholes)}
             </tr>,
             ...(closed.has(name) ? [] : ways.flatMap(({ corridor, line }) => rowsOf(corridor, line, rampsOf(corridor.id)))),
-          ];
+          ] };
         })}
-      </Table>
+      />
     </div>
   );
 }

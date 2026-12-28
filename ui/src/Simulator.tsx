@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { Controller } from "./Controller";
 import { useEvery } from "./App";
 import { type Part, type Simulation, type Traffic, repairAll, setFault, setTraffic, simulation, traffic } from "./api";
+import { Table } from "./Table";
 import { TrafficFaults, changes } from "./TrafficFaults";
 
 const FAULTS: Record<string, string> = {
@@ -11,6 +12,7 @@ const FAULTS: Record<string, string> = {
   bus: "Message bus stopped",
   disk: "Disk full",
   cut: "Cut",
+  network: "No way to signs on the network",
   dark: "Dark",
   refuses: "Refuses changes",
   local: "Set at the cabinet",
@@ -115,21 +117,15 @@ export function Simulator() {
               )}
             </h3>
             <p>{about}</p>
-            <div className={kind === "sign" ? "scroll tall" : "scroll"}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>{kind === "link" ? "Connects" : kind === "sign" ? "Field processor" : "Where"}</th>
-                    <th>State</th>
-                    <th className="end">Break it</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shown.map((part) => {
-                    const bad = part.faults.some((fault) => fault.active);
-                    return (
-                      <tr key={part.name}>
+            <Table
+              tall={kind === "sign"}
+              heads={["Name", kind === "link" ? "Connects" : kind === "sign" ? "Field processor" : "Where", "State", "Break it"]}
+              none="No sign is like that."
+              rows={shown.map((part) => {
+                const bad = part.faults.some((fault) => fault.active);
+                const state = bad ? "Broken" : "Works";
+                return { key: part.name, by: [part.name, part.place, state], row: (
+                      <tr>
                         <td>
                           {kind === "sign" ? (
                             <button type="button" className="link" onClick={() => setOpen(part.name)}>
@@ -141,7 +137,7 @@ export function Simulator() {
                         </td>
                         <td>{part.place}</td>
                         <td>
-                          <span className={bad ? "chip bad" : "chip ok"}>{bad ? "Broken" : "Works"}</span>
+                          <span className={bad ? "chip bad" : "chip ok"}>{state}</span>
                         </td>
                         <td className="actions">
                           {part.faults.map((fault) => (
@@ -157,11 +153,9 @@ export function Simulator() {
                           ))}
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                ) };
+              })}
+            />
           </section>
         );
       })}

@@ -23,6 +23,7 @@ use caudalis_proto::log::{Overridden, PeerMessage};
 use caudalis_proto::manage::{FieldOrder, FieldOrderAnswer, Heard, MachineReport};
 use caudalis_proto::plugin::{LeaseAnswer, LeaseRequest, Seen};
 use caudalis_proto::share::{HoldAnswer, HoldRequest};
+use caudalis_proto::sign::FieldSigns;
 use caudalis_proto::{Bytes, DecodeError, FieldProcessorId, Message, NodeId, Now, SiteId, Uptime};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
@@ -96,6 +97,7 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
         subject::report,
         subject::telemetry,
         subject::hold,
+        subject::signs,
     ];
     let to_nodes = [
         subject::node_ack,
@@ -106,6 +108,7 @@ pub fn bus_users(config: &NodeConfig) -> Vec<BusUser> {
         subject::node_machine,
         subject::node_order_answer,
         subject::node_hold,
+        subject::node_signs,
     ];
     let nodes = config.nodes.keys().map(|node| {
         // Through this server a node reaches this one, and nobody else. Only its own node hears
@@ -175,6 +178,8 @@ fn own_subjects(id: &NodeId) -> Vec<String> {
         subject::node_hold(id),
         subject::node_held(id, "*"),
         subject::hold("*"),
+        subject::signs("*"),
+        subject::node_signs(id),
         subject::machine_report("*"),
         subject::field_order_answer("*"),
     ]
@@ -766,6 +771,10 @@ impl Node {
                 .map(|notes| self.core.on_alarm_notes(self.clock.now(), &notes)),
             (Some("node"), _, Some("hold")) => HoldRequest::decode(payload)
                 .map(|request| self.core.on_hold_request(self.clock.now(), &request)),
+            (Some("node"), _, Some("signs")) => FieldSigns::decode(payload).map(|signs| {
+                let signs = self.gateway.filter_signs(signs);
+                self.core.on_field_signs(self.clock.now().uptime, signs);
+            }),
             (Some("node"), _, Some("held")) => HoldAnswer::decode(payload).map(|answer| {
                 let now = self.clock.now().uptime;
                 if let Some(field) = self.gateway.on_held(now, &answer) {
@@ -817,6 +826,12 @@ impl Node {
                         // Only the node in control answers, and any other may be next.
                         for node in self.nodes.keys() {
                             self.send(node, subject::node_hold(node), &request);
+                        }
+                    }),
+                    "signs" => FieldSigns::decode(payload).map(|signs| {
+                        let signs = self.gateway.relay_signs(&field, signs);
+                        for node in self.nodes.keys() {
+                            self.send(node, subject::node_signs(node), &signs);
                         }
                     }),
                     "telemetry" => Telemetry::decode(payload).map(|telemetry| {

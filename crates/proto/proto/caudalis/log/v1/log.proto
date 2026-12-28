@@ -40,6 +40,8 @@ message Event {
     Incident incident = 6;
     Plan plan = 7;
     Override override = 8;
+    // Since spec 046.
+    Placement placement = 10;
   }
   // The operator who caused it, by the name in the configuration. Empty if nobody did.
   string operator = 9;
@@ -94,6 +96,14 @@ message PlanSign {
 message Override {
   string device_id = 1;
   caudalis.field.v1.OutputValue value = 2;
+}
+
+// Which field processor an administrator wants to drive a device that several could drive (ADR 0024). It does not
+// say which one does.
+message Placement {
+  string device_id = 1;
+  // Empty for the one that the installation gives it.
+  string field_processor_id = 2;
 }
 
 // What one core node sends another.

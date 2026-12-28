@@ -1,5 +1,6 @@
 //! One controller and its signs.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use std::time::Duration;
 use caudalis_host::Clock;
 use caudalis_plugin_sdk::{Controller, Refused, Sign};
 use caudalis_proto::field::OutputValue;
+use caudalis_proto::sign::SignLink;
 use caudalis_proto::{DeviceId, Uptime};
 use tracing::{info, warn};
 
@@ -133,7 +135,8 @@ pub struct Station<L> {
     session: Option<(u8, u8)>,
     frames: BTreeMap<u8, Stored>,
     uses: u64,
-    faces: Vec<Picture>,
+    /// Drawn when they are needed first. Most controllers may be driven from somewhere else (ADR 0022).
+    faces: OnceCell<Vec<Picture>>,
     /// The controller does not take the faces, so there is no use in going on.
     faces_refused: bool,
     /// The last status, and when it came.
@@ -147,7 +150,7 @@ impl<L: Line> Station<L> {
     /// Does nothing yet. [`StationConfig::check`] should have passed.
     pub fn new(config: StationConfig, line: L, clock: Arc<dyn Clock>) -> Self {
         Self {
-            faces: config.faces(),
+            faces: OnceCell::new(),
             config,
             line,
             clock,
@@ -165,6 +168,10 @@ impl<L: Line> Station<L> {
     /// The controller's side of the line, for tests and simulations.
     pub fn line(&mut self) -> &mut L {
         &mut self.line
+    }
+
+    fn faces(&self) -> &[Picture] {
+        self.faces.get_or_init(|| self.config.faces())
     }
 
     fn left(&self, until: Uptime) -> Duration {
@@ -267,7 +274,7 @@ impl<L: Line> Station<L> {
         let used = |frame: &u8| self.frames.get(frame).map_or(0, |stored| stored.used);
         let needed = |frame: &u8| {
             let stored = self.frames.get(frame).and_then(|s| s.picture.as_ref());
-            stored.is_some_and(|picture| self.faces.contains(picture))
+            stored.is_some_and(|picture| self.faces().contains(picture))
         };
         free.filter(|frame| !in_use.contains(frame) && !needed(frame))
             .min_by_key(used)
@@ -496,7 +503,7 @@ impl<L: Line> Controller for Station<L> {
             .filter_map(|s| s.picture.as_ref())
             .collect();
         let missing = self
-            .faces
+            .faces()
             .iter()
             .find(|face| !known.contains(face))
             .cloned();
@@ -516,6 +523,33 @@ impl<L: Line> Controller for Station<L> {
             }
             Err(_) => false,
         }
+    }
+
+    fn links(&self) -> Vec<SignLink> {
+        let now = self.clock.now().uptime;
+        let answers = self
+            .heard
+            .as_ref()
+            .is_some_and(|(at, _)| now.since(*at) < FRESH);
+        let links = self.config.signs.iter().map(|(device, sign)| {
+            let (rows, columns, characters) = sign.kind.extent();
+            let own = format!("address {}, sign {}", self.config.address, sign.number);
+            SignLink {
+                device_id: device.as_str().to_owned(),
+                protocol: "RTA".to_owned(),
+                address: match self.line.place().as_str() {
+                    "" => own,
+                    place => format!("{place}, {own}"),
+                },
+                rows,
+                columns,
+                characters,
+                answers,
+                controller: self.line.place(),
+                ..SignLink::default()
+            }
+        });
+        links.collect()
     }
 
     fn signs(&self) -> Vec<Sign> {

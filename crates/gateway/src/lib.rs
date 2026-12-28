@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use caudalis_proto::field::{AckResult, Command, CommandAck, StateReport, Telemetry};
 use caudalis_proto::share::{HoldAnswer, HoldRequest};
+use caudalis_proto::sign::FieldSigns;
 use caudalis_proto::{DeviceId, FieldProcessorId, Uptime};
 use tracing::warn;
 
@@ -190,6 +191,22 @@ impl Gateway {
         if count > 0 {
             warn!(field_processor = %from, count, "reports for devices it does not own");
         }
+    }
+
+    /// Names the real sender of what the signs of a field processor are, and keeps those that no other has.
+    pub fn relay_signs(&self, from: &FieldProcessorId, mut signs: FieldSigns) -> FieldSigns {
+        from.as_str().clone_into(&mut signs.field_processor_id);
+        signs
+            .signs
+            .retain(|link| self.may_own(from, &link.device_id));
+        signs
+    }
+
+    /// Keeps the signs that the sender may speak for. A node of this site has passed it on.
+    pub fn filter_signs(&self, mut signs: FieldSigns) -> FieldSigns {
+        let from = &FieldProcessorId::new(&signs.field_processor_id);
+        signs.signs.retain(|link| self.owns(from, &link.device_id));
+        signs
     }
 
     /// Prepares a report for the nodes of this site, which look at it with

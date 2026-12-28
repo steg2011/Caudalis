@@ -11,6 +11,7 @@ use caudalis_host::{
 };
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::plugin::{Attend, DriverStatus, Measured, Show, Shown};
+use caudalis_proto::sign::{DriverSigns, SignLink};
 use caudalis_proto::{DeviceId, Message, Uptime};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, warn};
@@ -75,9 +76,15 @@ pub fn cabinet_users(config: &DriversConfig) -> Vec<BusUser> {
         agent.publish.push(subject::attend(driver));
         agent.subscribe.push(subject::shown(driver, "*"));
         agent.subscribe.push(subject::driver_status(driver));
+        agent.subscribe.push(subject::driver_signs(driver));
         users.push(BusUser {
             name: format!("driver-{driver}"),
-            publish: shown.chain([subject::driver_status(driver)]).collect(),
+            publish: shown
+                .chain([
+                    subject::driver_status(driver),
+                    subject::driver_signs(driver),
+                ])
+                .collect(),
             subscribe: vec![subject::show(driver, "*"), subject::attend(driver)],
         });
     }
@@ -115,6 +122,8 @@ struct Driven {
     link: DriverLink,
     /// `None` if all of them, for good.
     attended: Option<BTreeSet<DeviceId>>,
+    /// What the driver said last of each.
+    links: BTreeMap<DeviceId, SignLink>,
 }
 
 impl Driven {
@@ -193,11 +202,13 @@ impl RemoteSigns {
             }
             subjects.push(subject::shown(&driver, "*"));
             subjects.push(subject::driver_status(&driver));
+            subjects.push(subject::driver_signs(&driver));
             let shares = devices.iter().any(|device| config.shared.contains(device));
             let own = devices.difference(&config.shared).cloned().collect();
             let driven = Driven {
                 link: DriverLink::new(random(), devices),
                 attended: shares.then_some(own),
+                links: BTreeMap::new(),
             };
             links.insert(driver, driven);
         }
@@ -319,6 +330,17 @@ impl SignDriver for RemoteSigns {
         }
     }
 
+    fn link(&self, device: &DeviceId) -> Option<SignLink> {
+        let now = self.clock.now().uptime;
+        let links = lock(&self.links);
+        let name = self.driver_of.get(device)?;
+        let driven = links.get(name)?;
+        let mut link = driven.links.get(device)?.clone();
+        // Without its driver there is no way to it.
+        link.answers &= driven.link.up(now);
+        Some(link)
+    }
+
     fn ready(&self, device: &DeviceId) -> bool {
         let now = self.clock.now().uptime;
         let links = lock(&self.links);
@@ -379,6 +401,10 @@ impl Listener {
         {
             let measured = Measured::decode(message.payload);
             measured.map(|measured| self.loops.on_measured(driver, &measured))
+        } else if let Some(driver) = subject::driver(&subject)
+            && subject == subject::driver_signs(driver)
+        {
+            DriverSigns::decode(message.payload).map(|signs| self.on_signs(driver, signs))
         } else {
             let driver = subject::driver(&subject).unwrap_or_default();
             DriverStatus::decode(message.payload).map(|status| self.on_status(driver, &status))
@@ -399,6 +425,15 @@ impl Listener {
             Answered::Asked => drop(self.answers.try_send(answer)),
             Answered::Correction(next) => self.correct(driver, next),
             Answered::Nothing => debug!(driver, "an answer that nobody waits for"),
+        }
+    }
+
+    fn on_signs(&self, driver: &str, signs: DriverSigns) {
+        if let Some(driven) = lock(&self.links).get_mut(driver) {
+            for mut link in signs.signs {
+                driver.clone_into(&mut link.driver);
+                driven.links.insert(DeviceId::new(&link.device_id), link);
+            }
         }
     }
 

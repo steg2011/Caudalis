@@ -332,6 +332,37 @@ pub(crate) fn sharing<S: LogStore>(core: &SiteCore<S>, now: Now) -> Sharing {
     }
 }
 
+/// What every sign of the road is, and which field processors could drive it (spec 046).
+pub(crate) fn signs<S: LogStore>(core: &SiteCore<S>, now: Now) -> api::Signs {
+    let (holders, live) = (core.holders(), core.live());
+    let name = |field: Option<&FieldProcessorId>| field.map_or("", |id| id.as_str()).to_owned();
+    let signs = core.road().signs().map(|device| {
+        let shared = holders.is_shared(device);
+        let installed = holders.homes().get(device);
+        let holder = if shared {
+            holders.holder(now.uptime, device)
+        } else {
+            installed
+        };
+        let heard = live
+            .device(device)
+            .map(|_| live.silent_for(now.uptime, device));
+        api::SignInfo {
+            device_id: device.as_str().to_owned(),
+            link: core.sign_links().get(device).map(|(_, link)| link.clone()),
+            field_processor_id: name(holder),
+            preferred: name(holders.preferred(device)),
+            installed: name(installed),
+            shared,
+            moving: holders.is_moving(now.uptime, device),
+            heard_ms_ago: heard.map(|ago| ago.as_millis() as u64),
+        }
+    });
+    api::Signs {
+        signs: signs.collect(),
+    }
+}
+
 /// This node, and what it knows of the others (spec 034, A10).
 pub(crate) fn nodes<S: LogStore>(core: &SiteCore<S>, now: Now) -> Nodes {
     let missed = core.road_source().missed.as_ref();

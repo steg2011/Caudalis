@@ -11,6 +11,7 @@ use caudalis_plugin_sdk::{Driver, Refused, Sign, TestSign, Wire, check_driver, s
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::plugin::{Show, Shown};
+use caudalis_proto::sign::{DriverSigns, SignLink};
 use caudalis_proto::{DeviceId, Message};
 use tokio::sync::mpsc;
 
@@ -62,6 +63,16 @@ impl Driver for TestDriver {
         });
         let skipped = usize::from(self.flaw == Flaw::ForgetsASign);
         signs.skip(skipped).collect()
+    }
+
+    fn links(&mut self) -> Vec<SignLink> {
+        let links = self.signs.keys().map(|device| SignLink {
+            device_id: device.as_str().to_owned(),
+            protocol: "test".to_owned(),
+            answers: true,
+            ..SignLink::default()
+        });
+        links.collect()
     }
 }
 
@@ -159,6 +170,40 @@ async fn check(flaw: Flaw) -> Vec<String> {
         () = pass_on => Vec::new(),
         broken = checked => broken,
     }
+}
+
+/// Spec 046, AC5.
+#[tokio::test(start_paused = true)]
+async fn a_driver_tells_what_its_signs_are() {
+    let (_to_driver, inbox) = mpsc::channel(100);
+    let (told, mut heard) = mpsc::channel(100);
+    let driver = TestDriver {
+        flaw: Flaw::None,
+        signs: [(DeviceId::new("s1"), None)].into(),
+    };
+    let served = serve_driver(
+        "d",
+        Wire::new(move |to, bytes| deliver(&told, to, bytes), inbox),
+        driver,
+    );
+    let listens = async {
+        loop {
+            let message = heard.recv().await.unwrap();
+            if message.subject == subject::driver_signs("d") {
+                break DriverSigns::decode(&*message.payload).unwrap();
+            }
+        }
+    };
+    let signs = tokio::select! {
+        () = served => panic!("the driver stopped"),
+        signs = tokio::time::timeout(Duration::from_secs(11), listens) => signs.unwrap(),
+    };
+    let ids: Vec<_> = signs
+        .signs
+        .iter()
+        .map(|link| link.device_id.as_str())
+        .collect();
+    assert_eq!(ids, ["s1"]);
 }
 
 #[tokio::test(start_paused = true)]

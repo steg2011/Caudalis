@@ -12,6 +12,11 @@ pub trait Line {
 
     /// Nobody knows any more what is on its way. The next bytes go over a new connection, if there is such a thing.
     fn reset(&mut self);
+
+    /// Where the other end is, for people. Empty if there is nothing to say.
+    fn place(&self) -> String {
+        String::new()
+    }
 }
 
 /// A controller, or a terminal server before it, on the network of the cabinet.
@@ -55,6 +60,10 @@ impl TcpLine {
 }
 
 impl Line for TcpLine {
+    fn place(&self) -> String {
+        self.server.to_string()
+    }
+
     fn send(&mut self, bytes: &[u8], within: Duration) -> io::Result<()> {
         let sent = self.connected(within).and_then(|to| to.write_all(bytes));
         self.unless_broken(sent)

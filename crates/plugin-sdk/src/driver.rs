@@ -5,6 +5,7 @@ use std::time::Duration;
 use caudalis_host::{Clock, Link, LinkConfig, Tls, subject};
 use caudalis_proto::field::OutputValue;
 use caudalis_proto::plugin::{Attend, DriverStatus, Show, Shown, SignStatus};
+use caudalis_proto::sign::{DriverSigns, SignLink};
 use caudalis_proto::{DeviceId, Message};
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
@@ -13,6 +14,8 @@ use tracing::{debug, info, warn};
 use crate::Wire;
 
 const STATUS_EVERY: Duration = Duration::from_millis(500);
+/// How often to say what the signs are, in ticks of the status.
+const LINKS_EVERY: u32 = 10;
 const CAPACITY: usize = 256;
 
 /// Why a controller did not show a value, for an operator to read.
@@ -44,6 +47,12 @@ pub trait Driver {
     /// Every sign of this driver as its controller sees it. Called twice a second. Requests
     /// wait meanwhile, so return what is known and do not wait for a controller.
     fn signs(&mut self) -> Vec<Sign>;
+
+    /// How the driver talks to each sign, and whether its controller answers (ADR 0024). Called every 5 s, and may be
+    /// left out. Leave `device_id` empty in none, and `driver` in all.
+    fn links(&mut self) -> Vec<SignLink> {
+        Vec::new()
+    }
 
     /// The field processor looks after these signs only, and another one may look after the others: leave their
     /// controllers alone, and give up any connection to them (ADR 0022). Called again whenever that changes.
@@ -91,6 +100,7 @@ pub async fn serve_driver(name: &str, mut wire: Wire, mut driver: impl Driver) {
     let mut done = (0, 0);
     // What the field processor looks after, once it has said so, and for how many ticks it has not since.
     let mut attended: Option<(BTreeSet<DeviceId>, Duration)> = None;
+    let mut ticks = 0;
     let mut tick = tokio::time::interval(STATUS_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -118,6 +128,13 @@ pub async fn serve_driver(name: &str, mut wire: Wire, mut driver: impl Driver) {
                     signs: signs.collect(),
                 };
                 wire.send(subject::driver_status(name), &status);
+                if ticks % LINKS_EVERY == 0 {
+                    let signs = driver.links();
+                    if !signs.is_empty() {
+                        wire.send(subject::driver_signs(name), &DriverSigns { signs });
+                    }
+                }
+                ticks += 1;
                 continue;
             }
         };

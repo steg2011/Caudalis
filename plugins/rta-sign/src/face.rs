@@ -40,6 +40,16 @@ const GREEN: u8 = 3;
 const RING: u8 = 0b0001_0000;
 
 impl Kind {
+    /// Rows and columns, and whether these are characters.
+    pub(crate) fn extent(self) -> (u32, u32, bool) {
+        match self {
+            Kind::Speed { rows, columns } | Kind::Lane { rows, columns } => {
+                (rows.into(), columns.into(), false)
+            }
+            Kind::Message { lines, columns } => (lines.into(), columns.into(), true),
+        }
+    }
+
     /// Whether every face fits on a sign of this size, and in one frame.
     pub(crate) fn fits(self) -> Result<(), &'static str> {
         match self {

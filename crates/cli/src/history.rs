@@ -215,6 +215,13 @@ fn event_line(logged: &Logged) -> String {
             let value = value.unwrap_or_else(|| "?".to_owned());
             format!("{} set to {value}", set.device_id)
         }
+        Some(Change::Placement(to)) if to.field_processor_id.is_empty() => {
+            format!("{} is to be on its own field processor", to.device_id)
+        }
+        Some(Change::Placement(to)) => {
+            let (device, field) = (&to.device_id, &to.field_processor_id);
+            format!("{device} is to be on field processor {field}")
+        }
     };
     format!(
         "{who}: {what}  (event {id}, corridor {}, node {})",

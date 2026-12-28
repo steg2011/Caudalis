@@ -1,9 +1,11 @@
 // The page on which field processors are watched and managed (spec 041).
 
-import { Fragment, useCallback, useState } from "react";
+import { useCallback, useState } from "react";
 import { type Site, useEvery } from "./App";
 import type { Cabinet, FieldOrder, FieldOrderState, Machine, MachineService, Sharing } from "./api";
-import { Table, useAction } from "./pages";
+import { HeldChip } from "./Held";
+import { useAction } from "./pages";
+import { type Row, Table } from "./Table";
 import { type Sign, health } from "./signs";
 import { distance, lasting, percent, size, span } from "./words";
 
@@ -69,14 +71,16 @@ function Services({ machine, site, busy, ask, give }: {
 }) {
   const field = machine.report.fieldProcessorId;
   const rows = (services: MachineService[]) =>
-    services.map((service) => {
+    services.map((service): Row => {
       const [state, chip] = (service.enabled ? STATES[service.state] : ["Off", "chip"]) ?? ["Not known", "chip"];
       const needed = service.deviceIds.length;
       const loops = needed > 0 && service.deviceIds.every((id) => site.detectors.loops.some((one) => one.stationId === id));
       const what = loops ? "station" : "sign";
       const off = busy || machine.silent;
-      return (
-        <tr key={service.name}>
+      const on = service.enabled;
+      const by = [service.title, state, on && service.sinceMs ? Number(service.sinceMs) : undefined, on ? service.loadPermille : undefined, on && service.memoryBytes ? Number(service.memoryBytes) : undefined, needed];
+      return { key: service.name, by, row: (
+        <tr>
           <td>
             <b>{service.title}</b> <small>{service.name}</small>
           </td>
@@ -105,7 +109,7 @@ function Services({ machine, site, busy, ask, give }: {
             </button>
           </td>
         </tr>
-      );
+      ) };
     });
   const heads = (first: string) => [first, "State", "For", "CPU", "Memory", "Used by", ""];
   const { services } = machine.report;
@@ -113,15 +117,11 @@ function Services({ machine, site, busy, ask, give }: {
     <>
       <div>
         <h4>Features</h4>
-        <Table heads={heads("Feature")} none="It has none.">
-          {rows(services.filter((s) => s.feature))}
-        </Table>
+        <Table heads={heads("Feature")} none="It has none." rows={rows(services.filter((s) => s.feature))} />
       </div>
       <div>
         <h4>Services</h4>
-        <Table heads={heads("Service")} none="It has none.">
-          {rows(services.filter((s) => !s.feature))}
-        </Table>
+        <Table heads={heads("Service")} none="It has none." rows={rows(services.filter((s) => !s.feature))} />
       </div>
     </>
   );
@@ -339,11 +339,10 @@ function Details({ site, cabinet, machine, signs, held, sharing }: {
       {machine && machine.orders.length > 0 && (
         <div>
           <h4>Last orders</h4>
-          <Table heads={["Order", "By", "When", "Result"]} none="">
-            {machine.orders.map((order) => {
+          <Table heads={["Order", "By", "When", "Result"]} none="" rows={machine.orders.map((order) => {
               const [text, chip] = ANSWERS[order.state];
-              return (
-                <tr key={order.orderId}>
+              return { key: order.orderId, by: [order.what, order.operator, Number(order.givenMsAgo), text], row: (
+                <tr>
                   <td>{order.what}</td>
                   <td>{order.operator}</td>
                   <td>{lasting(Number(order.givenMsAgo))}</td>
@@ -351,9 +350,8 @@ function Details({ site, cabinet, machine, signs, held, sharing }: {
                     <span className={chip}>{text}</span> {order.problem}
                   </td>
                 </tr>
-              );
-            })}
-          </Table>
+              ) };
+            })} />
         </div>
       )}
     </div>
@@ -387,11 +385,10 @@ export function CabinetsPage({ site }: { site: Site }) {
       <p className="lead">
         A field processor stands at the road, drives the signs near it, and keeps them right when it loses every site. Select one to
         see its details, restart it, or switch features on where they are needed. Signs on the network go to another one if theirs
-        fails.
+        fails, and an administrator can move them on the page of signs.
         {simulated && " This is a demonstration: the CPU, memory and addresses are simulated."}
       </p>
-      <Table heads={heads} none="None has been heard since this server started.">
-        {cabinets.map((cabinet) => {
+      <Table heads={heads} none="None has been heard since this server started." rows={cabinets.map((cabinet) => {
           const field = cabinet.fieldProcessorId;
           const machine = machines.get(field);
           const signs = cabinet.devices.flatMap((id) => site.signs.get(id) ?? []);
@@ -413,15 +410,17 @@ export function CabinetsPage({ site }: { site: Site }) {
                 ? ["Service failed", "chip bad"]
                 : ["Online", "chip ok"];
           const isOpen = open === field;
-          return (
-            <Fragment key={field}>
+          const address = machine?.report.addresses[0]?.address.split("/")[0];
+          const by = [field, address, roads[0] && `${roads[0]} ${Math.min(...at)}`, load, used, cabinet.devices.length, bad.length, Number(cabinet.heardMsAgo), state];
+          return { key: field, by, row: (
+            <>
               <tr className={isOpen ? "open" : undefined}>
                 <td>
                   <button type="button" className="folder" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? undefined : field)}>
                     <i aria-hidden="true">{isOpen ? "▾" : "▸"}</i> <b>{field}</b>
                   </button>
                 </td>
-                <td>{machine?.report.addresses[0]?.address.split("/")[0] ?? "–"}</td>
+                <td>{address ?? "–"}</td>
                 <td>
                   {roads[0]}{" "}
                   <small title={roads.slice(1).join("\n")}>
@@ -442,6 +441,7 @@ export function CabinetsPage({ site }: { site: Site }) {
                   {cabinet.devices.length}
                   {most !== undefined && <small> of {most}</small>}
                   {guests > 0 && <span className="chip wait">{guests} taken over</span>}
+                  {held.length > 0 && <HeldChip count={held.length} />}
                   {away > 0 && <span className="chip wait">{away} moved away</span>}
                 </td>
                 <td>{bad.length > 0 ? <span className="chip bad">{bad.length}</span> : 0}</td>
@@ -457,10 +457,9 @@ export function CabinetsPage({ site }: { site: Site }) {
                   </td>
                 </tr>
               )}
-            </Fragment>
-          );
-        })}
-      </Table>
+            </>
+          ) };
+        })} />
     </div>
   );
 }

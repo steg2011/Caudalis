@@ -79,6 +79,7 @@ impl EventColumns {
             Some(Change::Incident(_)) => "incident",
             Some(Change::Plan(_)) => "plan",
             Some(Change::Override(_)) => "override",
+            Some(Change::Placement(_)) => "placement",
             None => "",
         };
         Self {

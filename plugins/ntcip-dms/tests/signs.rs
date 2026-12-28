@@ -58,6 +58,25 @@ fn inv_10_33_every_face_is_shown_and_read_back() {
     assert_eq!(lines, ["COLLISION AHEAD", "EXIT [2]"]);
 }
 
+/// Spec 046, AC5.
+#[test]
+fn what_the_sign_is() {
+    for sign in SIGNS {
+        let mut bench = Bench::new(sign);
+        bench.poll().unwrap();
+        let [link] = &bench.station.links()[..] else {
+            panic!("{sign}");
+        };
+        assert_eq!(
+            (link.device_id.as_str(), link.protocol.as_str()),
+            (sign, "NTCIP 1203")
+        );
+        assert!(link.answers && link.rows > 0 && link.columns > 0);
+        bench.clock.pass(Duration::from_secs(10));
+        assert!(!bench.station.links()[0].answers, "nobody has heard it");
+    }
+}
+
 /// Prints the faces, for people: `cargo test -p caudalis-ntcip-dms faces -- --ignored --nocapture`.
 #[test]
 #[ignore = "for people to look at"]

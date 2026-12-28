@@ -51,6 +51,19 @@ async fn wait(client: &Client, what: &str, done: impl Fn(&View) -> bool) {
     panic!("not within 40 s: {what}");
 }
 
+/// Waits until the signs of a plan show it. The word that they have carried it out and what they show come in
+/// two messages, so a plan can be applied a moment before that is in the view.
+async fn wait_for_signs(client: &Client, proposal: &Proposal) {
+    let showing = |view: &View| {
+        proposal.signs.iter().all(|sign| {
+            let mut reports = view.devices.iter().filter_map(|d| d.report.as_ref());
+            let report = reports.find(|r| r.device_id == sign.device_id);
+            report.and_then(|r| r.output.as_ref()) == sign.value.as_ref()
+        })
+    };
+    wait(client, "the signs show the plan", showing).await;
+}
+
 fn speeds(proposal: &Proposal) -> Vec<(&str, u32)> {
     let mut signs: Vec<_> = proposal.signs.iter().collect();
     signs.sort_by_key(|sign| sign.distance_m);
@@ -177,10 +190,7 @@ async fn inv_18_32_somebody_tries_the_demonstration() {
             .any(|p| p.progress() == PlanProgress::Applied)
     };
     wait(&kim, "the plan is applied", applied).await;
-    let now = shown(&kim).await;
-    for sign in &proposal.signs {
-        assert_eq!(now.get(&sign.device_id), sign.value.as_ref());
-    }
+    wait_for_signs(&kim, &proposal).await;
     let plan = format!("/v1/plans/{}", confirmed.plan_id);
     let _: Done = kim.delete(&plan).await.unwrap();
     wait(&kim, "the plan is gone", |view| view.plans.is_empty()).await;
@@ -384,11 +394,11 @@ async fn inv_18_a_group_is_changed_and_no_plan() {
     };
     let _: Confirmed = kim.post(&path, &reason).await.unwrap();
     let applied = |view: &View| {
-        view.plans
-            .iter()
-            .all(|p| p.progress() == PlanProgress::Applied)
+        let mut plans = view.plans.iter();
+        !view.plans.is_empty() && plans.all(|p| p.progress() == PlanProgress::Applied)
     };
     wait(&kim, "the plan is applied", applied).await;
+    wait_for_signs(&kim, &proposal).await;
     let before = shown(&kim).await;
 
     let put = async |signs: &[&str], by_distance| {

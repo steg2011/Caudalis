@@ -1,4 +1,5 @@
 use caudalis_proto::field::OutputValue;
+use caudalis_proto::sign::SignLink;
 use caudalis_proto::{Bytes, DeviceId};
 
 /// A sign was not brought to show a value.
@@ -30,6 +31,11 @@ pub trait SignDriver {
     /// Whether this field processor looks after the device from now on (ADR 0022). If not, nobody may
     /// touch it before the next call says otherwise. Only called for one that others could drive too.
     fn attend(&mut self, _device: &DeviceId, _held: bool) {}
+
+    /// How the device is connected, and whether its controller answers. `None` if that is not known (ADR 0024).
+    fn link(&self, _device: &DeviceId) -> Option<SignLink> {
+        None
+    }
 
     /// Whether the device could be driven, as far as is known without asking it.
     fn ready(&self, _device: &DeviceId) -> bool {

@@ -12,6 +12,10 @@ const STARTS: usize = 8;
 /// How much later than possible a device may get a holder before operators are told that it has none. Field
 /// processors ask every 5 s.
 const UNPLACED_AFTER: Duration = Duration::from_secs(15);
+/// PROVISIONAL (spec 046, A4). How long the controller of a device may be silent before another field processor tries.
+const TRY_AFTER: Duration = Duration::from_secs(30);
+/// How many field processors try, until it must be the device that is at fault.
+const TRIES: usize = 3;
 
 /// How long rights last, and when devices go home (ADR 0022).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,16 +58,51 @@ struct Asked {
     since: Uptime,
     /// Other starts that it was heard to have had, the newest last, and the last question of each.
     before: VecDeque<(u64, u64)>,
+    /// What it could drive now.
+    able: BTreeSet<DeviceId>,
+    /// What it lets others drive.
+    shared: BTreeSet<DeviceId>,
 }
 
 impl Asked {
     fn here(&self, now: Uptime) -> bool {
         now.since(self.at) < STALE_AFTER
     }
+}
 
-    fn able(&self, device: &DeviceId) -> bool {
-        self.request.able.iter().any(|id| id == device.as_str())
-    }
+fn set_of(devices: &[String]) -> BTreeSet<DeviceId> {
+    devices.iter().map(DeviceId::new).collect()
+}
+
+/// Whether field processors get an answer from the controller of a device.
+#[derive(Clone, Debug, Default)]
+struct Reach {
+    /// The one that drives it gets none, and since when.
+    silent: Option<(FieldProcessorId, Uptime)>,
+    /// Those that got none, with the start in which that was.
+    failed: BTreeMap<FieldProcessorId, u64>,
+    /// Enough have tried. It stays where it is until it answers.
+    given_up: bool,
+}
+
+/// Why a device cannot go where an administrator wants it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PlaceError {
+    /// It is wired to a cabinet.
+    #[error("it is wired to {0}, so no other field processor can reach it")]
+    Wired(String),
+    /// Nobody has heard of this field processor lately.
+    #[error("{0} does not answer")]
+    Silent(FieldProcessorId),
+    /// It is not in its configuration, or the driver does not run.
+    #[error("{0} is not set up for it, or its driver does not run")]
+    Unable(FieldProcessorId),
+    /// It has as many as it can carry.
+    #[error("{0} is full")]
+    Full(FieldProcessorId),
+    /// Somebody at a cabinet has set it.
+    #[error("somebody at the cabinet of {0} has it in hand")]
+    InHand(FieldProcessorId),
 }
 
 /// The holder of a device, as far as this node knows.
@@ -95,7 +134,17 @@ struct Held {
 #[derive(Clone, Debug, Default)]
 pub struct Holders {
     times: HoldTimes,
+    /// The field processor that the installation gives each device.
     homes: BTreeMap<DeviceId, FieldProcessorId>,
+    /// What administrators chose instead (ADR 0024).
+    chosen: BTreeMap<DeviceId, FieldProcessorId>,
+    /// Those that are to go where they were chosen for at once. Only the node that was asked knows.
+    ordered: BTreeSet<DeviceId>,
+    reach: BTreeMap<DeviceId, Reach>,
+    /// The controller of each sign of which a driver has told it.
+    controllers: BTreeMap<DeviceId, String>,
+    /// The signs on each of these.
+    on_controller: BTreeMap<String, BTreeSet<DeviceId>>,
     asked: BTreeMap<FieldProcessorId, Asked>,
     held: BTreeMap<DeviceId, Held>,
     /// The epoch of this tenure, and when it began.
@@ -138,7 +187,7 @@ impl Holders {
         }
     }
 
-    /// The field processor that each device belongs to.
+    /// The field processor that the installation gives each device.
     pub fn homes(&self) -> &BTreeMap<DeviceId, FieldProcessorId> {
         &self.homes
     }
@@ -146,6 +195,188 @@ impl Holders {
     /// Says which field processor each device belongs to.
     pub(crate) fn set_homes(&mut self, homes: BTreeMap<DeviceId, FieldProcessorId>) {
         self.homes = homes;
+    }
+
+    /// Says what administrators have chosen, as the event log has it.
+    pub(crate) fn set_chosen(&mut self, chosen: BTreeMap<DeviceId, FieldProcessorId>) {
+        self.chosen = chosen;
+    }
+
+    /// The field processor that gets a device whenever it can.
+    pub fn preferred(&self, device: &DeviceId) -> Option<&FieldProcessorId> {
+        self.chosen.get(device).or_else(|| self.homes.get(device))
+    }
+
+    /// Which controller a sign is on. Those on the same one move together.
+    pub(crate) fn set_controller(&mut self, device: &DeviceId, controller: &str) {
+        if self.controllers.get(device).map_or("", String::as_str) == controller {
+            return;
+        }
+        if let Some(before) = self.controllers.remove(device)
+            && let Some(signs) = self.on_controller.get_mut(&before)
+        {
+            signs.remove(device);
+        }
+        if !controller.is_empty() {
+            self.controllers
+                .insert(device.clone(), controller.to_owned());
+            let signs = self.on_controller.entry(controller.to_owned());
+            signs.or_default().insert(device.clone());
+        }
+    }
+
+    /// The shared devices on the controller of this one, with itself.
+    pub(crate) fn unit(&self, device: &DeviceId) -> BTreeSet<DeviceId> {
+        let mut unit = BTreeSet::from([device.clone()]);
+        let controller = self.controllers.get(device);
+        if let Some(others) = controller.and_then(|on| self.on_controller.get(on)) {
+            unit.extend(others.iter().filter(|id| self.is_shared(id)).cloned());
+        }
+        unit
+    }
+
+    /// What there is to say about a device and all that move with it.
+    fn about_unit(&self, device: &DeviceId, about: &impl Fn(&DeviceId) -> About) -> About {
+        let mut all = about(device);
+        if self.controllers.contains_key(device) {
+            for other in self.unit(device).iter().filter(|other| *other != device) {
+                let other = about(other);
+                all.wanted |= other.wanted;
+                all.in_hand = all.in_hand.or(other.in_hand);
+            }
+        }
+        all
+    }
+
+    /// Whether a field processor has room for as many more as would come to it with this unit.
+    pub(crate) fn has_room_for(&self, field: &FieldProcessorId, unit: &BTreeSet<DeviceId>) -> bool {
+        let there = |device: &&DeviceId| {
+            let held = self.held.get(*device).and_then(|held| held.holder.as_ref());
+            self.preferred(device) != Some(field) && held != Some(field)
+        };
+        let more = u32::try_from(unit.iter().filter(there).count()).unwrap_or(u32::MAX);
+        let load = self.load(field);
+        more == 0 || load.is_some_and(|load| load.devices.saturating_add(more) <= load.most)
+    }
+
+    /// Whether a device can go to this field processor, or back to its own if there is none.
+    pub(crate) fn check_place(
+        &self,
+        now: Uptime,
+        device: &DeviceId,
+        to: Option<&FieldProcessorId>,
+        about: &About,
+    ) -> Result<(), PlaceError> {
+        let own = self.homes.get(device);
+        if !self.is_shared(device) {
+            let own = own.map_or("its cabinet", |own| own.as_str());
+            return Err(PlaceError::Wired(own.to_owned()));
+        }
+        let holder = self.holder(now, device);
+        // It may always go back to its own, even while that is off.
+        let Some(to) = to.filter(|to| own != Some(to) && holder != Some(to)) else {
+            return Ok(());
+        };
+        if let Some(at) = about.in_hand.as_ref().filter(|at| *at != to) {
+            return Err(PlaceError::InHand(at.clone()));
+        }
+        let asked = self.asked.get(to).filter(|asked| asked.here(now));
+        if asked.is_none() {
+            return Err(PlaceError::Silent(to.clone()));
+        }
+        if !self.could(now, to, device, about) {
+            return Err(PlaceError::Unable(to.clone()));
+        }
+        if !self.has_room_for(to, &self.unit(device)) {
+            return Err(PlaceError::Full(to.clone()));
+        }
+        Ok(())
+    }
+
+    /// An administrator has chosen a field processor for a device, so it goes there now if it is somewhere else.
+    pub(crate) fn order(&mut self, device: &DeviceId, to: Option<&FieldProcessorId>) {
+        match to {
+            Some(to) => self.chosen.insert(device.clone(), to.clone()),
+            None => self.chosen.remove(device),
+        };
+        self.reach.remove(device);
+        self.ordered.insert(device.clone());
+    }
+
+    /// The field processor that drives a device says whether the controller of it answers.
+    pub(crate) fn on_answers(
+        &mut self,
+        now: Uptime,
+        field: &FieldProcessorId,
+        device: &DeviceId,
+        answers: bool,
+    ) {
+        if answers {
+            // Others that got no answer need not try again.
+            if let Some(reach) = self.reach.get_mut(device) {
+                (reach.silent, reach.given_up) = (None, false);
+                reach.failed.remove(field);
+            }
+            return;
+        }
+        let reach = self.reach.entry(device.clone()).or_default();
+        if reach.silent.as_ref().is_none_or(|(by, _)| by != field) {
+            reach.silent = Some((field.clone(), now));
+        }
+    }
+
+    /// Whether this field processor, since it last started, has tried and got no answer from the device.
+    fn failed(&self, field: &FieldProcessorId, device: &DeviceId) -> bool {
+        let failed = self.reach.get(device).and_then(|r| r.failed.get(field));
+        failed.is_some_and(|boot| {
+            self.asked
+                .get(field)
+                .is_some_and(|asked| asked.request.boot == *boot)
+        })
+    }
+
+    /// Whether the device should leave a field processor that gets no answer from it, for one that may.
+    fn tries_elsewhere(
+        &mut self,
+        now: Uptime,
+        device: &DeviceId,
+        holder: &FieldProcessorId,
+        about: &About,
+    ) -> bool {
+        let Some(reach) = self.reach.get(device) else {
+            return false;
+        };
+        let silent = reach.silent.as_ref();
+        let silent =
+            silent.is_some_and(|(by, since)| by == holder && now.since(*since) >= TRY_AFTER);
+        if !silent || reach.given_up || about.in_hand.is_some() {
+            return false;
+        }
+        let tried = reach.failed.keys().filter(|by| *by != holder).count() + 1;
+        let loads = self.loads();
+        let mut others = loads.iter().filter(|(field, load)| {
+            *field != holder
+                && (load.has_room() || self.preferred(device) == Some(field))
+                && !self.failed(field, device)
+                && self.could(now, field, device, about)
+        });
+        let another = tried < TRIES && others.next().is_some();
+        let home = self.preferred(device).cloned();
+        let boot = self.asked.get(holder).map(|asked| asked.request.boot);
+        let to_home = home.filter(|home| home != holder && self.could(now, home, device, about));
+        let Some(reach) = self.reach.get_mut(device) else {
+            return false;
+        };
+        if another {
+            reach
+                .failed
+                .insert(holder.clone(), boot.unwrap_or_default());
+            return true;
+        }
+        // Nobody gets an answer, so it is the device. It waits where it belongs.
+        reach.failed.clear();
+        reach.given_up = true;
+        to_home.is_some()
     }
 
     /// Takes a question that any node may answer. Returns false if it is old or has come before.
@@ -228,9 +459,10 @@ impl Holders {
         for device in &request.shared {
             self.held.entry(DeviceId::new(device)).or_default();
         }
-        let request = request.clone();
         let asked = Asked {
-            request,
+            able: set_of(&request.able),
+            shared: set_of(&request.shared),
+            request: request.clone(),
             at: now,
             since,
             before,
@@ -246,6 +478,8 @@ impl Holders {
         }
         self.tenure = epoch.map(|epoch| (epoch, now));
         self.told.clear();
+        self.ordered.clear();
+        self.reach.clear();
         for held in self.held.values_mut() {
             (held.given_at, held.sure, held.free, held.leaving) = (None, false, false, false);
         }
@@ -265,14 +499,14 @@ impl Holders {
     /// Whom a device belongs to. One that the road does not name any more stays with whoever had it last.
     fn home(&self, device: &DeviceId) -> Option<&FieldProcessorId> {
         let last = || self.held.get(device)?.last.as_ref();
-        self.homes.get(device).or_else(last)
+        self.preferred(device).or_else(last)
     }
 
-    /// The devices that belong to a field processor and others could drive too.
+    /// The devices that prefer a field processor and that others could drive too.
     fn shares(&self, field: &FieldProcessorId) -> usize {
         let shared = self.held.keys();
         shared
-            .filter(|device| self.homes.get(*device) == Some(field))
+            .filter(|device| self.preferred(device) == Some(field))
             .count()
     }
 
@@ -280,7 +514,7 @@ impl Holders {
     pub fn load(&self, field: &FieldProcessorId) -> Option<Load> {
         let request = &self.asked.get(field)?.request;
         let guests = self.held.iter().filter(|(device, held)| {
-            held.holder.as_ref() == Some(field) && self.homes.get(*device) != Some(field)
+            held.holder.as_ref() == Some(field) && self.preferred(device) != Some(field)
         });
         let own = u32::try_from(self.shares(field) + guests.count()).unwrap_or(u32::MAX);
         Some(Load {
@@ -297,45 +531,82 @@ impl Holders {
         device: &DeviceId,
         about: &About,
     ) -> bool {
-        let Some(home) = self.home(device) else {
+        let last = || self.held.get(device)?.last.as_ref();
+        let Some(home) = self.homes.get(device).or_else(last) else {
             return false;
         };
         let asked = self.asked.get(field);
         let at_home = self.asked.get(home).filter(|_| home != field);
         // Whoever has it at home may not have agreed to share it.
-        let agreed = at_home.is_none_or(|home| {
-            let mut shared = home.request.shared.iter();
-            shared.any(|id| id == device.as_str())
-        });
+        let agreed = at_home.is_none_or(|home| home.shared.contains(device));
         // One that drives it without asking has it for good, whatever others say.
         let held = self.held.get(device).and_then(|held| held.holder.as_ref());
         let fixed = about.reported_by.as_ref() == Some(home)
             && !self.asked.contains_key(home)
             && held != Some(home)
             && field != home;
-        asked.is_some_and(|asked| asked.here(now) && asked.able(device))
+        asked.is_some_and(|asked| asked.here(now) && asked.able.contains(device))
             && agreed
             && !fixed
             && about.in_hand.as_ref().is_none_or(|at| at == field)
     }
 
-    /// Whom to give the device to: home, or else whoever is least full.
+    /// Who drives others on the same controller, or gets them now. `decided` is what this answer has shared out so far.
+    fn with_others(
+        &self,
+        now: Uptime,
+        unit: &BTreeSet<DeviceId>,
+        decided: &BTreeMap<DeviceId, FieldProcessorId>,
+    ) -> Option<FieldProcessorId> {
+        let holder = |device: &DeviceId| {
+            let held = self.held.get(device)?;
+            let stays = !held.leaving && !self.is_free(now, held);
+            held.holder.clone().filter(|_| stays)
+        };
+        unit.iter()
+            .find_map(|device| decided.get(device).cloned())
+            .or_else(|| unit.iter().find_map(holder))
+    }
+
+    /// Whom to give the device to: whoever has others on its controller, then home, or else whoever is least full. Those that have
+    /// got no answer from it come last.
     fn place(
         &self,
         now: Uptime,
         device: &DeviceId,
         about: &About,
         loads: &BTreeMap<FieldProcessorId, Load>,
+        decided: &BTreeMap<DeviceId, FieldProcessorId>,
     ) -> Option<FieldProcessorId> {
         let home = self.home(device)?;
-        if self.could(now, home, device, about) {
+        let unit = self.unit(device);
+        if unit.len() > 1
+            && let Some(with) = self.with_others(now, &unit, decided)
+            && (with == *home || loads.get(&with).is_some_and(|load| load.has_room()))
+            && !self.failed(&with, device)
+            && self.could(now, &with, device, about)
+        {
+            return Some(with);
+        }
+        let need = u32::try_from(unit.len()).unwrap_or(u32::MAX);
+        let tight = |load: &Load| load.devices.saturating_add(need) > load.most;
+        let at_home = self.could(now, home, device, about);
+        if at_home && !self.failed(home, device) {
             return Some(home.clone());
         }
         let others = loads.iter().filter(|(field, load)| {
             load.has_room() && *field != home && self.could(now, field, device, about)
         });
-        let best = others.min_by(|(a, x), (b, y)| x.fuller(**y).then_with(|| a.cmp(b)));
-        best.map(|(field, _)| field.clone())
+        let best = others.min_by(|(a, x), (b, y)| {
+            let failed = |field| self.failed(field, device);
+            let order = failed(a).cmp(&failed(b));
+            let order = order.then_with(|| tight(x).cmp(&tight(y)));
+            let order = order.then_with(|| x.fuller(**y));
+            order.then_with(|| a.cmp(b))
+        });
+        let best = best.map(|(field, _)| field);
+        let best = best.filter(|field| !at_home || !self.failed(field, device));
+        best.or(at_home.then_some(home)).cloned()
     }
 
     fn loads(&self) -> BTreeMap<FieldProcessorId, Load> {
@@ -353,14 +624,20 @@ impl Holders {
         holder: &FieldProcessorId,
         about: &About,
     ) -> bool {
-        let Some(home) = self.homes.get(device).filter(|home| *home != holder) else {
+        let Some(home) = self.preferred(device).filter(|home| *home != holder) else {
             return false;
         };
+        if self.failed(home, device) || !self.could(now, home, device, about) {
+            return false;
+        }
+        if self.ordered.contains(device) {
+            return about.in_hand.is_none();
+        }
         let well = self
             .asked
             .get(home)
             .is_some_and(|asked| now.since(asked.since) >= self.times.home_after);
-        well && !about.wanted && about.in_hand.is_none() && self.could(now, home, device, about)
+        well && !about.wanted && about.in_hand.is_none()
     }
 
     /// Works out what a field processor that has just asked may drive. `begin` gives a new term, and what a
@@ -397,8 +674,12 @@ impl Holders {
             if !has_it && !resumes {
                 continue;
             }
-            let leaves = self.goes_home(now, device, field, &about(device));
-            let term = held.term;
+            let (about, term) = (self.about_unit(device, &about), held.term);
+            let leaves = self.goes_home(now, device, field, &about)
+                || self.tries_elsewhere(now, device, field, &about);
+            if self.preferred(device) == Some(field) {
+                self.ordered.remove(device);
+            }
             if let Some(held) = self.held.get_mut(device) {
                 held.leaving = leaves;
                 if leaves {
@@ -412,14 +693,17 @@ impl Holders {
         // What nobody has. All of it is shared out in thought, so that no field processor waits for another.
         let mut loads = self.loads();
         let mut moved = BTreeSet::new();
+        let mut decided = BTreeMap::new();
         for device in known.iter().filter(|device| !stays.contains(*device)) {
             let Some(held) = self.held.get(device).filter(|held| self.is_free(now, held)) else {
                 continue;
             };
-            let Some(to) = self.place(now, device, &about(device), &loads) else {
+            let all = self.about_unit(device, &about);
+            let Some(to) = self.place(now, device, &all, &loads, &decided) else {
                 continue;
             };
-            let home = self.homes.get(device);
+            decided.insert(device.clone(), to.clone());
+            let home = self.preferred(device);
             // It counts as one more there, unless it is home.
             if home != Some(&to)
                 && held.holder.as_ref() != Some(&to)
@@ -438,6 +722,12 @@ impl Holders {
                 moved.insert(device.clone());
             }
             self.told.remove(device);
+            if self.preferred(device) == Some(&to) {
+                self.ordered.remove(device);
+            }
+            if let Some(reach) = self.reach.get_mut(device) {
+                reach.silent = None;
+            }
             let now_held = Held {
                 holder: Some(to.clone()),
                 last: Some(to),
@@ -477,7 +767,9 @@ impl Holders {
         let lost = self.held.iter().filter(|(device, held)| {
             self.homes.contains_key(*device)
                 && late(held)
-                && self.place(now, device, &about(device), &loads).is_none()
+                && self
+                    .place(now, device, &about(device), &loads, &BTreeMap::new())
+                    .is_none()
         });
         let lost: BTreeSet<_> = lost.map(|(device, _)| device.clone()).collect();
         let news = !lost.is_subset(&self.told);
@@ -520,13 +812,19 @@ impl Holders {
             .is_some_and(|held| held.leaving || held.free)
     }
 
+    /// An administrator has just sent it to another field processor, or it is on its way to one.
+    pub fn is_moving(&self, now: Uptime, device: &DeviceId) -> bool {
+        let there = self.holder(now, device) == self.preferred(device);
+        self.moves(device) || self.ordered.contains(device) && !there
+    }
+
     /// How many of the devices of a field processor the others have room for now, and how many it shares.
     pub fn spare_for(&self, now: Uptime, field: &FieldProcessorId) -> (usize, usize) {
         let mut loads = self.loads();
         loads.remove(field);
         let mut placed = 0;
         let own = self.held.keys();
-        let own = own.filter(|device| self.homes.get(*device) == Some(field));
+        let own = own.filter(|device| self.preferred(device) == Some(field));
         for device in own {
             let others = loads.iter_mut().filter(|(other, load)| {
                 load.has_room() && self.could(now, other, device, &About::default())
@@ -689,6 +987,67 @@ mod tests {
         assert_eq!(two.ask(&mut holders, at(191)), ["a", "b", "c"]);
     }
 
+    /// Spec 046, A10: `a`, `b` and `c` are on one controller that takes one connection.
+    #[test]
+    fn inv_08_signs_on_one_controller_move_together() {
+        let mut holders = holders();
+        let homes = [("a", "fp1"), ("b", "fp1"), ("c", "fp1")];
+        holders.set_homes(homes.map(|(d, f)| (device(d), field(f))).into());
+        for sign in ["a", "b", "c"] {
+            holders.set_controller(&device(sign), "10.20.1.11:4001");
+        }
+        let names = ["fp1", "fp2", "fp3", "fp4"];
+        let mut askers = names.map(Asker::new);
+        // The least full has room for two only.
+        (askers[1].0.most, askers[2].0.fixed) = (2, 1);
+        askers[3].0.fixed = 1;
+        for second in (0..=90).step_by(5) {
+            for asker in &mut askers {
+                asker.ask(&mut holders, at(second));
+            }
+        }
+        assert_eq!(askers[0].has(), ["a", "b", "c"]);
+        for second in (95..200).step_by(5) {
+            for asker in &mut askers[1..] {
+                asker.ask(&mut holders, at(second));
+            }
+        }
+        assert_eq!(askers[2].has(), ["a", "b", "c"]);
+        assert_eq!((askers[1].has(), askers[3].has()), (vec![], vec![]));
+
+        // It is back. As long as something is on one of them, all stay.
+        askers[0].restart();
+        let on = About {
+            wanted: true,
+            ..About::default()
+        };
+        let one = |id: &DeviceId| match id.as_str() {
+            "b" => on.clone(),
+            _ => About::default(),
+        };
+        assert_eq!(holders.about_unit(&device("a"), &one), on);
+        for second in (200..600).step_by(5) {
+            askers[0].ask(&mut holders, at(second));
+            askers[2].ask_about(&mut holders, at(second), on.clone());
+        }
+        assert_eq!(askers[2].has(), ["a", "b", "c"]);
+        for second in (600..620).step_by(5) {
+            askers[2].ask(&mut holders, at(second));
+            askers[0].ask(&mut holders, at(second));
+        }
+        assert_eq!(askers[0].has(), ["a", "b", "c"]);
+        assert_eq!(askers[2].has(), [""; 0]);
+
+        // All or none can be ordered away.
+        assert!(!holders.has_room_for(&field("fp2"), &holders.unit(&device("a"))));
+        let about = About::default();
+        let full = holders.check_place(at(615), &device("a"), Some(&field("fp4")), &about);
+        assert_eq!(full, Err(PlaceError::Silent(field("fp4"))));
+        askers[1].ask(&mut holders, at(616));
+        let full = holders.check_place(at(616), &device("a"), Some(&field("fp2")), &about);
+        assert_eq!(full, Err(PlaceError::Full(field("fp2"))));
+    }
+
     #[test]
     fn inv_08_the_least_full_takes_a_device_and_nobody_gets_too_many() {
         let mut holders = holders();
@@ -830,5 +1189,128 @@ mod tests {
         };
         let mut two = Asker::new("fp2");
         assert_eq!(two.ask_about(&mut holders, at(300), reported), ["c"]);
+    }
+
+    /// The wants of an administrator, as the event log would bring them.
+    fn prefer(holders: &mut Holders, device: &str, to: &str) {
+        holders.order(&self::device(device), Some(&field(to)));
+    }
+
+    #[test]
+    fn inv_18_an_administrator_moves_a_device_at_once_and_it_stays() {
+        let mut holders = holders();
+        let mut askers = ["fp1", "fp2", "fp3"].map(Asker::new);
+        for second in [85, 90, 91] {
+            for asker in &mut askers {
+                asker.ask(&mut holders, at(second));
+            }
+        }
+        let wanted = About {
+            wanted: true,
+            ..About::default()
+        };
+        let place = |holders: &Holders, to: &str, about: &About| {
+            holders.check_place(at(92), &device("a"), Some(&field(to)), about)
+        };
+        assert_eq!(place(&holders, "fp3", &wanted), Ok(()));
+        prefer(&mut holders, "a", "fp3");
+        // Until it has let go, both need the room.
+        assert_eq!(holders.load(&field("fp1")).unwrap().devices, 2);
+        assert_eq!(holders.load(&field("fp3")).unwrap().devices, 1);
+        assert_eq!(
+            askers[0].ask_about(&mut holders, at(95), wanted.clone()),
+            ["b"]
+        );
+        askers[0].ask(&mut holders, at(96));
+        assert_eq!(askers[2].ask(&mut holders, at(97)), ["a"]);
+        // It stays there, although its own is well.
+        for second in (100..600).step_by(5) {
+            for asker in &mut askers {
+                asker.ask(&mut holders, at(second));
+            }
+        }
+        assert_eq!(
+            (askers[0].has(), askers[2].has()),
+            (vec!["b".into()], vec!["a".into()])
+        );
+        // Back to its own.
+        holders.order(&device("a"), None);
+        for second in [600, 601, 602] {
+            for asker in askers.iter_mut().rev() {
+                asker.ask(&mut holders, at(second));
+            }
+        }
+        assert_eq!(askers[0].has(), ["a", "b"]);
+    }
+
+    #[test]
+    fn inv_08_a_device_goes_only_where_it_can_be_driven() {
+        let mut holders = holders();
+        let mut askers = ["fp1", "fp2", "fp3"].map(Asker::new);
+        askers[1].0.fixed = 3;
+        askers[2].0.able.clear();
+        for asker in &mut askers {
+            asker.ask(&mut holders, at(90));
+        }
+        let to = |device: &str, to: &str, about: &About| {
+            let device = self::device(device);
+            holders.check_place(at(92), &device, Some(&field(to)), about)
+        };
+        let free = About::default();
+        assert_eq!(
+            to("w", "fp2", &free),
+            Err(PlaceError::Wired("its cabinet".into()))
+        );
+        assert_eq!(to("a", "fp2", &free), Err(PlaceError::Full(field("fp2"))));
+        assert_eq!(to("a", "fp3", &free), Err(PlaceError::Unable(field("fp3"))));
+        assert_eq!(to("a", "fp9", &free), Err(PlaceError::Silent(field("fp9"))));
+        assert_eq!(to("a", "fp1", &free), Ok(()), "where it is");
+        let in_hand = About {
+            in_hand: Some(field("fp1")),
+            ..About::default()
+        };
+        assert_eq!(
+            to("a", "fp2", &in_hand),
+            Err(PlaceError::InHand(field("fp1")))
+        );
+    }
+
+    /// Everybody asks every 5 s, and whoever has `a` says whether it answers. Returns who had it.
+    fn tour(answers: impl Fn(&str, u64) -> bool, until: u64) -> Vec<String> {
+        let mut holders = holders();
+        let mut askers = ["fp1", "fp2", "fp3", "fp4"].map(Asker::new);
+        let mut had: Vec<String> = Vec::new();
+        for second in (85..until).step_by(5) {
+            for asker in &mut askers {
+                let name = asker.0.field_processor_id.clone();
+                if asker
+                    .ask(&mut holders, at(second))
+                    .contains(&"a".to_owned())
+                {
+                    if had.last() != Some(&name) {
+                        had.push(name.clone());
+                    }
+                    let well = answers(&name, second);
+                    holders.on_answers(at(second), &field(&name), &device("a"), well);
+                }
+            }
+        }
+        had
+    }
+
+    #[test]
+    fn inv_08_a_device_goes_on_to_one_that_reaches_it() {
+        // Its own never does. The next that is least full does not either.
+        assert_eq!(tour(|by, _| by == "fp4", 1_000), ["fp1", "fp3", "fp4"]);
+        // A short silence is nothing.
+        assert_eq!(tour(|_, at| !(200..225).contains(&at), 1_000), ["fp1"]);
+    }
+
+    #[test]
+    fn inv_08_a_dead_device_is_not_passed_round_for_ever() {
+        assert_eq!(tour(|_, _| false, 3_000), ["fp1", "fp3", "fp4", "fp1"]);
+        // Once it has answered, it may be tried again.
+        let once = tour(|_, at| (1_000..1_100).contains(&at), 3_000);
+        assert_eq!(once.len(), 7, "{once:?}");
     }
 }

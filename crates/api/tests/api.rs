@@ -14,9 +14,10 @@ use caudalis_proto::EventId;
 use caudalis_proto::api::{
     AcknowledgeAlarms, Acknowledged, AdjustIncident, AdjustedSign, Cabinets, CommandProgress,
     CommandSent, CommandState, Confirm, Confirmed, Done, FieldLoad, FieldOrderGiven,
-    GiveFieldOrder, HandOver, Layout, Machines, NodeStatus, Nodes, OverrideWarnings, Plan,
-    PlanProgress, Probed, Proposal, ReportIncident, Road, SetOverride, SharedDevice, Sharing,
-    StandingAlarms, View, Working, give_field_order::What, watch_message::Message,
+    GiveFieldOrder, HandOver, Layout, Machines, NodeStatus, Nodes, OverrideWarnings, PlaceSigns,
+    Plan, PlanProgress, Probed, Proposal, ReportIncident, Road, SetOverride, SharedDevice, Sharing,
+    SignInfo, Signs, SignsPlaced, StandingAlarms, View, Working, give_field_order::What,
+    watch_message::Message,
 };
 use caudalis_proto::field::output_value::Value;
 use caudalis_proto::field::{AckResult, OutputValue};
@@ -27,6 +28,7 @@ use caudalis_proto::log::{
 };
 use caudalis_proto::manage::{FieldOrderAnswer, MachineReport};
 use caudalis_proto::share::{HoldRequest, Holding, Term};
+use caudalis_proto::sign::{FieldSigns, SignLink};
 use common::bench::Disk;
 use common::{Fake, Server, refused};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -65,8 +67,10 @@ async fn ask(server: &Server, method: &str, path: &str, token: &str, body: &str)
 
 /// Every route that there is, with the role that it needs. Written out here, so that a mistake
 /// in the list of the server is found.
-const ROUTES: [(&str, &str, Role); 27] = [
+const ROUTES: [(&str, &str, Role); 29] = [
     ("GET", "/v1/status", Role::Viewer),
+    ("GET", "/v1/signs", Role::Viewer),
+    ("PUT", "/v1/signs/placement", Role::Administrator),
     ("GET", "/v1/view", Role::Viewer),
     ("GET", "/v1/watch", Role::Viewer),
     ("GET", "/v1/devices/s1/commands/1/1", Role::Viewer),
@@ -1324,6 +1328,103 @@ async fn who_drives_the_shared_signs_is_shown() {
         holder: "fp1".into(),
     };
     assert_eq!(sharing.devices, [speed1]);
+}
+
+/// Spec 046, AC3 and AC5: what a sign is, and an administrator moves it.
+#[tokio::test]
+async fn an_administrator_moves_a_sign_and_everybody_sees_where_it_is() {
+    let server = Server::new();
+    server.settle().await;
+    let lee = server.client("viewer");
+    let kim = server.client("administrator");
+    let ask = |field: &str, held: &[&str], most| HoldRequest {
+        field_processor_id: field.into(),
+        boot: 1,
+        request: 1,
+        most,
+        shared: vec!["s1".into()],
+        able: vec!["s1".into()],
+        held: held.iter().map(|id| holding(id)).collect(),
+        ..HoldRequest::default()
+    };
+    let asked = [
+        ask("fp1", &["s1"], 64),
+        ask("fp2", &[], 64),
+        ask("fp3", &[], 0),
+    ];
+    let link = SignLink {
+        device_id: "s1".into(),
+        protocol: "RTA".into(),
+        address: "10.20.0.11:4001, address 2, sign 1".into(),
+        rows: 48,
+        columns: 48,
+        answers: true,
+        driver: "rta".into(),
+        ..SignLink::default()
+    };
+    let told = FieldSigns {
+        field_processor_id: "fp1".into(),
+        signs: vec![link.clone()],
+    };
+    // It has no right to it, so what it says of it does not count.
+    let stranger = FieldSigns {
+        field_processor_id: "fp2".into(),
+        signs: vec![
+            SignLink::default(),
+            SignLink {
+                protocol: "other".into(),
+                ..link.clone()
+            },
+        ],
+    };
+    server.node.with(move |node| {
+        let now = common::bench::at(node.bench.now);
+        let homes = [("s1", "fp1"), ("s2", "fp1")];
+        let homes = homes.map(|(sign, field)| (sign.into(), field.into()));
+        node.bench.core.set_homes(homes.into());
+        for request in &asked {
+            node.bench.core.on_hold_request(now, request);
+        }
+        node.bench.core.on_field_signs(now.uptime, told);
+        node.bench.core.on_field_signs(now.uptime, stranger);
+    });
+    let sign = async || {
+        let signs: Signs = lee.get("/v1/signs").await.unwrap();
+        let s1 = signs.signs.into_iter().find(|s| s.device_id == "s1");
+        s1.unwrap()
+    };
+    let before = sign().await;
+    assert_eq!(before.link, Some(link));
+    let at = |sign: &SignInfo| {
+        let fields = [&sign.field_processor_id, &sign.preferred, &sign.installed];
+        (
+            fields.map(String::clone).join(" "),
+            sign.shared,
+            sign.moving,
+        )
+    };
+    assert_eq!(at(&before), ("fp1 fp1 fp1".into(), true, false));
+    let path = "/v1/signs/placement";
+    let to = |field: &str, signs: &[&str]| PlaceSigns {
+        device_ids: signs.iter().map(|id| (*id).to_owned()).collect(),
+        field_processor_id: field.into(),
+    };
+    let sam = server.client("supervisor");
+    let not_sam = sam.put::<SignsPlaced>(path, &to("fp2", &["s1"])).await;
+    assert_eq!(refused(not_sam), (403, "forbidden".into()));
+    let nothing = kim.put::<SignsPlaced>(path, &to("fp2", &[])).await;
+    assert_eq!(refused(nothing).1, "invalid");
+    let full: SignsPlaced = kim.put(path, &to("fp3", &["s1", "s2"])).await.unwrap();
+    assert_eq!(full.device_ids, [""; 0]);
+    let reasons: Vec<_> = full.refused.iter().map(|r| r.reason.as_str()).collect();
+    let wired = "it is wired to fp1, so no other field processor can reach it";
+    assert_eq!(reasons, ["fp3 is full", wired]);
+    let placed: SignsPlaced = kim.put(path, &to("fp2", &["s1"])).await.unwrap();
+    assert_eq!(
+        (placed.device_ids, placed.refused),
+        (vec!["s1".into()], vec![])
+    );
+    assert_eq!(at(&sign().await), ("fp1 fp2 fp1".into(), true, true));
 }
 
 /// A device that a field processor says it has.

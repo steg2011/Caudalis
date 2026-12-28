@@ -308,6 +308,39 @@ export interface Sharing {
   devices: { deviceId: string; home: string; holder: string }[];
 }
 
+/** What a sign is and which field processor drives it (spec 046). */
+export interface SignInfo {
+  deviceId: string;
+  /** Absent until its field processor has told of it. */
+  link?: {
+    protocol: string;
+    address: string;
+    rows: number;
+    columns: number;
+    /** The size is in characters, and not in pixels. */
+    characters: boolean;
+    serial: boolean;
+    answers: boolean;
+    driver: string;
+    /** Signs with the same text are on one controller, and move together. */
+    controller: string;
+  } | null;
+  /** Empty if none drives it. */
+  fieldProcessorId: string;
+  /** An administrator has chosen it, or it is the one of the installation. */
+  preferred: string;
+  installed: string;
+  /** Several field processors can reach it. */
+  shared: boolean;
+  moving: boolean;
+  heardMsAgo?: string;
+}
+
+export interface SignsPlaced {
+  deviceIds: string[];
+  refused: { deviceId: string; reason: string }[];
+}
+
 /** What the manager of a field processor says of its machine (spec 041). What it could not read is absent. */
 export interface MachineReport {
   fieldProcessorId: string;
@@ -461,6 +494,10 @@ export class Api {
   detectors = () => this.ask<Detectors>("GET", "/v1/detectors");
   machines = () => this.ask<{ machines: Machine[] }>("GET", "/v1/machines");
   sharing = () => this.ask<Sharing>("GET", "/v1/sharing");
+  signs = () => this.ask<{ signs: SignInfo[] }>("GET", "/v1/signs");
+  /** To this field processor, or back to the one of the installation. */
+  placeSigns = (deviceIds: string[], fieldProcessorId: string) =>
+    this.ask<SignsPlaced>("PUT", "/v1/signs/placement", { deviceIds, fieldProcessorId });
   orderField = (field: string, order: FieldOrder) =>
     this.ask<{ orderId: string }>("POST", `/v1/cabinets/${part(field)}/orders`, order);
   nodes = () => this.ask<{ nodes: SiteNode[] }>("GET", "/v1/nodes");

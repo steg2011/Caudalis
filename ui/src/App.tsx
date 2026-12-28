@@ -5,10 +5,12 @@ import { Api, type Cabinet, type Detectors, Refused, type Road, type StandingAla
 import { DetectorsPage } from "./Detectors";
 import { cameraState, loopsState } from "./detectors";
 import { type Line, type MapFile, lines } from "./geometry";
+import { Hand } from "./faces";
 import { useKept } from "./kept";
 import { Operations, type Request } from "./Operations";
 import { CabinetsPage } from "./FieldProcessors";
-import { IncidentsPage, RoadPage, ServersPage, SignsPage } from "./pages";
+import { IncidentsPage, RoadPage, ServersPage } from "./pages";
+import { type Show, SignsPage } from "./Signs";
 import { Simulator } from "./Simulator";
 import { type Sign, catalog, health } from "./signs";
 
@@ -59,11 +61,13 @@ const PAGES = [
 ] as const;
 type Page = (typeof PAGES)[number][0];
 
-/** Such as `#/signs?find=fp1`. */
-function route(): { page: Page; find: string } {
+/** Such as `#/signs?find=fp1` or `#/signs?show=hand`. */
+function route(): { page: Page; find: string; show: Show } {
   const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
   const page = PAGES.find(([id]) => id === path)?.[0] ?? "operations";
-  return { page, find: new URLSearchParams(query).get("find") ?? "" };
+  const asked = new URLSearchParams(query);
+  const show = (["problems", "hand", "plan"] as const).find((one) => one === asked.get("show")) ?? "all";
+  return { page, find: asked.get("find") ?? "", show };
 }
 
 export function App() {
@@ -120,7 +124,7 @@ export function useEvery(ask: () => Promise<void>) {
 }
 
 function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
-  const [{ page, find }, setRoute] = useState(route);
+  const [{ page, find, show }, setRoute] = useState(route);
   const [demo, setDemo] = useState(false);
   const [road, setRoad] = useState<Road>();
   const [map, setMap] = useState<Map<string, Line>>();
@@ -180,6 +184,7 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
   const status = view?.status;
   const devices = new Map(view?.devices.map((d) => [d.report?.deviceId ?? "", d]));
   const bad = view ? [...signs.values()].filter((s) => ["fault", "silent", "refuses"].includes(health(devices.get(s.id), s))) : [];
+  const held = [...signs.keys()].filter((id) => devices.get(id)?.report?.slots?.operator);
   const counts: Partial<Record<Page, number>> = {
     alarms: alarms?.filter(isNew).length,
     incidents: view?.plans.length,
@@ -199,7 +204,7 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
       case "incidents":
         return <IncidentsPage site={site} onMap={onMap} />;
       case "signs":
-        return <SignsPage key={find} site={site} find={find} />;
+        return <SignsPage key={`${find} ${show}`} site={site} find={find} show={show} onMap={onMap} />;
       case "detectors":
         return <DetectorsPage site={site} onMap={onMap} />;
       case "cabinets":
@@ -243,6 +248,11 @@ function Shell({ api, onStranger }: { api: Api; onStranger: () => void }) {
                 ? `Site ${status.siteInControl.toUpperCase()} has control, not this one`
                 : "Nobody has control yet"}
         </span>
+        {held.length > 0 && (
+          <a className="held-news" href="#/signs?show=hand" title={held.join(", ")}>
+            <Hand /> {held.length} {held.length === 1 ? "sign" : "signs"} set by an operator
+          </a>
+        )}
         {page !== "alarms" && alarms && <News alarms={alarms} />}
         {demo && <span className="badge">Simulation, no real signs</span>}
       </header>

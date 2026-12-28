@@ -20,6 +20,7 @@ use caudalis_proto::field::{Command, CommandAck, OutputValue, StateReport, Telem
 use caudalis_proto::log::peer_message::Body;
 use caudalis_proto::log::{LogRecord, Overridden, PeerMessage, Records};
 use caudalis_proto::share::{HoldAnswer, HoldRequest, Holding};
+use caudalis_proto::sign::FieldSigns;
 use caudalis_proto::{
     Bytes, DecodeError, DeviceId, EventId, FieldProcessorId, IncidentId, Message, Now, PlanId,
     SiteId, Timestamp, Uptime,
@@ -225,6 +226,8 @@ pub(crate) enum Channel {
     AnswerToCore,
     HoldToGateway,
     HoldToCore,
+    SignsToGateway,
+    SignsToCore,
     HeldToGateway,
     HeldToField,
     Peer,
@@ -243,6 +246,7 @@ impl Channel {
             Self::MachineToGateway | Self::MachineToCore => ".caudalis.manage.v1.MachineReport",
             Self::AnswerToGateway | Self::AnswerToCore => ".caudalis.manage.v1.FieldOrderAnswer",
             Self::HoldToGateway | Self::HoldToCore => ".caudalis.share.v1.HoldRequest",
+            Self::SignsToGateway | Self::SignsToCore => ".caudalis.sign.v1.FieldSigns",
             Self::HeldToGateway | Self::HeldToField => ".caudalis.share.v1.HoldAnswer",
             Self::Peer => ".caudalis.log.v1.PeerMessage",
             Self::Alarms => ".caudalis.alarm.v1.AlarmNotes",
@@ -1088,6 +1092,14 @@ impl World {
         }
     }
 
+    /// Takes away the way of one field processor to a sign, or gives it back.
+    pub fn cut_off_sign(&mut self, field: &Endpoint, device: &DeviceId, cut: bool) {
+        if let Some(node) = self.fields.get(field) {
+            node.signs.cut_off(device, cut);
+            self.note(format!("{field} has no way to {device}: {cut}"));
+        }
+    }
+
     /// Makes a sign controller refuse every new frame, or stop refusing.
     pub fn block_sign(&mut self, device: &DeviceId, blocked: bool) {
         if let Some(field) = self.field_of(device).and_then(|f| self.fields.get(&f)) {
@@ -1748,6 +1760,8 @@ impl World {
             }
             Channel::HoldToGateway
             | Channel::HoldToCore
+            | Channel::SignsToGateway
+            | Channel::SignsToCore
             | Channel::HeldToGateway
             | Channel::HeldToField => {
                 if let Err(error) = self.deliver_holding(channel, &from, &to, bytes) {
@@ -1792,6 +1806,25 @@ impl World {
                 let request = HoldRequest::decode(bytes)?;
                 self.ask(to, |core, now| core.on_hold_request(now, &request));
             }
+            Channel::SignsToGateway => {
+                let signs = FieldSigns::decode(bytes)?;
+                let Some(node) = self.nodes.get(to) else {
+                    return Ok(());
+                };
+                let from = FieldProcessorId::new(from.as_str());
+                let signs = node.gateway.relay_signs(&from, signs);
+                for (core, _) in NODES {
+                    self.send(to, &core.into(), Channel::SignsToCore, &signs);
+                }
+            }
+            Channel::SignsToCore => {
+                let signs = FieldSigns::decode(bytes)?;
+                let Some(node) = self.nodes.get(to) else {
+                    return Ok(());
+                };
+                let signs = node.gateway.filter_signs(signs);
+                self.ask(to, |core, now| core.on_field_signs(now.uptime, signs));
+            }
             Channel::HeldToGateway => {
                 let answer = HoldAnswer::decode(bytes)?;
                 let (start, now) = (self.start, self.now);
@@ -1833,14 +1866,18 @@ impl World {
             return;
         };
         let agent = node.agent.as_ref();
-        let shared = node.config.shared.iter();
-        let now: BTreeSet<_> = shared
-            .filter(|device| agent.is_some_and(|agent| agent.holds(device)))
-            .cloned()
-            .collect();
+        let epoch = agent.map_or(0, Agent::highest_epoch);
+        let none = BTreeSet::new();
+        let now = agent.map_or(&none, Agent::held);
+        // Taken every time: what is touched now is judged by the rights of now.
+        let touched = node.signs.take_touched();
+        // This comes after everything that an agent does, and hardly ever is there news.
+        if epoch == node.epoch && *now == node.held && touched.is_empty() {
+            return;
+        }
+        let now = now.clone();
         let before = std::mem::replace(&mut node.held, now.clone());
         let mut events = Vec::new();
-        let epoch = agent.map_or(0, Agent::highest_epoch);
         if answer.is_some() && epoch > node.epoch {
             let field = field.clone();
             events.push(Event::HeardEpoch { field, epoch });
@@ -1863,8 +1900,9 @@ impl World {
                 slots: grant.and_then(|grant| grant.slots.clone()),
             });
         }
-        let touched = node.signs.take_touched().into_iter();
-        let strange = touched.filter(|d| node.config.shared.contains(d) && !now.contains(d));
+        let strange = touched
+            .into_iter()
+            .filter(|d| node.config.shared.contains(d) && !now.contains(d));
         for device in strange.collect::<Vec<_>>() {
             let field = field.clone();
             events.push(Event::Trespassed { field, device });
@@ -1938,6 +1976,7 @@ impl World {
             let wall = node.clock.read(self.start, self.now);
             let report = node.agent.as_mut().and_then(|a| a.take_report(clock));
             let hold = node.agent.as_mut().and_then(|a| a.take_hold_request(clock));
+            let signs = node.agent.as_mut().and_then(|a| a.take_signs(clock));
             let telemetry = node.counter.as_mut().and_then(|c| c.take(wall));
             let servers = node.sessions.iter().filter_map(|s| s.server().cloned());
             for server in servers.collect::<Vec<_>>() {
@@ -1946,6 +1985,9 @@ impl World {
                 }
                 if let Some(request) = &hold {
                     self.send(&field, &server, Channel::HoldToGateway, request);
+                }
+                if let Some(signs) = &signs {
+                    self.send(&field, &server, Channel::SignsToGateway, signs);
                 }
                 if let Some(telemetry) = &telemetry {
                     self.send(&field, &server, Channel::TelemetryToGateway, telemetry);

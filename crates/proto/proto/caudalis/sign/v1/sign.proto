@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+// What the signs of a field processor are, and whether their controllers answer (ADR 0024). For people, and to find out
+// which field processor can reach a sign. It says nothing of what a sign shows.
+//
+// Fields are only ever added. Never renumber or reuse one (ADR 0011).
+package caudalis.sign.v1;
+
+// How a driver talks to one of its signs.
+message SignLink {
+  string device_id = 1;
+  // As people call it, such as "RTA".
+  string protocol = 2;
+  // Where its controller is, as the driver has it configured.
+  string address = 3;
+  // Its size: pixels, or characters if `characters` is set. Zero if the driver does not say.
+  uint32 rows = 4;
+  uint32 columns = 5;
+  bool characters = 6;
+  // The controller is on a serial line of the cabinet, and not on the network.
+  bool serial = 7;
+  // The controller answers. A fault of the sign is another matter.
+  bool answers = 8;
+  // The name of the driver, as the field processor has it. A driver leaves it empty.
+  string driver = 9;
+  // Signs with the same text here are on one controller, or on one line that may take a single connection. They go to another
+  // field processor together. Empty if the driver does not say.
+  string controller = 10;
+}
+
+// Driver to field processor on `driver.<driver>.signs`, every 5 s: all signs that it has. Without it only these
+// details are missing.
+message DriverSigns {
+  repeated SignLink signs = 1;
+}
+
+// Field processor to every gateway, and on to every node: the signs that it drives now.
+message FieldSigns {
+  // The gateway fills this in.
+  string field_processor_id = 1;
+  repeated SignLink signs = 2;
+}

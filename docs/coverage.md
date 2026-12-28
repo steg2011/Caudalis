@@ -164,8 +164,13 @@ A valid command is accepted from either site's session.
 
 In one crate:
 
+- `core` inv_08_a_dead_device_is_not_passed_round_for_ever
+- `core` inv_08_a_device_goes_on_to_one_that_reaches_it
+- `core` inv_08_a_device_goes_only_where_it_can_be_driven
 - `core` inv_08_a_device_is_not_taken_from_a_home_that_does_not_share_it
+- `core` inv_08_signs_on_one_controller_move_together
 - `core` inv_08_the_least_full_takes_a_device_and_nobody_gets_too_many
+- `demo` inv_08_every_sign_on_the_network_finds_another_field_processor
 - `fp-agent` inv_08_it_touches_nothing_that_it_has_no_right_to
 - `gateway` inv_08_commands_go_to_whoever_has_the_device_now
 - `plugin-sdk` inv_08_a_controller_is_left_alone_until_somebody_looks_after_a_sign_of_it
@@ -175,6 +180,7 @@ In simulation:
 
 - `sim` inv_02_08_a_probe_goes_through_both_sites_and_changes_nothing
 - `sim` inv_08_a_gateway_that_does_not_know_a_sign_refuses_nothing
+- `sim` inv_08_a_sign_goes_to_a_field_processor_that_can_reach_it
 - `sim` inv_08_commands_travel_through_both_sites
 - `sim` inv_08_devices_are_shared_out_by_how_full_the_others_are
 
@@ -446,6 +452,7 @@ In one crate:
 - `api` inv_18_warnings_need_an_override_with_a_reason
 - `core` inv_18_19_the_plan_before_goes_once_every_sign_has_the_new_one
 - `core` inv_18_a_device_goes_home_when_nobody_wants_it_and_home_has_been_well
+- `core` inv_18_an_administrator_moves_a_device_at_once_and_it_stays
 - `core` inv_18_what_was_confirmed_is_what_is_sent
 - `core` inv_18_what_was_set_by_hand_is_sent
 - `demo` inv_18_32_somebody_tries_the_demonstration
@@ -457,6 +464,7 @@ In simulation:
 
 - `sim` inv_18_19_a_plan_leaves_at_once_and_is_never_recomputed
 - `sim` inv_18_a_plan_outlives_the_road_it_was_made_for
+- `sim` inv_18_an_administrator_moves_signs_with_a_plan_on_them
 - `sim` inv_18_devices_go_home_once_no_plan_is_on_them
 
 Against real servers:

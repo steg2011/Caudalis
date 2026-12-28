@@ -32,7 +32,7 @@ pub use gate::{
     Gate, Question, Said, Way, compare_releases, gate, mismatch, missing_road, road_name,
     road_number, silent,
 };
-pub use holders::{HoldTimes, Holders, Load};
+pub use holders::{HoldTimes, Holders, Load, PlaceError};
 pub use journal::incident_event;
 pub use live::{Cabinet, FORGET_AFTER, LiveState, STALE_AFTER};
 pub use log::{Extent, LogStore, LogStoreError, StoredLog};
@@ -42,6 +42,6 @@ pub use replica::{Other, Replica, ReplicaConfig};
 pub use shadow::ShadowCounts;
 pub use site::{
     Alarm, ClearError, CommandError, ConfirmError, HandoverError, PLAN_TIMEOUT,
-    PROVISIONAL_SHADOW_STEPS, PlanStatus, ProbeError, ProposalId, ProposeError, RoadSource,
+    PROVISIONAL_SHADOW_STEPS, Placed, PlanStatus, ProbeError, ProposalId, ProposeError, RoadSource,
     SiteConfig, SiteCore, Staged, Told,
 };

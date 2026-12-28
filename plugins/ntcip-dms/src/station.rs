@@ -8,6 +8,7 @@ use std::time::Duration;
 use caudalis_host::Clock;
 use caudalis_plugin_sdk::{Controller, Refused, Sign};
 use caudalis_proto::field::OutputValue;
+use caudalis_proto::sign::SignLink;
 use caudalis_proto::{DeviceId, Uptime};
 use tracing::{info, warn};
 
@@ -934,6 +935,23 @@ impl<L: Line> Controller for Station<L> {
             }
         }
         true
+    }
+
+    fn links(&self) -> Vec<SignLink> {
+        let now = self.clock.now().uptime;
+        let heard = self.heard.as_ref();
+        let (rows, columns, characters) = self.config.kind.extent();
+        vec![SignLink {
+            device_id: self.config.device.as_str().to_owned(),
+            protocol: "NTCIP 1203".to_owned(),
+            address: self.line.place(),
+            controller: self.line.place(),
+            rows,
+            columns,
+            characters,
+            answers: heard.is_some_and(|heard| now.since(heard.at) < FRESH),
+            ..SignLink::default()
+        }]
     }
 
     fn signs(&self) -> Vec<Sign> {

@@ -17,6 +17,7 @@ use caudalis_proto::field::{
     AckResult, Command, CommandAck, Hello, StateReport, Telemetry, Welcome,
 };
 use caudalis_proto::share::{HoldAnswer, HoldRequest};
+use caudalis_proto::sign::FieldSigns;
 use caudalis_proto::{DeviceId, FieldProcessorId, Message, SiteId, Uptime};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
@@ -399,6 +400,8 @@ enum Done {
     Report(StateReport),
     /// It asks what it may go on driving.
     Hold(HoldRequest),
+    /// What its signs are.
+    Signs(FieldSigns),
     /// What signs show now, and did not before.
     Shown(Telemetry),
     GaveUp(AgentEvent),
@@ -459,6 +462,9 @@ impl<D: SignDriver> Worker<D> {
             // After the report, so that a site knows how a device was when it hears that it is free.
             if let Some(request) = self.agent.take_hold_request(self.clock.now().uptime) {
                 self.tell(Done::Hold(request));
+            }
+            if let Some(signs) = self.agent.take_signs(self.clock.now().uptime) {
+                self.tell(Done::Signs(signs));
             }
             let (boot, showing) = (self.agent.boot(), self.agent.showing());
             if let Some(shown) = self.displays.look(self.clock.now().wall, boot, showing) {
@@ -695,6 +701,7 @@ impl<D> Sessions<D> {
             }
             Done::Report(report) => self.send_to_sites(&subject::report(&self.id), &report),
             Done::Hold(request) => self.send_to_sites(&subject::hold(&self.id), &request),
+            Done::Signs(signs) => self.send_to_sites(&subject::signs(&self.id), &signs),
             Done::Shown(mut shown) => {
                 self.id.as_str().clone_into(&mut shown.field_processor_id);
                 self.outbox.push(self.clock.now().uptime, &shown);
