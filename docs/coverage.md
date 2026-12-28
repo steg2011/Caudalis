@@ -231,6 +231,10 @@ In one crate:
 - `sample-sign` inv_10_15_a_driver_that_starts_late
 - `sample-sign` inv_10_the_agent_does_not_undo_its_own_command
 
+In simulation:
+
+- `sim` inv_10_12_a_cabinet_that_missed_the_end_of_a_plan_is_told_again
+
 ## INV-11
 
 With several speed or lane claims in the response plan slot, the most restrictive applies: closed, then a merge arrow, then the lowest speed, then open (ADR 0018).
@@ -270,6 +274,7 @@ In one crate:
 
 In simulation:
 
+- `sim` inv_10_12_a_cabinet_that_missed_the_end_of_a_plan_is_told_again
 - `sim` inv_11_12_13_no_sign_goes_back_while_a_plan_is_changed
 - `sim` inv_12_19_a_plan_on_the_descent_comes_and_goes
 - `sim` inv_12_19_a_plan_on_the_superway_comes_and_goes

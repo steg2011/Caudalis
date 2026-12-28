@@ -22,7 +22,7 @@ without its part.
 
 **Do.** Look at the signs that are named, by camera if you can. The plan is only complete with all of
 them. Ask for a new proposal, which is worked out around signs that are silent or dark. If it was the
-clearing of a plan that was not confirmed, the sign still shows its part: clear the same plan again. Then see
+clearing of a plan that was not confirmed, the sign still shows its part, and is told again as soon as it is heard. If it stays, see
 [A sign does not obey](signs.md#a-sign-does-not-obey).
 
 ## rejected

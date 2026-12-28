@@ -97,6 +97,7 @@ Kept by the session that works on ADR 0017.
 - **A sign on the network can be on any field processor**, and an administrator can move it: `specs/046-any-field-processor.md` and ADR 0024, which is
   Proposed. The page of signs shows what each is, every table can be sorted, and the map has a filter. No driver has a serial line yet: a serial sign is
   one that is not `shared`.
+- **A sign that missed the end of a plan is told again** when it is heard: `specs/047-ended-plan-told-again.md`.
 - **Field processors are managed from the interface**: `specs/041-field-processor-management.md`, pull request 54, and ADR 0021, which is Proposed. The program is
   `caudalis-fp-manager`, apart from the agent.
 - **The road model** has limits by place, a largest distance for speed signs, ramps and static signs:
